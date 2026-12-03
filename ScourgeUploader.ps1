@@ -99,7 +99,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.9.0'
+$script:UploaderVersion = '2.9.1'
 $script:UploaderScriptPath = $PSCommandPath
 $script:UploaderManifestUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json'
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
@@ -330,13 +330,17 @@ $SharedCode = {
 
     # Counting while recording. One state hashtable per recording session, shared with
     # the window through $Sync.Rec. AP, AM and AS lines are rows of ONE autopath
-    # recording, so they are counted as rows, never as tests. Anything else is a
-    # tester result: a value, grouped by test name.
+    # recording, so they are counted as rows, never as tests. AL rows (the wall
+    # sensor log) are counted apart as sensor rows: they never change the row count
+    # or whether the recording is whole. Anything else is a tester result: a value,
+    # grouped by test name.
     function New-RecordState {
         return @{
             Values = 0
             Tests = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,bool]')
             Seqs = (New-Object 'System.Collections.Generic.HashSet[int]')
+            SensorSeqs = (New-Object 'System.Collections.Generic.HashSet[int]')
+            SensorRows = 0
             Expected = 0; Seen = 0; MaxSeq = -1; Begun = 0; Full = 0; Cut = 0; Open = $false; Last = ''; Orphan = $false
         }
     }
@@ -359,6 +363,8 @@ $SharedCode = {
                 if ($null -ne $b) { $expected = [int]$b.Expected }
             }
             $St.Seqs.Clear()
+            $St.SensorSeqs.Clear()
+            $St.SensorRows = 0
             $St.Expected = $expected; $St.Seen = 0; $St.MaxSeq = -1
             $St.Open = $true
             $St.Begun = $St.Begun + 1
@@ -391,6 +397,17 @@ $SharedCode = {
                 # A row with no BEGIN before it: the radio attached late. Counts as cut off.
                 $St.Orphan = $true
                 if ($St.Full -eq 0) { $St.Last = 'cut' }
+            }
+            return
+        }
+        if ($tag -eq 'AL') {
+            # A sensor row: counted once per number, only inside an open recording and only when
+            # well formed. Anything else is ignored (it is never a tester value).
+            if ($St.Open -and $wire -and (Test-WireSensorPayload $parts[3])) {
+                $seq = -1
+                if ([int]::TryParse($parts[2], [ref]$seq) -and ($seq -ge 0)) {
+                    if ($St.SensorSeqs.Add($seq)) { $St.SensorRows = $St.SensorRows + 1 }
+                }
             }
             return
         }
@@ -1587,6 +1604,32 @@ $SharedCode = {
         return @{ V = $v; Word = $word }
     }
 
+    # True when the payload is a well formed AL row (the wall sensor log), the same rule as
+    # tools/autopath/wire.py: 15 to 18 parts; 0 time, 1 first sample (not below 0), 2 one of
+    # "-OSA", 3 to 6 numbers, 7 four letters from "URLSCBFW-?", 8 on numbers. Numbers are
+    # read as long so the legal 2147483647 never overflows.
+    function Test-WireSensorPayload {
+        param([string]$Payload)
+        $p = $Payload.Split(';')
+        if (($p.Length -lt 15) -or ($p.Length -gt 18)) { return $false }
+        if ($p[2].Length -ne 1) { return $false }
+        if ('-OSA'.IndexOf($p[2][0]) -lt 0) { return $false }
+        if ($p[7].Length -ne 4) { return $false }
+        foreach ($c in $p[7].ToCharArray()) {
+            if ('URLSCBFW-?'.IndexOf($c) -lt 0) { return $false }
+        }
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        $ns = [System.Globalization.NumberStyles]::AllowLeadingSign
+        for ($i = 0; $i -lt $p.Length; $i++) {
+            if (($i -eq 2) -or ($i -eq 7)) { continue }
+            $n = [long]0
+            if (-not [long]::TryParse($p[$i], $ns, $inv, [ref]$n)) { return $false }
+            if (($n -gt 2147483648) -or ($n -lt -2147483648)) { return $false }
+            if (($i -eq 1) -and ($n -lt 0)) { return $false }
+        }
+        return $true
+    }
+
     # BEGIN payload: v=1;kind;side;rows;build
     function ConvertFrom-WireBegin {
         param([string]$Payload)
@@ -1681,7 +1724,7 @@ $SharedCode = {
             $hash = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Op.Kind + '|' + $Op.Side + '|' + $sb.ToString())))).Replace('-', '')
         } finally { $sha.Dispose() }
         [void]$Sessions.Add(@{
-            Kind = $Op.Kind; Side = $Op.Side; WasSide = $Op.Side; Rows = $expected; Build = $Op.Build
+            Kind = $Op.Kind; Side = $Op.Side; WasSide = $Op.Side; Rows = $expected; SensorRows = $Op.Sensors.Count; Build = $Op.Build
             Fingerprint = $hash; T = $tArr; X = $xArr; Y = $yArr; H = $hArr
             Marks = $markArr; Events = $eventArr; Source = ''; When = ''; Order = ''
         })
@@ -1723,6 +1766,7 @@ $SharedCode = {
                     $op = @{
                         Expected = $b.Expected; Kind = $b.Kind; Side = $b.Side; Build = $b.Build; Version = $b.Version
                         Rows = (New-Object 'System.Collections.Generic.Dictionary[int,object]'); Conflict = $null
+                        Sensors = (New-Object 'System.Collections.Generic.HashSet[int]')
                     }
                 } elseif (($tag -eq 'END') -and ($f[2] -eq 'autopath')) {
                     $endRows = 0
@@ -1743,6 +1787,15 @@ $SharedCode = {
                         continue
                     }
                     $op.Rows[$seq] = @{ Tag = $tag; Payload = $f[3]; Row = $row }
+                } elseif ($tag -eq 'AL') {
+                    # Sensor rows: counted once per number inside an open recording. A bad row, a repeat
+                    # or one with no recording open is ignored, and never conflicts with the recording.
+                    if ($null -eq $op) { continue }
+                    $seq = 0
+                    if (-not [int]::TryParse($f[2], $ns, $inv, [ref]$seq)) { continue }
+                    if ($seq -lt 0) { continue }
+                    if (-not (Test-WireSensorPayload $f[3])) { continue }
+                    [void]$op.Sensors.Add($seq)
                 }
             }
         }
@@ -6209,6 +6262,10 @@ function Show-RouteMapCanvas {
             if ($planSide -eq 'R') { $note = 'Right side' } else { $note = 'Left side' }
         } elseif ($null -ne $sel) {
             $caption = (Get-KindLabel ([string]$sel.Kind) 'L') + '   ' + (Format-MapWhen ([string]$sel.When)) + '   ' + $sel.Rows + ' rows'
+            # Recordings from older builds (and cloud ones) carry no sensor count, so their caption stays as it was.
+            $sensorRows = 0
+            if (($sel -is [System.Collections.IDictionary]) -and $sel.Contains('SensorRows')) { $sensorRows = [int]$sel['SensorRows'] }
+            if ($sensorRows -gt 0) { $caption += ', ' + $sensorRows + ' sensor rows' }
             if ([string]$sel.WasSide -ne $vside) {
                 if ($sel.WasSide -eq 'R') { $note = 'Recorded on the right side, shown mirrored' } else { $note = 'Recorded on the left side, shown mirrored' }
             }
@@ -6469,7 +6526,11 @@ function Get-RecordStatusText {
     param($Rec)
     if ($null -eq $Rec) { return 'Recorded 0 values from 0 tests' }
     if (($Rec.Begun -gt 0) -or $Rec.Orphan) {
-        if ($Rec.Open) { return ('Recording: ' + $Rec.Seen + ' of ' + $Rec.Expected + ' rows') }
+        if ($Rec.Open) {
+            $openText = 'Recording: ' + $Rec.Seen + ' of ' + $Rec.Expected + ' rows'
+            if ($Rec.SensorRows -gt 0) { $openText += ', ' + $Rec.SensorRows + ' sensor rows' }
+            return $openText
+        }
         if ($Rec.Last -eq 'full') { return 'Got the full recording. Click Send Results.' }
         if ($Rec.Last -eq 'cut') { return 'That recording was cut off. Press X on the controller again.' }
     }
@@ -7879,6 +7940,24 @@ if ($SelfTest) {
         $p = ConvertFrom-ScourgeWire ($fixGap + $fixA)
         & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 1)) 'bad copy then good copy wrong'
 
+        # AL rows (wall sensor log) are counted apart: the recording, its fingerprint and its rows are unchanged.
+        $alOne = 'SCOURGE,AL,0,600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        $alTwo = 'SCOURGE,AL,1,650;16;A;-40;8;110;90;UR-?;1;4;310;9999;840;1020;2147483647;-5;0;7,'
+        $alBad = 'SCOURGE,AL,2,700;20;S;-41;7;120;95;UR-X;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        $alMix = $fixA.Replace('SCOURGE,END,autopath,4,', ($alOne + "`n" + $alTwo + "`n" + $alOne + "`n" + $alBad + "`n" + 'SCOURGE,END,autopath,4,'))
+        $p = ConvertFrom-ScourgeWire $alMix
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 0)) 'AL rows broke a whole recording'
+        if ($p.Sessions.Count -eq 1) {
+            $alS = $p.Sessions[0]
+            & $expect ($alS.SensorRows -eq 2 -and $alS.Rows -eq 4 -and $alS.X.Length -eq 3 -and $alS.Marks.Count -eq 1) 'saved file: AL rows must count once each and leave the rows alone'
+            & $expect ($alS.Fingerprint -eq (ConvertFrom-ScourgeWire $fixA).Sessions[0].Fingerprint) 'saved file: AL rows must not change the fingerprint'
+        }
+        $p = ConvertFrom-ScourgeWire $fixA
+        & $expect ($p.Sessions[0].SensorRows -eq 0) 'saved file: an old recording has no sensor rows'
+        $p = ConvertFrom-ScourgeWire ($alOne + "`n" + $fixA + $alTwo + "`n")
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 0) -and ($p.Sessions[0].SensorRows -eq 0)) 'saved file: AL rows outside a recording must be ignored'
+        & $expect ((Get-AutopathFileState $alMix) -eq 'complete') 'saved file: AL rows must not change the file state'
+
         # Right side to left frame: (x, y) -> (-y, -x), heading -> 270 - heading.
         $p = ConvertFrom-ScourgeWire $fixR
         $raw = $p.Sessions[0]
@@ -8079,6 +8158,30 @@ if ($SelfTest) {
         Add-RecordLine $rec 'SCOURGE,AP,3,150;1100;-4800;4500;0;0;0;0;0,'
         Add-RecordLine $rec 'SCOURGE,END,autopath,4,'
         & $expectC ((-not $rec.Open) -and $rec.Full -eq 1 -and (Get-RecordStatusText $rec) -eq 'Got the full recording. Click Send Results.') 'record: a whole recording'
+        # AL rows: counted once per number as sensor rows, never as values, tests or recording rows.
+        $rec = New-RecordState
+        Add-RecordLine $rec 'SCOURGE,AL,0,600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        & $expectC (($rec.SensorRows -eq 0) -and ($rec.Values -eq 0) -and (-not $rec.Orphan) -and ($rec.Begun -eq 0)) 'record: an AL row with no recording open is ignored'
+        Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;run;L;2;b,'
+        Add-RecordLine $rec 'SCOURGE,AP,0,0;0;0;0;0;0;0;0;0,'
+        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows') 'record: with no sensor rows the status wording is unchanged'
+        Add-RecordLine $rec 'SCOURGE,AL,0,600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AL,0,999;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AL,1,650;16;A;-40;8;110;90;UR-?;1;4;310;9999;840;1020;2147483647;-5;0;7,'
+        Add-RecordLine $rec 'SCOURGE,AL,2,700;20;S;-41;7;120;95;UR-X;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AL,3,700;20;Q;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AL,4,700;20;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020,'
+        Add-RecordLine $rec 'SCOURGE,AL,5,700;-1;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AL,6,700;20;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035'
+        & $expectC (($rec.SensorRows -eq 2) -and ($rec.Seen -eq 1) -and ($rec.Values -eq 0) -and ($rec.Tests.Count -eq 0) -and (-not $rec.Orphan)) 'record: AL rows count once per number, malformed ones are ignored, and they are not values or tests'
+        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows, 2 sensor rows') 'record: sensor rows are appended to the live status'
+        Add-RecordLine $rec 'SCOURGE,AP,1,50;0;0;0;0;0;0;0;0,'
+        Add-RecordLine $rec 'SCOURGE,END,autopath,2,'
+        & $expectC ($rec.Full -eq 1 -and $rec.Cut -eq 0 -and $rec.Values -eq 0 -and $rec.SensorRows -eq 2 -and (Get-RecordStatusText $rec) -eq 'Got the full recording. Click Send Results.') 'record: AL rows must not change whether the recording is whole'
+        Add-RecordLine $rec 'SCOURGE,AL,9,700;20;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        & $expectC ($rec.SensorRows -eq 2) 'record: an AL row after END is ignored and the last recording is still described'
+        Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;run;L;2;b,'
+        & $expectC ($rec.SensorRows -eq 0) 'record: a new BEGIN resets the sensor row count'
         $rec = New-RecordState
         Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;run;L;4;b,'
         Add-RecordLine $rec 'SCOURGE,AP,0,0;0;0;0;0;0;0;0;0,'

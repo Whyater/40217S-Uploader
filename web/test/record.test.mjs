@@ -164,6 +164,99 @@ test('tally: END after 3 of 6 rows is cut off', () => {
   assert.equal(t.rows, 3);
 });
 
+/* ---------- AL (sensor) rows: counted on their own, never values, never part of the row count ---------- */
+
+const AL_PAYLOAD = '600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035';
+const al = (i, payload = AL_PAYLOAD) => `SCOURGE,AL,${i},${payload},`;
+
+function withAl(sensor, extra = []) {
+  const lines = fakeAutopath(280, 280, false);
+  for (let i = 0; i < sensor; i++) lines.push(al(i));
+  lines.push(...extra, 'SCOURGE,END,autopath,280,');
+  return lines;
+}
+
+test('tally AL: a recording with sensor rows is full, with 0 values and 0 tests', () => {
+  const t = tallyLines(withAl(70));
+  assert.equal(t.recordings, 1);
+  assert.equal(t.cutOff, 0);
+  assert.equal(t.last, 'full');
+  assert.equal(t.rows, 280);
+  assert.equal(t.sensorRows, 70);
+  assert.equal(t.values, 0);
+  assert.equal(t.tests.size, 0);
+  assert.equal(t.statusLine, 'Got the full recording. Tap Send Results.');
+  assert.equal(t.summary, 'Recorded 1 autopath recording (280 rows, 70 sensor rows)');
+});
+
+test('tally AL: live status and cut-off wording append the sensor part only', () => {
+  const t = new ResultsTally();
+  const lines = withAl(45);
+  for (const l of lines.slice(0, -1)) t.add(l.split(','));
+  assert.equal(t.statusLine, 'Recording: 280 of 280 rows, 45 sensor rows');
+  const cut = tallyLines(lines.slice(0, 1 + 4).concat([al(0), al(1)]));
+  assert.equal(cut.summary, 'Recorded 1 autopath recording (4 rows, 2 sensor rows, cut off)');
+  const none = new ResultsTally();
+  for (const l of fakeAutopath(10, 6, false)) none.add(l.split(','));
+  assert.equal(none.statusLine, 'Recording: 6 of 10 rows');
+});
+
+test('tally AL: a repeat counts once and a changed repeat is ignored without a conflict', () => {
+  const t = tallyLines(withAl(3, [al(1), al(1, AL_PAYLOAD.replace('600;', '601;'))]));
+  assert.equal(t.sensorRows, 3);
+  assert.equal(t.recordings, 1);
+  assert.equal(t.last, 'full');
+  assert.equal(t.conflict, false);
+});
+
+test('tally AL: malformed rows and rows with no open recording are ignored', () => {
+  const bad = [
+    al(5, '600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020'),                       // 14 parts
+    al(6, AL_PAYLOAD + ';1;2'),                                                         // 20 parts
+    al(7, AL_PAYLOAD.replace(';S;', ';X;')),                                            // bad flag char
+    al(8, AL_PAYLOAD.replace(';S;', ';SS;')),                                           // flag too long
+    al(9, AL_PAYLOAD.replace('UR-?', 'UR-')),                                           // 3 chars
+    al(10, AL_PAYLOAD.replace('UR-?', 'URXZ')),                                         // bad chars
+    al(11, AL_PAYLOAD.replace('600;12', '600;-1')),                                     // negative index
+    al(12, AL_PAYLOAD.replace(';-41;', ';x;')),                                         // not an int
+    al(-1),
+    'SCOURGE,AL,13,' + AL_PAYLOAD,                                                      // no trailing empty field
+  ];
+  const t = tallyLines(withAl(2, bad));
+  assert.equal(t.sensorRows, 2);
+  assert.equal(t.values, 0);
+  assert.equal(t.last, 'full');
+  const stray = tallyLines([al(0), al(1)]);
+  assert.equal(stray.sensorRows, 0);
+  assert.equal(stray.values, 0);
+  assert.equal(stray.cutOff, 0);
+  assert.equal(stray.hasAutopath, false);
+  const legal = tallyLines(withAl(0, [al(0, '600;0;-;-41;7;120;95;UR-?;2;4;312;2147483647;845;1020;18000')]));
+  assert.equal(legal.sensorRows, 1);
+});
+
+test('tally AL: a new BEGIN resets the count; an old recording with no AL reads as before', () => {
+  const t = tallyLines([...withAl(5), ...fakeAutopath(6, 6, true, 6)]);
+  assert.equal(t.recordings, 2);
+  assert.equal(t.sensorRows, 0);
+  const old = tallyLines(fakeAutopath(45, 45, true, 45));
+  assert.equal(old.sensorRows, 0);
+  assert.equal(old.summary, 'Recorded 1 autopath recording (45 rows)');
+  const live = new ResultsTally();
+  for (const l of fakeAutopath(45, 10, false)) live.add(l.split(','));
+  assert.equal(live.statusLine, 'Recording: 10 of 45 rows');
+});
+
+test('tally AL: reading a saved file gives the same tally as counting live', () => {
+  const lines = withAl(70, [al(3), 'SCOURGE,AL,70,junk,']);
+  const live = new ResultsTally();
+  for (const l of lines) live.add(l.split(','));
+  const saved = tallyLines(dataLines(buildCsv(lines)));
+  assert.equal(saved.sensorRows, live.closed().sensorRows);
+  assert.equal(saved.summary, live.closed().summary);
+  assert.equal(saved.sensorRows, 70);
+});
+
 test('tally: tester results keep their wording', () => {
   const t = tallyLines(['SCOURGE,HELLO,tester,1,', 'SCOURGE,BEGIN,drive,0,', 'SCOURGE,drive,left,1.0,m', 'SCOURGE,drive,right,2.0,m',
     'SCOURGE,END,drive,0,', 'SCOURGE,BEGIN,turn,0,', 'SCOURGE,turn,error,0.5,deg']);

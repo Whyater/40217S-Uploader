@@ -345,16 +345,17 @@ function validRow(tag, payload) {
 }
 
 // AL (sensor row), the same rule as tools/autopath/wire.py: 15 to 18 parts. Time and first sample
-// index are whole numbers (index >= 0), part 2 is one of - O S A, parts 3 to 6 are whole numbers,
+// index are whole numbers (index >= 0, every number within 2^31 either way), part 2 is one of - O S A, parts 3 to 6 are whole numbers,
 // part 7 is four characters from U R L S C B F W - ?, and every part after that is a whole number.
 function validAl(payload) {
   const p = payload.split(';');
+  const num = (v) => isInt(v) && Math.abs(Number(v)) <= 2147483648; // wire.py's limit
   if (p.length < 15 || p.length > 18) return false;
-  if (!isInt(p[0]) || !isInt(p[1]) || Number(p[1]) < 0) return false;
+  if (!num(p[0]) || !num(p[1]) || Number(p[1]) < 0) return false;
   if (!/^[-OSA]$/.test(p[2])) return false;
-  if (!p.slice(3, 7).every(isInt)) return false;
+  if (!p.slice(3, 7).every(num)) return false;
   if (!/^[URLSCBFW?-]{4}$/.test(p[7])) return false;
-  return p.slice(8).every(isInt);
+  return p.slice(8).every(num);
 }
 
 export function tallyLines(lines) {

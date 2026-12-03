@@ -301,7 +301,7 @@ export class ResultsTally {
     return `Recorded ${this.values > 0 ? `${tester} and ` : ''}${auto}`;
   }
 
-  get sensorPart() { return this.sensorRows > 0 ? `, ${this.sensorRows} sensor rows` : ''; }
+  get sensorPart() { return this.sensorRows > 0 ? ` + ${this.sensorRows} sensor rows` : ''; }
 
   // The status line for an autopath recording; null for a tester file.
   get statusLine() {

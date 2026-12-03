@@ -6265,7 +6265,7 @@ function Show-RouteMapCanvas {
             # Recordings from older builds (and cloud ones) carry no sensor count, so their caption stays as it was.
             $sensorRows = 0
             if (($sel -is [System.Collections.IDictionary]) -and $sel.Contains('SensorRows')) { $sensorRows = [int]$sel['SensorRows'] }
-            if ($sensorRows -gt 0) { $caption += ', ' + $sensorRows + ' sensor rows' }
+            if ($sensorRows -gt 0) { $caption += ' + ' + $sensorRows + ' sensor rows' }
             if ([string]$sel.WasSide -ne $vside) {
                 if ($sel.WasSide -eq 'R') { $note = 'Recorded on the right side, shown mirrored' } else { $note = 'Recorded on the left side, shown mirrored' }
             }
@@ -6528,7 +6528,7 @@ function Get-RecordStatusText {
     if (($Rec.Begun -gt 0) -or $Rec.Orphan) {
         if ($Rec.Open) {
             $openText = 'Recording: ' + $Rec.Seen + ' of ' + $Rec.Expected + ' rows'
-            if ($Rec.SensorRows -gt 0) { $openText += ', ' + $Rec.SensorRows + ' sensor rows' }
+            if ($Rec.SensorRows -gt 0) { $openText += ' + ' + $Rec.SensorRows + ' sensor rows' }
             return $openText
         }
         if ($Rec.Last -eq 'full') { return 'Got the full recording. Click Send Results.' }
@@ -8174,7 +8174,7 @@ if ($SelfTest) {
         Add-RecordLine $rec 'SCOURGE,AL,5,700;-1;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
         Add-RecordLine $rec 'SCOURGE,AL,6,700;20;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035'
         & $expectC (($rec.SensorRows -eq 2) -and ($rec.Seen -eq 1) -and ($rec.Values -eq 0) -and ($rec.Tests.Count -eq 0) -and (-not $rec.Orphan)) 'record: AL rows count once per number, malformed ones are ignored, and they are not values or tests'
-        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows, 2 sensor rows') 'record: sensor rows are appended to the live status'
+        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows + 2 sensor rows') 'record: sensor rows are appended to the live status'
         Add-RecordLine $rec 'SCOURGE,AP,1,50;0;0;0;0;0;0;0;0,'
         Add-RecordLine $rec 'SCOURGE,END,autopath,2,'
         & $expectC ($rec.Full -eq 1 -and $rec.Cut -eq 0 -and $rec.Values -eq 0 -and $rec.SensorRows -eq 2 -and (Get-RecordStatusText $rec) -eq 'Got the full recording. Click Send Results.') 'record: AL rows must not change whether the recording is whole'

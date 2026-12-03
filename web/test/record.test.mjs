@@ -186,16 +186,16 @@ test('tally AL: a recording with sensor rows is full, with 0 values and 0 tests'
   assert.equal(t.values, 0);
   assert.equal(t.tests.size, 0);
   assert.equal(t.statusLine, 'Got the full recording. Tap Send Results.');
-  assert.equal(t.summary, 'Recorded 1 autopath recording (280 rows, 70 sensor rows)');
+  assert.equal(t.summary, 'Recorded 1 autopath recording (280 rows + 70 sensor rows)');
 });
 
 test('tally AL: live status and cut-off wording append the sensor part only', () => {
   const t = new ResultsTally();
   const lines = withAl(45);
   for (const l of lines.slice(0, -1)) t.add(l.split(','));
-  assert.equal(t.statusLine, 'Recording: 280 of 280 rows, 45 sensor rows');
+  assert.equal(t.statusLine, 'Recording: 280 of 280 rows + 45 sensor rows');
   const cut = tallyLines(lines.slice(0, 1 + 4).concat([al(0), al(1)]));
-  assert.equal(cut.summary, 'Recorded 1 autopath recording (4 rows, 2 sensor rows, cut off)');
+  assert.equal(cut.summary, 'Recorded 1 autopath recording (4 rows + 2 sensor rows, cut off)');
   const none = new ResultsTally();
   for (const l of fakeAutopath(10, 6, false)) none.add(l.split(','));
   assert.equal(none.statusLine, 'Recording: 6 of 10 rows');

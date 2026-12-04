@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "newest": "build-519-3e0eec4",
+  "newest": "build-524-e893698",
   "builds": [
+    "build-519-3e0eec4",
     "build-516-4be2fbb",
-    "build-511-3996714",
-    "build-504-a04ad15"
+    "build-511-3996714"
   ]
 }

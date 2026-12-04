@@ -1,17 +1,17 @@
 {
-  "tag": "build-537-f61d34c",
-  "title": "Build 537 (f61d34c)",
-  "notes": "Built from f61d34c: Build 537",
-  "built_at": "2026-12-04T09:12:47Z",
+  "tag": "build-540-47884f6",
+  "title": "Build 540 (47884f6)",
+  "notes": "Built from 47884f6: Build 540",
+  "built_at": "2026-12-04T10:18:44Z",
   "sha256": {
-    "hot.package.bin": "e3c64218ecc8dbc91b61ae77f16ebc457bc19c7a00593872e66c0e584aa8b8a7",
+    "hot.package.bin": "fea174a7c18a636d6708d8e5745ced2e76cae6e5836653310ab6f764f528a654",
     "cold.package.bin": "35644e49173874d33b94a3e830abd8057c5dd0b2cdcd8f4ad59c65b280e8c614",
     "project.pros": "3334ee11d05552c44076bd6a7b41db6058a44761af0fd01a6d67eedcc6868294",
-    "tester-hot.package.bin": "ed1e9a5f1f50ffc934c7b00f306cb021fe731d368d4c1eb480ee7b9f29055bfe",
+    "tester-hot.package.bin": "2a2411c5c4e22fa96388ef460b403171580dcc0e170777da384c1d7e8a090015",
     "tester-cold.package.bin": "35644e49173874d33b94a3e830abd8057c5dd0b2cdcd8f4ad59c65b280e8c614",
     "tester-project.pros": "b3895679e64c30a5e99ed0787b4d8808ed263a8d706730221e6f7f5f9cc904da",
-    "auton-test-hot.package.bin": "455b73fb4bd74e48169a6ad542fd76abf64e77f1edd681cca2d11d51bb4affb2",
-    "drive-test-hot.package.bin": "a7c9f940fdb4a26de856a8f5a36edc3f22cd7f183f4b04cfa14a00a3bec7466b",
-    "cascade-hot.package.bin": "bdbb48f0a88e1e4c91ad02497672d2d0b06a901ea274c75893d65cdf859fda21"
+    "auton-test-hot.package.bin": "aeb3c8c07ea26180a41422c84ca94bbfc6050e4b508294993f9056e31a6d1f25",
+    "drive-test-hot.package.bin": "b6847afc8ef851606dd1e7562b7a73ba99a0dbe2f98a5b8e22360a9295e2864c",
+    "cascade-hot.package.bin": "bdaf92a25b438bbefaff12cf3923a54bad9a830e9ab3f5879b6680c5d771f534"
   }
 }

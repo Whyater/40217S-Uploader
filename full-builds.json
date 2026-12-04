@@ -1,56 +1,213 @@
 {
   "version": 1,
   "builds": [
-    { "tag": "build-527-d7a3da4", "note": "Build 524 plus the new lift presets after the cascade restring (robot PR #142). Driver presets: alliance 170, 260, 470, 690, 895, 1110 and neutral 245, 360, 565, 780, 985, 1165; Y now starts at 170 (the lone Pin), and R2 still lowers 60 before letting go. The match AWP, the first Pin and every other auton keep their old heights (sim identical to Build 524). Skills Loader units on G1 and G3 carry at the new presets and lower 60 before the claw opens. Calibrate times the new presets and skips 1165 (over its 1160 safe top). Includes Build 519's side-pick fix. Not run on a robot." },
-    { "tag": "build-524-e893698", "note": "Build 519 plus Skills Loader units on the first alliance Goal (G1) scoring like the driver (robot PR #141). Each unit is carried at the driver's alliance preset for the Pins already there (730, 925, 1140) and lowered 60 before the claw opens, like R2, instead of 160 higher (890, 1085, capped at 1150). 1150 stays the carry cap. G3 units, the lone Pin and the match AWP are unchanged (AWP, RECF and Taught sim output identical to Build 519). Includes Build 519's fix: Skills runs RED LEFT without overwriting the color and side picks. Not run on a robot." },
-    { "tag": "build-519-3e0eec4", "note": "Build 516 plus a fix to the color and side picks (robot PR #140). Skills still always runs RED from the LEFT start, but it no longer overwrites the picks: before, after a Skills run the next Match AWP (mirror) ran RED LEFT whatever had been picked. The controller summary and brain line 6 now show RED LEFT while Skills is picked. The match AWP on both sides, Skills, RECF and the Taught routes drive exactly as in Build 516 (all 61 sim runs and the Route Map export identical). Not run on a robot." },
-    { "tag": "build-516-4be2fbb", "note": "Build 511 plus three match AWP fixes from the five 12-03 AWP recordings (robot PR #139). Step 2 drop aimed 1 in to the side: the stack was landing off center and twisting the robot on the Goal. Step 3 grabs 0.75 in deeper: the two misses closed with the Cup at the jaw tips. Step 3 carries the stack at 575 instead of 655 and still lets go at 495, so less time lowering before the claw opens (the 575 is an estimate from the photo). Skills drives exactly as in Build 511. Not run on a robot." },
-    { "tag": "build-511-3996714", "note": "Build 504 plus matching row counts on the controller and the uploaders (robot PR #138, Uploader #84, MacUploader #17). The controller now shows \"Sending x/285\", then \"Sensors x/71\" for the wall and side pod rows, and ends \"SENT 285+71 rows\". The uploaders show \"285 rows + 71 sensor rows\" instead of counting the sensor rows as tester values. Nothing was ever lost: the three 12-03 runs arrived whole. Match AWP and Skills drive exactly as in Build 504 (sim export identical). The side pod stays off. Not run on a robot." },
-    { "tag": "build-504-a04ad15", "note": "Build 501 plus groundwork for curves and better odometry, and a faster-reacting driver autograb (robot PR #137). The match AWP and Skills drive exactly as in Build 501. Recordings now also carry the wall filter, the four wall sensors and the side tracking pod, and the report prints a side pod verdict. The side pod (port 17) is set up reversed with a 5.2 in offset from 26 Calibrate spins but stays switched off until a recorded AWP run confirms it. New Auton Test row Calib curve measures the side pod and LemLib curves on the field. Driver autograb now closes earlier the faster a Cup comes in, never later than before. Not run on a robot." },
-    { "tag": "build-501-6e4558c", "note": "Build 498 plus fixes from the 12-02 AWP and Skills recordings and a new Calibrate quick (robot PR #136). Match AWP: if the claw sensor says step 2 came away empty, that stack no longer counts on the Goal, so the side stack goes in one Pin lower (Skills lowers its later Goal drops the same way). Skills: the remembered tower spot stays put after the first wall touch, so the third Loader unit on the near Goal no longer stops about 1 in short. Route Map: predicts at 7 percent over-read (measured) and models wheel skid when braking with the lift up, so its Skills and AWP drops land on the Goals. Calibrate quick v3.2: no spins, the 180 deg turn sets first, two 90 deg sets, and rows that show why a lift preset stops short. Not run on a robot." },
-    { "tag": "build-498-25bdb1d", "note": "Build 495 plus fixes from the 12-01 AWP and Skills recordings and two driver-control features (robot PR #135). Match AWP step 2 (also the Skills opening) closes the claw 1 in farther from the inner Cup + Pin, since it drove too far in; recordings now carry the claw sensor reading. Skills keeps going: a wall touch held off on one side (a fallen Cup) steps 4 in sideways and touches again, and a twist at the Loader no longer ends the run at the corner. Driver control: R2 with the claw closed up high lowers the lift a little, lets go, then goes down; controller line 1 scrolls motor temperatures and flashes when a motor reaches 55 C. The Route Map shows step 2 missing at its 10 percent default. Calibrate is the same as Build 495. Not run on a robot." },
-    { "tag": "build-495-493f128", "note": "Build 490 plus fixes from the 11-30 AWP and Skills recordings (robot PR #134). Match AWP step 2 (the inner Cup + Pin, also the Skills opening) leans on the claw sensor: it creeps 1 in after the claw first sees the Cup (was 2), and a blind stop ends about 0.4 in shallower (measured over-read 1.070). Skills: a crooked right-wall touch is pushed square for up to 0.4 s and retried once before the route gives up (the 11-30 run that stopped at 16 s); the lone Pin on G3 gets 1.4 s to seat (was 1.0) and no longer re-anchors y after it. Calibrate and every other routine are the same as Build 490. Not run on a robot." },
-    { "tag": "build-490-88e05ae", "note": "Build 478 plus the Calibrate fixes from its 11-30 quick run (robot PR #133). Calibrate: quick and everything: when the back sensor says the robot walked and odometry missed it, the re-center now drives back on the sensor's y (at most 4 in per check and 3 in in total, then the center tests end facing 0), so the 180 deg kI turn tests can run; the sensor faces run on the transit row at 90 and 0, where the right-wall beams are clear. The simulator is fitted to the Calibrate runs, so the Route Map timings change and its preview shows the first Pin just missing the Goal. Match, Skills and every other routine are the same as Build 478. Not run on a robot." },
-    { "tag": "build-478-5657233", "note": "Build 470 plus the distance sensor tests in Calibrate: quick (slot 2, last row): every wall sensor's noise at 0, 6, 12 and 18 in from our wall, and every distance sensor squared to a wall at 0, 90, 180 and 270, for the school's opaque-walled field (robot PR #132). Match, Skills and every other routine are the same as Build 470. The Skills side Toggle and Neutral Near options were simulated and not shipped. Not run on a robot yet." },
-    { "tag": "build-470-84fdb0c", "note": "Build 467 plus the fixes from its Calibrate: quick run. Skills now carries the sixth Pin + Cup at 1150 (was 1160), lowered to 1140, because the lift coasts past its target near the top. Calibrate: quick and everything: the lift guard uses the stop it measures at the start of the run, so the 1140 and 1150 heights and the 0-1150-0 cycles get timed, and it logs how far the lift coasts after each brake; the turn-speed test runs last with a re-center after each power (the 467 run stopped there), 180 degree turn tests for the turn PID candidates, the routine's own turns no longer stall short, and it stops if the IMU stops reading. Match code is the same as 467 apart from the Skills carry. Not run on a robot yet." },
-    { "tag": "build-467-5ed08ea", "note": "Build 462 plus the fixes from its calibration run. The lift's spool sensor (port 9) counted backward, so it is now reversed and the lift runs on it again (brain line 3 should show L, not M). Lateral PID kP 6 to 8 (measured faster with no overshoot; confirm on a match run); the turn PID is unchanged. Skills now scores the sixth Pin + Cup on the near Goal: carried at 1160 (not 1300) and lowered to 1140, so the human loader order changes (three yellow-up units first). Slot 2 has a new last row, Calibrate: quick (about 4 min: port 9, the 1140/1150/1160 heights and cycles, all four drive motors, lateral 8/20, spins and the turn PID candidates); Calibrate: everything is version 3 (times 1140, 1150 and 1160 and the cycles, reads every drive motor in degrees, re-centers after each turn pair so the center tests finish). The simulator's lift uses the measured speed, and the build published from CI again with its Route Map prediction. Not run on a robot yet." },
-    { "tag": "build-462-0ec9bd4", "note": "Same as 459 except the lift heights near the top: the neutral list's top height (D-pad Right, four of ours on a neutral Goal) is 1150 instead of 1190, which was above the lift's ~1170 top of travel, and Calibrate now times that height instead of skipping it. Skills' known top is 1170. Heights may all have moved with the new spool and thinner string (new values to come). Built on the Studio (CI artifact quota full); the cold library is the same as 451 and 459. Not run on a robot yet." },
-    { "tag": "build-459-4f866eb", "note": "Calibrate: everything version 2 in slot 2 (Auton Test, last row). About 8.5 minutes from the LEFT match AWP start (lift down, claw empty). The lift is steered by the highest of motors 7, 13, 19 and the port 9 spool sensor, never asked past 1170 (one slow creep confirms the top), and lowered by the lowest reading; it logs port 9 raw against each motor, preset and cycle times, speed and stopping distance, LemLib move and turn times, repeated lateral PID pairs, feedforward, sensor noise and each drive motor count. Driver control: the claw auto-close rides through short sensor dropouts and closes on the first reading near Cup and Pin spots and our Loaders (only right after a match auton set the field pose); it never closes less than before. Wall distance sensors only use our station wall and the bottom of the right wall (the clear panels are ignored). A test run stopped before its first drive no longer hangs Auton Test, and the lift holds in place after a test run if the motor counts disagree. Match AWP is the same program as 451 in the simulator. Built on the Studio (the CI artifact quota was full); the cold library is the same as 451. Not run on a robot yet." },
-    { "tag": "build-451-09c09de", "note": "New routine in slot 2 (Auton Test), last row: Calibrate: everything. One 4 minute run from the LEFT match AWP start on a full field (lift down, claw empty) measures the lift (do motors 7, 13, 19 and the spool agree, every preset up to 1190 and never higher, sag while holding, the B-release drop, speed), driving (over-read against the back wall sensor, stopping, lateral and angular PID sweeps, least power, turn speed), the distance sensor offsets, track width, pod offsets and IMU drift; then X sends it all to the laptop with a checksum on every row. Everything else exactly as 440. Built on the Studio (the CI artifact quota was full), so the cold library differs from 440 and uploads again. Not run on a robot yet." },
-    { "tag": "build-440-78a97ee", "note": "Same robot program as 437; slot 4 is now published as cascade-hot.package.bin, so every uploader names it Cascade Only (Scourge Cascade). Not run on a robot yet." },
-    { "tag": "build-437-a4bd37d", "note": "Slot 2 (Auton Test) now holds the teaching: its Auto list ends with Teach: after open, Teach: from start and Push test (pick one, close the setup, A; A on the stopped screen goes back; Competition never lists them). Slot 4 is now Cascade only: just the three lift motors and the spool sensor with the normal lift buttons, and each motor's position, rpm, current and temperature on the brain, for troubleshooting the lift. Autons and driving as 432. Not run on a robot yet." },
-    { "tag": "build-432-53fdd69", "note": "Back to Build 414's robot code plus the Calibrate: all sensors routine from 426 (Builds 417 to 429 are dropped). New Skills route: opens with the match auton's three scores, then every Loader trip first backs flat onto the right wall to reset its position. Two Loader units go on the near alliance Goal (one number in the code, SKILLS_G1_UNITS, switches on a third once the lift is shown to reach 1300), then a lone red-up Pin and red-up units on the side Goal, which score without the second Toggle, then the park. 73 on paper, 68 in the simulator. A missed Loader grab no longer ends the run, and every failure stops the robot with the lift down. The human loader's script is in the Skills header comment. Match auton as 414. Not run on a robot yet." },
-    { "tag": "build-429-a3914b5", "note": "Lift reset guard: when a cascade motor or the lift spool sensor loses power for a moment and comes back counting from 0 (seen on the 2026-11-13 right-side AWP recording: lift reading fell from 190 to 0 at 1.25 s and the opening gave up), the code gives it its count back, puts hold back and re-sends the lift height. Each one shows as LIFT RST<n> P<port> on brain line 0 and controller line 2: reseat that cable. Includes everything in 426. Autons as 417. Not run on a robot yet." },
-    { "tag": "build-426-cc8fa06", "note": "Controller line 2 shows robot battery, controller battery and the hottest motor (B80% C90% T45C), and turns into HOT with the motor's port at 55 C or more. Auto-grab works at any lift height (it will also close on a Goal or wall that comes within 75 mm). New routine Calibrate: all sensors (Calib all, last in the list): drops and zeroes the lift, recalibrates the IMU, zeroes the tracking wheels, then shows which sensors answered. Autons as 417. Not run on a robot yet." },
-    { "tag": "build-423-4796e2c", "note": "Driver fixes: auto-grab works with the lift within about 0.5 in of the bottom (was about 0.15 in); the reset (R2) always finishes, within 0.5 in of the bottom or after 1.5 s, so the claw can no longer stay locked out after a reset that stopped short; cascade motors on hold (Build 420 tried brake and was worse, skip 420). Autons as 417. Not run on a robot yet." },
-    { "tag": "build-417-36169a2", "note": "Match auton as on 414 (lift string slack guard, slows down sooner before the second Cup and Pin) with Skills exactly as on 408. Skills opens with the match route, so 411 and 414 had changed its opening too; this build switches those changes off for Skills, which means Skills has no slack guard. Not run on a robot yet." },
-    { "tag": "build-414-1d725c9", "note": "Match AWP slows down sooner before the second Cup and Pin: it is at creep speed 6 in out instead of 4 (it still drove in too fast on some runs). Costs about 0.1 s. Includes the 411 slack guard. Not run on a robot yet." },
-    { "tag": "build-411-28ec73a", "note": "Slack guard for the lift string: the second score lowers the stack to 190 instead of 106 (the Cup sits on the Pin at 205, measured), and after any stack drop the open claw stops at 45 instead of 0 until the robot has backed out (it rests at 60, measured). Match AWP and the Skills opening. The third score has no measured height yet. Not run on a robot yet." },
-    { "tag": "build-408-4ed2f93", "note": "Skills round 2: at the second Toggle it keeps a light push on the wall and keeps trying for 3 s (it left after 1 s with the Toggle still yellow); drives onto the Loader faster and farther, waits for the load, then closes the claw even if the sensor never sees it; the legs to and from the Toggle skip their turn trims and stop-and-creep. Match AWP unchanged. Not run on a robot yet." },
-    { "tag": "build-405-93aaa7a", "note": "Skills fixes from the 402 recording: goes wider round the side alliance Goal on the way to Toggle 2 (it was hitting it), legs slow down more gently so they stop on their spots without creeping back (about 0.75 s saved per leg), and squares up after the Loader Pin drop so the route no longer ends at 45 s. Loader grab not changed. Match AWP unchanged. Not run on a robot yet." },
-    { "tag": "build-402-394f202", "note": "Skills now opens with the pre-match auton's three scores (the same route, on the 60 s clock), then carries on to Toggle 2 and the Loader trips as before. Match AWP unchanged from 399. Not run on a robot yet; the legs after the opening have never completed on the robot." },
-    { "tag": "build-399-4543d8c", "note": "Three-score match AWP test: the third drop is one Pin lower (carries at 655, lets go at 495; 396 let go at 730, far too high). Everything else as 396, which reached the Goal with the third stack in time. Safety build is still 390. Not run on a robot yet." },
-    { "tag": "build-396-55e3aeb", "note": "TEST 2, not the safety build (that is 390). Match AWP speed test: square turns hand over a little earlier still (18 deg) so the first Pin and step 3 turns should not need a trim, and no stop wait before the square turns. About 1.2 s more cut on paper; the third score lands at about 15 s. Not run on a robot yet." },
-    { "tag": "build-393-976dbf7", "note": "TEST, not the safety build (that is 390). Match AWP speed test for the third score: first Pin drive out no longer stops and creeps back, square turns hand over earlier so they should not need a trim, shorter wait on the seated first Pin, no stop wait before the short stage drives. About 3 s cut on paper. Watch the first Pin. Not run on a robot yet." },
-    { "tag": "build-390-9cbcb55", "note": "Safety build: the match AWP creeps a little slower onto the second Cup and Pin (inner stack), power 26 instead of 30 for the last few inches. Everything else as 387: Toggle holds our color 0.10 s, sideways odometry wheel not used, first Pin from the Skills opening. Not run on a robot yet." },
-    { "tag": "build-387-05412ba", "note": "Start Toggle made safe again: our color has to hold 0.10 s before the auton drives off (384 had no wait and left the Toggle on the wrong color twice). Everything else as 384: sideways odometry wheel not used, first Pin from the Skills opening. Not run on a robot yet." },
-    { "tag": "build-384-85e9195", "note": "Fixes the position going wrong on every turn: the new sideways odometry wheel read backwards (the 11-12 recording shows the position jumping about 10 in during the first turn), so it is no longer used and the robot is back on the forward wheel and the IMU. Start Toggle no longer waits 0.15 s before driving off. First Pin as in 379. Not run on a robot yet." },
-    { "tag": "build-379-1a2bbe5", "note": "Match AWP first Pin now uses the exact Skills first-Pin moves (straight out, braked square turn, straight push), on both sides. After a stack grab the lift rises about half an inch before the robot drives off, in the match AWP and Skills. First Pin is a little slower, so the third score may not fit in 15 s. Not run on a robot yet; run the right side once before a match. Fall back to 374 for the old opening." },
-    { "tag": "build-374-e39e749", "note": "Wall distance sensors set from the wall readings: port 4 is the right sensor and 14 the left (they were swapped), offsets from 240 / 145 / 20 / 20 mm. Still checks only: brain line 7 shows LocS during an auton and driving is unchanged. Includes the 371 sideways wheel offset and the 368 lift fix. Not run on a robot yet." },
-    { "tag": "build-371-f11e234", "note": "Sideways odometry wheel offset set to the taped 4 7/8 in behind the turning center (was a 4.5 in guess), so turns fake less sideways slide. Everything else as 368, including the lift fix. Not run on a robot yet; still check that pushing the robot left makes H go up." },
-    { "tag": "build-368-97c994b", "note": "Lift fix for autons: the lift no longer risks stopping a few degrees off its height (and the route giving up after a 3 s wait) when it gets a new height while still moving, like the lower to the floor before a stack grab. Routes, speeds and heights unchanged from 365. Not run on a robot yet; if the lift acts up, go back to 365." },
-    { "tag": "build-365-38066e8", "note": "Wall distance sensors (ports 1, 12, 4, 14) on as checks only: while an auton runs, brain line 7 shows LocS with how far the wall estimate is from odometry. Driving unchanged. Not run on a robot yet." },
-    { "tag": "build-359-5525e0c", "note": "Reset moved to R2 (D-pad Left does nothing now). After the claw auto-grabs a Pin or Cup + Pin, the lift rises about half an inch by itself. Lift heights unchanged. Not run on a robot yet." },
-    { "tag": "build-356-b19cb39", "note": "Neutral Goal heights 275, 565, 780, 1010, 1190 (teammate measured). Also has the slower radio send and the 7/16 in spool alliance heights. Not run on a robot yet." },
-    { "tag": "build-353-24cbc38", "note": "Sending a session to the laptop over the controller radio no longer drops rows: rows go out 60 ms apart (a 15 s run takes about 17 s to send, Skills about 70 s; wait for SENT before stopping the recording). Includes the 7/16 in spool lift heights. Not run on a robot yet." },
-    { "tag": "build-350-66359e7", "note": "Lift heights for the new 7/16 in spool: alliance 185 to 1140 as measured, neutral 300, 385 measured and 600, 815 estimated; auton lift numbers scaled to match. Auto-grab 75 mm. Not run on a robot yet." },
-    { "tag": "build-347-4f84dde", "note": "Claw auto-grab at 75 mm (was 65). Lift heights are not updated for the new smaller spool yet, so presets stop low. Not run on a robot yet." },
-    { "tag": "build-344-48914fc", "note": "Claw never tilts down: D-pad Up does nothing, push the preload into the open claw at the bottom, auton start no longer lifts and tilts. Solo AWP and Skills Loader grabs use the tilted-up claw. Not run on a robot yet." },
-    { "tag": "build-341-0a320bd", "note": "Hardware update: intake removed (R1/R2 do nothing), cascade on 3 green motors (twice as fast), lift height from the new spool sensor, new sideways odometry wheel, claw auto-grab at 65 mm. Run the tester's Lift directions first." },
-    { "tag": "build-334-55aef9c", "note": "Adds a wall-distance position filter, switched off until the sensors are mounted. Robot behavior unchanged." },
-    { "tag": "build-331-94003dc", "note": "AWP: stack drops exactly square, clamp wait back to 250 ms. Skills rebuilt in straight lines. Route Map prediction corrected" },
-    { "tag": "build-313-3c15a66", "note": "RECF: right Goal + roller, preload aimed 0.6 in left" },
-    { "tag": "build-294-3321f7c", "note": "AWP: 2nd cup and pin lowered onto the 1st, LEDs on" },
-    { "tag": "build-283-5c76fff", "note": "AWP: faster first Pin, driver heading hold fix" }
+    {
+      "tag": "build-534-a3d0b5c",
+      "note": "Build 527 plus (robot PR #143): Skills' first three scores now run the match AWP route with the match's own numbers (step 2 side offset, step 3 grab depth and carry). Skills Loader units are carried 5 over the driver presets (G1 695, 900, 1115; G3 265, 475), pushed 0.6 in deeper onto the Goal, and the lift rises to the carry while driving instead of stopping at 700. Match AWP and Skills: step 2's square turn hands over at 26 instead of 18 to skip the trim (revert is that one number). Driver: R2 pressed while holding L2 now runs the normal reset (seat lower, let go, to the bottom); R1 takes the lift to the center Goal's 1 Pin height, 345 (not while L1 is held; also in slot 4). Includes the restring presets of Build 527 and the side-pick fix of Build 519. Not run on a robot."
+    },
+    {
+      "tag": "build-527-d7a3da4",
+      "note": "Build 524 plus the new lift presets after the cascade restring (robot PR #142). Driver presets: alliance 170, 260, 470, 690, 895, 1110 and neutral 245, 360, 565, 780, 985, 1165; Y now starts at 170 (the lone Pin), and R2 still lowers 60 before letting go. The match AWP, the first Pin and every other auton keep their old heights (sim identical to Build 524). Skills Loader units on G1 and G3 carry at the new presets and lower 60 before the claw opens. Calibrate times the new presets and skips 1165 (over its 1160 safe top). Includes Build 519's side-pick fix. Not run on a robot."
+    },
+    {
+      "tag": "build-524-e893698",
+      "note": "Build 519 plus Skills Loader units on the first alliance Goal (G1) scoring like the driver (robot PR #141). Each unit is carried at the driver's alliance preset for the Pins already there (730, 925, 1140) and lowered 60 before the claw opens, like R2, instead of 160 higher (890, 1085, capped at 1150). 1150 stays the carry cap. G3 units, the lone Pin and the match AWP are unchanged (AWP, RECF and Taught sim output identical to Build 519). Includes Build 519's fix: Skills runs RED LEFT without overwriting the color and side picks. Not run on a robot."
+    },
+    {
+      "tag": "build-519-3e0eec4",
+      "note": "Build 516 plus a fix to the color and side picks (robot PR #140). Skills still always runs RED from the LEFT start, but it no longer overwrites the picks: before, after a Skills run the next Match AWP (mirror) ran RED LEFT whatever had been picked. The controller summary and brain line 6 now show RED LEFT while Skills is picked. The match AWP on both sides, Skills, RECF and the Taught routes drive exactly as in Build 516 (all 61 sim runs and the Route Map export identical). Not run on a robot."
+    },
+    {
+      "tag": "build-516-4be2fbb",
+      "note": "Build 511 plus three match AWP fixes from the five 12-03 AWP recordings (robot PR #139). Step 2 drop aimed 1 in to the side: the stack was landing off center and twisting the robot on the Goal. Step 3 grabs 0.75 in deeper: the two misses closed with the Cup at the jaw tips. Step 3 carries the stack at 575 instead of 655 and still lets go at 495, so less time lowering before the claw opens (the 575 is an estimate from the photo). Skills drives exactly as in Build 511. Not run on a robot."
+    },
+    {
+      "tag": "build-511-3996714",
+      "note": "Build 504 plus matching row counts on the controller and the uploaders (robot PR #138, Uploader #84, MacUploader #17). The controller now shows \"Sending x/285\", then \"Sensors x/71\" for the wall and side pod rows, and ends \"SENT 285+71 rows\". The uploaders show \"285 rows + 71 sensor rows\" instead of counting the sensor rows as tester values. Nothing was ever lost: the three 12-03 runs arrived whole. Match AWP and Skills drive exactly as in Build 504 (sim export identical). The side pod stays off. Not run on a robot."
+    },
+    {
+      "tag": "build-504-a04ad15",
+      "note": "Build 501 plus groundwork for curves and better odometry, and a faster-reacting driver autograb (robot PR #137). The match AWP and Skills drive exactly as in Build 501. Recordings now also carry the wall filter, the four wall sensors and the side tracking pod, and the report prints a side pod verdict. The side pod (port 17) is set up reversed with a 5.2 in offset from 26 Calibrate spins but stays switched off until a recorded AWP run confirms it. New Auton Test row Calib curve measures the side pod and LemLib curves on the field. Driver autograb now closes earlier the faster a Cup comes in, never later than before. Not run on a robot."
+    },
+    {
+      "tag": "build-501-6e4558c",
+      "note": "Build 498 plus fixes from the 12-02 AWP and Skills recordings and a new Calibrate quick (robot PR #136). Match AWP: if the claw sensor says step 2 came away empty, that stack no longer counts on the Goal, so the side stack goes in one Pin lower (Skills lowers its later Goal drops the same way). Skills: the remembered tower spot stays put after the first wall touch, so the third Loader unit on the near Goal no longer stops about 1 in short. Route Map: predicts at 7 percent over-read (measured) and models wheel skid when braking with the lift up, so its Skills and AWP drops land on the Goals. Calibrate quick v3.2: no spins, the 180 deg turn sets first, two 90 deg sets, and rows that show why a lift preset stops short. Not run on a robot."
+    },
+    {
+      "tag": "build-498-25bdb1d",
+      "note": "Build 495 plus fixes from the 12-01 AWP and Skills recordings and two driver-control features (robot PR #135). Match AWP step 2 (also the Skills opening) closes the claw 1 in farther from the inner Cup + Pin, since it drove too far in; recordings now carry the claw sensor reading. Skills keeps going: a wall touch held off on one side (a fallen Cup) steps 4 in sideways and touches again, and a twist at the Loader no longer ends the run at the corner. Driver control: R2 with the claw closed up high lowers the lift a little, lets go, then goes down; controller line 1 scrolls motor temperatures and flashes when a motor reaches 55 C. The Route Map shows step 2 missing at its 10 percent default. Calibrate is the same as Build 495. Not run on a robot."
+    },
+    {
+      "tag": "build-495-493f128",
+      "note": "Build 490 plus fixes from the 11-30 AWP and Skills recordings (robot PR #134). Match AWP step 2 (the inner Cup + Pin, also the Skills opening) leans on the claw sensor: it creeps 1 in after the claw first sees the Cup (was 2), and a blind stop ends about 0.4 in shallower (measured over-read 1.070). Skills: a crooked right-wall touch is pushed square for up to 0.4 s and retried once before the route gives up (the 11-30 run that stopped at 16 s); the lone Pin on G3 gets 1.4 s to seat (was 1.0) and no longer re-anchors y after it. Calibrate and every other routine are the same as Build 490. Not run on a robot."
+    },
+    {
+      "tag": "build-490-88e05ae",
+      "note": "Build 478 plus the Calibrate fixes from its 11-30 quick run (robot PR #133). Calibrate: quick and everything: when the back sensor says the robot walked and odometry missed it, the re-center now drives back on the sensor's y (at most 4 in per check and 3 in in total, then the center tests end facing 0), so the 180 deg kI turn tests can run; the sensor faces run on the transit row at 90 and 0, where the right-wall beams are clear. The simulator is fitted to the Calibrate runs, so the Route Map timings change and its preview shows the first Pin just missing the Goal. Match, Skills and every other routine are the same as Build 478. Not run on a robot."
+    },
+    {
+      "tag": "build-478-5657233",
+      "note": "Build 470 plus the distance sensor tests in Calibrate: quick (slot 2, last row): every wall sensor's noise at 0, 6, 12 and 18 in from our wall, and every distance sensor squared to a wall at 0, 90, 180 and 270, for the school's opaque-walled field (robot PR #132). Match, Skills and every other routine are the same as Build 470. The Skills side Toggle and Neutral Near options were simulated and not shipped. Not run on a robot yet."
+    },
+    {
+      "tag": "build-470-84fdb0c",
+      "note": "Build 467 plus the fixes from its Calibrate: quick run. Skills now carries the sixth Pin + Cup at 1150 (was 1160), lowered to 1140, because the lift coasts past its target near the top. Calibrate: quick and everything: the lift guard uses the stop it measures at the start of the run, so the 1140 and 1150 heights and the 0-1150-0 cycles get timed, and it logs how far the lift coasts after each brake; the turn-speed test runs last with a re-center after each power (the 467 run stopped there), 180 degree turn tests for the turn PID candidates, the routine's own turns no longer stall short, and it stops if the IMU stops reading. Match code is the same as 467 apart from the Skills carry. Not run on a robot yet."
+    },
+    {
+      "tag": "build-467-5ed08ea",
+      "note": "Build 462 plus the fixes from its calibration run. The lift's spool sensor (port 9) counted backward, so it is now reversed and the lift runs on it again (brain line 3 should show L, not M). Lateral PID kP 6 to 8 (measured faster with no overshoot; confirm on a match run); the turn PID is unchanged. Skills now scores the sixth Pin + Cup on the near Goal: carried at 1160 (not 1300) and lowered to 1140, so the human loader order changes (three yellow-up units first). Slot 2 has a new last row, Calibrate: quick (about 4 min: port 9, the 1140/1150/1160 heights and cycles, all four drive motors, lateral 8/20, spins and the turn PID candidates); Calibrate: everything is version 3 (times 1140, 1150 and 1160 and the cycles, reads every drive motor in degrees, re-centers after each turn pair so the center tests finish). The simulator's lift uses the measured speed, and the build published from CI again with its Route Map prediction. Not run on a robot yet."
+    },
+    {
+      "tag": "build-462-0ec9bd4",
+      "note": "Same as 459 except the lift heights near the top: the neutral list's top height (D-pad Right, four of ours on a neutral Goal) is 1150 instead of 1190, which was above the lift's ~1170 top of travel, and Calibrate now times that height instead of skipping it. Skills' known top is 1170. Heights may all have moved with the new spool and thinner string (new values to come). Built on the Studio (CI artifact quota full); the cold library is the same as 451 and 459. Not run on a robot yet."
+    },
+    {
+      "tag": "build-459-4f866eb",
+      "note": "Calibrate: everything version 2 in slot 2 (Auton Test, last row). About 8.5 minutes from the LEFT match AWP start (lift down, claw empty). The lift is steered by the highest of motors 7, 13, 19 and the port 9 spool sensor, never asked past 1170 (one slow creep confirms the top), and lowered by the lowest reading; it logs port 9 raw against each motor, preset and cycle times, speed and stopping distance, LemLib move and turn times, repeated lateral PID pairs, feedforward, sensor noise and each drive motor count. Driver control: the claw auto-close rides through short sensor dropouts and closes on the first reading near Cup and Pin spots and our Loaders (only right after a match auton set the field pose); it never closes less than before. Wall distance sensors only use our station wall and the bottom of the right wall (the clear panels are ignored). A test run stopped before its first drive no longer hangs Auton Test, and the lift holds in place after a test run if the motor counts disagree. Match AWP is the same program as 451 in the simulator. Built on the Studio (the CI artifact quota was full); the cold library is the same as 451. Not run on a robot yet."
+    },
+    {
+      "tag": "build-451-09c09de",
+      "note": "New routine in slot 2 (Auton Test), last row: Calibrate: everything. One 4 minute run from the LEFT match AWP start on a full field (lift down, claw empty) measures the lift (do motors 7, 13, 19 and the spool agree, every preset up to 1190 and never higher, sag while holding, the B-release drop, speed), driving (over-read against the back wall sensor, stopping, lateral and angular PID sweeps, least power, turn speed), the distance sensor offsets, track width, pod offsets and IMU drift; then X sends it all to the laptop with a checksum on every row. Everything else exactly as 440. Built on the Studio (the CI artifact quota was full), so the cold library differs from 440 and uploads again. Not run on a robot yet."
+    },
+    {
+      "tag": "build-440-78a97ee",
+      "note": "Same robot program as 437; slot 4 is now published as cascade-hot.package.bin, so every uploader names it Cascade Only (Scourge Cascade). Not run on a robot yet."
+    },
+    {
+      "tag": "build-437-a4bd37d",
+      "note": "Slot 2 (Auton Test) now holds the teaching: its Auto list ends with Teach: after open, Teach: from start and Push test (pick one, close the setup, A; A on the stopped screen goes back; Competition never lists them). Slot 4 is now Cascade only: just the three lift motors and the spool sensor with the normal lift buttons, and each motor's position, rpm, current and temperature on the brain, for troubleshooting the lift. Autons and driving as 432. Not run on a robot yet."
+    },
+    {
+      "tag": "build-432-53fdd69",
+      "note": "Back to Build 414's robot code plus the Calibrate: all sensors routine from 426 (Builds 417 to 429 are dropped). New Skills route: opens with the match auton's three scores, then every Loader trip first backs flat onto the right wall to reset its position. Two Loader units go on the near alliance Goal (one number in the code, SKILLS_G1_UNITS, switches on a third once the lift is shown to reach 1300), then a lone red-up Pin and red-up units on the side Goal, which score without the second Toggle, then the park. 73 on paper, 68 in the simulator. A missed Loader grab no longer ends the run, and every failure stops the robot with the lift down. The human loader's script is in the Skills header comment. Match auton as 414. Not run on a robot yet."
+    },
+    {
+      "tag": "build-429-a3914b5",
+      "note": "Lift reset guard: when a cascade motor or the lift spool sensor loses power for a moment and comes back counting from 0 (seen on the 2026-11-13 right-side AWP recording: lift reading fell from 190 to 0 at 1.25 s and the opening gave up), the code gives it its count back, puts hold back and re-sends the lift height. Each one shows as LIFT RST<n> P<port> on brain line 0 and controller line 2: reseat that cable. Includes everything in 426. Autons as 417. Not run on a robot yet."
+    },
+    {
+      "tag": "build-426-cc8fa06",
+      "note": "Controller line 2 shows robot battery, controller battery and the hottest motor (B80% C90% T45C), and turns into HOT with the motor's port at 55 C or more. Auto-grab works at any lift height (it will also close on a Goal or wall that comes within 75 mm). New routine Calibrate: all sensors (Calib all, last in the list): drops and zeroes the lift, recalibrates the IMU, zeroes the tracking wheels, then shows which sensors answered. Autons as 417. Not run on a robot yet."
+    },
+    {
+      "tag": "build-423-4796e2c",
+      "note": "Driver fixes: auto-grab works with the lift within about 0.5 in of the bottom (was about 0.15 in); the reset (R2) always finishes, within 0.5 in of the bottom or after 1.5 s, so the claw can no longer stay locked out after a reset that stopped short; cascade motors on hold (Build 420 tried brake and was worse, skip 420). Autons as 417. Not run on a robot yet."
+    },
+    {
+      "tag": "build-417-36169a2",
+      "note": "Match auton as on 414 (lift string slack guard, slows down sooner before the second Cup and Pin) with Skills exactly as on 408. Skills opens with the match route, so 411 and 414 had changed its opening too; this build switches those changes off for Skills, which means Skills has no slack guard. Not run on a robot yet."
+    },
+    {
+      "tag": "build-414-1d725c9",
+      "note": "Match AWP slows down sooner before the second Cup and Pin: it is at creep speed 6 in out instead of 4 (it still drove in too fast on some runs). Costs about 0.1 s. Includes the 411 slack guard. Not run on a robot yet."
+    },
+    {
+      "tag": "build-411-28ec73a",
+      "note": "Slack guard for the lift string: the second score lowers the stack to 190 instead of 106 (the Cup sits on the Pin at 205, measured), and after any stack drop the open claw stops at 45 instead of 0 until the robot has backed out (it rests at 60, measured). Match AWP and the Skills opening. The third score has no measured height yet. Not run on a robot yet."
+    },
+    {
+      "tag": "build-408-4ed2f93",
+      "note": "Skills round 2: at the second Toggle it keeps a light push on the wall and keeps trying for 3 s (it left after 1 s with the Toggle still yellow); drives onto the Loader faster and farther, waits for the load, then closes the claw even if the sensor never sees it; the legs to and from the Toggle skip their turn trims and stop-and-creep. Match AWP unchanged. Not run on a robot yet."
+    },
+    {
+      "tag": "build-405-93aaa7a",
+      "note": "Skills fixes from the 402 recording: goes wider round the side alliance Goal on the way to Toggle 2 (it was hitting it), legs slow down more gently so they stop on their spots without creeping back (about 0.75 s saved per leg), and squares up after the Loader Pin drop so the route no longer ends at 45 s. Loader grab not changed. Match AWP unchanged. Not run on a robot yet."
+    },
+    {
+      "tag": "build-402-394f202",
+      "note": "Skills now opens with the pre-match auton's three scores (the same route, on the 60 s clock), then carries on to Toggle 2 and the Loader trips as before. Match AWP unchanged from 399. Not run on a robot yet; the legs after the opening have never completed on the robot."
+    },
+    {
+      "tag": "build-399-4543d8c",
+      "note": "Three-score match AWP test: the third drop is one Pin lower (carries at 655, lets go at 495; 396 let go at 730, far too high). Everything else as 396, which reached the Goal with the third stack in time. Safety build is still 390. Not run on a robot yet."
+    },
+    {
+      "tag": "build-396-55e3aeb",
+      "note": "TEST 2, not the safety build (that is 390). Match AWP speed test: square turns hand over a little earlier still (18 deg) so the first Pin and step 3 turns should not need a trim, and no stop wait before the square turns. About 1.2 s more cut on paper; the third score lands at about 15 s. Not run on a robot yet."
+    },
+    {
+      "tag": "build-393-976dbf7",
+      "note": "TEST, not the safety build (that is 390). Match AWP speed test for the third score: first Pin drive out no longer stops and creeps back, square turns hand over earlier so they should not need a trim, shorter wait on the seated first Pin, no stop wait before the short stage drives. About 3 s cut on paper. Watch the first Pin. Not run on a robot yet."
+    },
+    {
+      "tag": "build-390-9cbcb55",
+      "note": "Safety build: the match AWP creeps a little slower onto the second Cup and Pin (inner stack), power 26 instead of 30 for the last few inches. Everything else as 387: Toggle holds our color 0.10 s, sideways odometry wheel not used, first Pin from the Skills opening. Not run on a robot yet."
+    },
+    {
+      "tag": "build-387-05412ba",
+      "note": "Start Toggle made safe again: our color has to hold 0.10 s before the auton drives off (384 had no wait and left the Toggle on the wrong color twice). Everything else as 384: sideways odometry wheel not used, first Pin from the Skills opening. Not run on a robot yet."
+    },
+    {
+      "tag": "build-384-85e9195",
+      "note": "Fixes the position going wrong on every turn: the new sideways odometry wheel read backwards (the 11-12 recording shows the position jumping about 10 in during the first turn), so it is no longer used and the robot is back on the forward wheel and the IMU. Start Toggle no longer waits 0.15 s before driving off. First Pin as in 379. Not run on a robot yet."
+    },
+    {
+      "tag": "build-379-1a2bbe5",
+      "note": "Match AWP first Pin now uses the exact Skills first-Pin moves (straight out, braked square turn, straight push), on both sides. After a stack grab the lift rises about half an inch before the robot drives off, in the match AWP and Skills. First Pin is a little slower, so the third score may not fit in 15 s. Not run on a robot yet; run the right side once before a match. Fall back to 374 for the old opening."
+    },
+    {
+      "tag": "build-374-e39e749",
+      "note": "Wall distance sensors set from the wall readings: port 4 is the right sensor and 14 the left (they were swapped), offsets from 240 / 145 / 20 / 20 mm. Still checks only: brain line 7 shows LocS during an auton and driving is unchanged. Includes the 371 sideways wheel offset and the 368 lift fix. Not run on a robot yet."
+    },
+    {
+      "tag": "build-371-f11e234",
+      "note": "Sideways odometry wheel offset set to the taped 4 7/8 in behind the turning center (was a 4.5 in guess), so turns fake less sideways slide. Everything else as 368, including the lift fix. Not run on a robot yet; still check that pushing the robot left makes H go up."
+    },
+    {
+      "tag": "build-368-97c994b",
+      "note": "Lift fix for autons: the lift no longer risks stopping a few degrees off its height (and the route giving up after a 3 s wait) when it gets a new height while still moving, like the lower to the floor before a stack grab. Routes, speeds and heights unchanged from 365. Not run on a robot yet; if the lift acts up, go back to 365."
+    },
+    {
+      "tag": "build-365-38066e8",
+      "note": "Wall distance sensors (ports 1, 12, 4, 14) on as checks only: while an auton runs, brain line 7 shows LocS with how far the wall estimate is from odometry. Driving unchanged. Not run on a robot yet."
+    },
+    {
+      "tag": "build-359-5525e0c",
+      "note": "Reset moved to R2 (D-pad Left does nothing now). After the claw auto-grabs a Pin or Cup + Pin, the lift rises about half an inch by itself. Lift heights unchanged. Not run on a robot yet."
+    },
+    {
+      "tag": "build-356-b19cb39",
+      "note": "Neutral Goal heights 275, 565, 780, 1010, 1190 (teammate measured). Also has the slower radio send and the 7/16 in spool alliance heights. Not run on a robot yet."
+    },
+    {
+      "tag": "build-353-24cbc38",
+      "note": "Sending a session to the laptop over the controller radio no longer drops rows: rows go out 60 ms apart (a 15 s run takes about 17 s to send, Skills about 70 s; wait for SENT before stopping the recording). Includes the 7/16 in spool lift heights. Not run on a robot yet."
+    },
+    {
+      "tag": "build-350-66359e7",
+      "note": "Lift heights for the new 7/16 in spool: alliance 185 to 1140 as measured, neutral 300, 385 measured and 600, 815 estimated; auton lift numbers scaled to match. Auto-grab 75 mm. Not run on a robot yet."
+    },
+    {
+      "tag": "build-347-4f84dde",
+      "note": "Claw auto-grab at 75 mm (was 65). Lift heights are not updated for the new smaller spool yet, so presets stop low. Not run on a robot yet."
+    },
+    {
+      "tag": "build-344-48914fc",
+      "note": "Claw never tilts down: D-pad Up does nothing, push the preload into the open claw at the bottom, auton start no longer lifts and tilts. Solo AWP and Skills Loader grabs use the tilted-up claw. Not run on a robot yet."
+    },
+    {
+      "tag": "build-341-0a320bd",
+      "note": "Hardware update: intake removed (R1/R2 do nothing), cascade on 3 green motors (twice as fast), lift height from the new spool sensor, new sideways odometry wheel, claw auto-grab at 65 mm. Run the tester's Lift directions first."
+    },
+    {
+      "tag": "build-334-55aef9c",
+      "note": "Adds a wall-distance position filter, switched off until the sensors are mounted. Robot behavior unchanged."
+    },
+    {
+      "tag": "build-331-94003dc",
+      "note": "AWP: stack drops exactly square, clamp wait back to 250 ms. Skills rebuilt in straight lines. Route Map prediction corrected"
+    },
+    {
+      "tag": "build-313-3c15a66",
+      "note": "RECF: right Goal + roller, preload aimed 0.6 in left"
+    },
+    {
+      "tag": "build-294-3321f7c",
+      "note": "AWP: 2nd cup and pin lowered onto the 1st, LEDs on"
+    },
+    {
+      "tag": "build-283-5c76fff",
+      "note": "AWP: faster first Pin, driver heading hold fix"
+    }
   ]
 }

@@ -99,7 +99,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.10.0'
+$script:UploaderVersion = '2.11.0'
 $script:UploaderScriptPath = $PSCommandPath
 $script:UploaderManifestUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json'
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
@@ -331,9 +331,9 @@ $SharedCode = {
     # Counting while recording. One state hashtable per recording session, shared with
     # the window through $Sync.Rec. AP, AM and AS lines are rows of ONE autopath
     # recording, so they are counted as rows, never as tests. AL rows (the wall
-    # sensor log) are counted apart as sensor rows: they never change the row count
-    # or whether the recording is whole. Anything else is a tester result: a value,
-    # grouped by test name.
+    # sensor log) are counted apart as sensor rows, and AD rows (a driver recording's
+    # controller log) as driver rows: neither changes the row count or whether the
+    # recording is whole. Anything else is a tester result: a value, grouped by test name.
     function New-RecordState {
         return @{
             Values = 0
@@ -341,6 +341,8 @@ $SharedCode = {
             Seqs = (New-Object 'System.Collections.Generic.HashSet[int]')
             SensorSeqs = (New-Object 'System.Collections.Generic.HashSet[int]')
             SensorRows = 0
+            DriverSeqs = (New-Object 'System.Collections.Generic.HashSet[int]')
+            DriverRows = 0
             Expected = 0; Seen = 0; MaxSeq = -1; Begun = 0; Full = 0; Cut = 0; Open = $false; Last = ''; Orphan = $false
         }
     }
@@ -365,6 +367,8 @@ $SharedCode = {
             $St.Seqs.Clear()
             $St.SensorSeqs.Clear()
             $St.SensorRows = 0
+            $St.DriverSeqs.Clear()
+            $St.DriverRows = 0
             $St.Expected = $expected; $St.Seen = 0; $St.MaxSeq = -1
             $St.Open = $true
             $St.Begun = $St.Begun + 1
@@ -407,6 +411,16 @@ $SharedCode = {
                 $seq = -1
                 if ([int]::TryParse($parts[2], [ref]$seq) -and ($seq -ge 0)) {
                     if ($St.SensorSeqs.Add($seq)) { $St.SensorRows = $St.SensorRows + 1 }
+                }
+            }
+            return
+        }
+        if ($tag -eq 'AD') {
+            # A driver row: the same rule as a sensor row, with its own count.
+            if ($St.Open -and $wire -and (Test-WireDriverPayload $parts[3])) {
+                $seq = -1
+                if ([int]::TryParse($parts[2], [ref]$seq) -and ($seq -ge 0)) {
+                    if ($St.DriverSeqs.Add($seq)) { $St.DriverRows = $St.DriverRows + 1 }
                 }
             }
             return
@@ -1630,6 +1644,24 @@ $SharedCode = {
         return $true
     }
 
+    # True when the payload is a well formed AD row (a driver recording's controller log):
+    # exactly 17 whole numbers, part 1 (the AP sample it belongs to) not below 0, and every
+    # number within 2^31 either way, like an AL row.
+    function Test-WireDriverPayload {
+        param([string]$Payload)
+        $p = $Payload.Split(';')
+        if ($p.Length -ne 17) { return $false }
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        $ns = [System.Globalization.NumberStyles]::AllowLeadingSign
+        for ($i = 0; $i -lt $p.Length; $i++) {
+            $n = [long]0
+            if (-not [long]::TryParse($p[$i], $ns, $inv, [ref]$n)) { return $false }
+            if (($n -gt 2147483648) -or ($n -lt -2147483648)) { return $false }
+            if (($i -eq 1) -and ($n -lt 0)) { return $false }
+        }
+        return $true
+    }
+
     # BEGIN payload: v=1;kind;side;rows;build
     function ConvertFrom-WireBegin {
         param([string]$Payload)
@@ -1724,7 +1756,7 @@ $SharedCode = {
             $hash = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Op.Kind + '|' + $Op.Side + '|' + $sb.ToString())))).Replace('-', '')
         } finally { $sha.Dispose() }
         [void]$Sessions.Add(@{
-            Kind = $Op.Kind; Side = $Op.Side; WasSide = $Op.Side; Rows = $expected; SensorRows = $Op.Sensors.Count; Build = $Op.Build
+            Kind = $Op.Kind; Side = $Op.Side; WasSide = $Op.Side; Rows = $expected; SensorRows = $Op.Sensors.Count; DriverRows = $Op.Drivers.Count; Build = $Op.Build
             Fingerprint = $hash; T = $tArr; X = $xArr; Y = $yArr; H = $hArr
             Marks = $markArr; Events = $eventArr; Source = ''; When = ''; Order = ''
         })
@@ -1767,6 +1799,7 @@ $SharedCode = {
                         Expected = $b.Expected; Kind = $b.Kind; Side = $b.Side; Build = $b.Build; Version = $b.Version
                         Rows = (New-Object 'System.Collections.Generic.Dictionary[int,object]'); Conflict = $null
                         Sensors = (New-Object 'System.Collections.Generic.HashSet[int]')
+                        Drivers = (New-Object 'System.Collections.Generic.HashSet[int]')
                     }
                 } elseif (($tag -eq 'END') -and ($f[2] -eq 'autopath')) {
                     $endRows = 0
@@ -1796,6 +1829,14 @@ $SharedCode = {
                     if ($seq -lt 0) { continue }
                     if (-not (Test-WireSensorPayload $f[3])) { continue }
                     [void]$op.Sensors.Add($seq)
+                } elseif ($tag -eq 'AD') {
+                    # Driver rows: the same rule as sensor rows, counted on their own.
+                    if ($null -eq $op) { continue }
+                    $seq = 0
+                    if (-not [int]::TryParse($f[2], $ns, $inv, [ref]$seq)) { continue }
+                    if ($seq -lt 0) { continue }
+                    if (-not (Test-WireDriverPayload $f[3])) { continue }
+                    [void]$op.Drivers.Add($seq)
                 }
             }
         }
@@ -6341,10 +6382,13 @@ function Show-RouteMapCanvas {
             if ($planSide -eq 'R') { $note = 'Right side' } else { $note = 'Left side' }
         } elseif ($null -ne $sel) {
             $caption = (Get-KindLabel ([string]$sel.Kind) 'L') + '   ' + (Format-MapWhen ([string]$sel.When)) + '   ' + $sel.Rows + ' rows'
-            # Recordings from older builds (and cloud ones) carry no sensor count, so their caption stays as it was.
+            # Recordings from older builds (and cloud ones) carry no sensor or driver count, so their caption stays as it was.
             $sensorRows = 0
             if (($sel -is [System.Collections.IDictionary]) -and $sel.Contains('SensorRows')) { $sensorRows = [int]$sel['SensorRows'] }
             if ($sensorRows -gt 0) { $caption += ' + ' + $sensorRows + ' sensor rows' }
+            $driverRows = 0
+            if (($sel -is [System.Collections.IDictionary]) -and $sel.Contains('DriverRows')) { $driverRows = [int]$sel['DriverRows'] }
+            if ($driverRows -gt 0) { $caption += ' + ' + $driverRows + ' driver rows' }
             if ([string]$sel.WasSide -ne $vside) {
                 if ($sel.WasSide -eq 'R') { $note = 'Recorded on the right side, shown mirrored' } else { $note = 'Recorded on the left side, shown mirrored' }
             }
@@ -6608,6 +6652,7 @@ function Get-RecordStatusText {
         if ($Rec.Open) {
             $openText = 'Recording: ' + $Rec.Seen + ' of ' + $Rec.Expected + ' rows'
             if ($Rec.SensorRows -gt 0) { $openText += ' + ' + $Rec.SensorRows + ' sensor rows' }
+            if ($Rec.DriverRows -gt 0) { $openText += ' + ' + $Rec.DriverRows + ' driver rows' }
             return $openText
         }
         if ($Rec.Last -eq 'full') { return 'Got the full recording. Click Send Results.' }
@@ -8036,6 +8081,38 @@ if ($SelfTest) {
         $p = ConvertFrom-ScourgeWire ($alOne + "`n" + $fixA + $alTwo + "`n")
         & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 0) -and ($p.Sessions[0].SensorRows -eq 0)) 'saved file: AL rows outside a recording must be ignored'
         & $expect ((Get-AutopathFileState $alMix) -eq 'complete') 'saved file: AL rows must not change the file state'
+        # AD rows (a driver recording's controller log) follow the AL rule with their own count, with or without AL rows.
+        $adOne = 'SCOURGE,AD,0,1500;30;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        $adTwo = 'SCOURGE,AD,1,1550;31;-127;127;-127;127;4095;-127;127;-2147483648;2147483647;0;0;0;-1;0;-127,'
+        $adBad = 'SCOURGE,AD,2,1600;32;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1,'
+        $adNeg = 'SCOURGE,AD,3,1650;-1;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        $adMix = $fixA.Replace('SCOURGE,END,autopath,4,', ($alOne + "`n" + $alTwo + "`n" + $adOne + "`n" + $adTwo + "`n" + $adOne + "`n" + $adBad + "`n" + $adNeg + "`n" + 'SCOURGE,END,autopath,4,'))
+        $p = ConvertFrom-ScourgeWire $adMix
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 0)) 'AD rows broke a whole recording'
+        if ($p.Sessions.Count -eq 1) {
+            $adS = $p.Sessions[0]
+            & $expect ($adS.DriverRows -eq 2 -and $adS.SensorRows -eq 2 -and $adS.Rows -eq 4 -and $adS.X.Length -eq 3 -and $adS.Marks.Count -eq 1) 'saved file: AD rows must count once each and leave the rows alone'
+            & $expect ($adS.Fingerprint -eq (ConvertFrom-ScourgeWire $fixA).Sessions[0].Fingerprint) 'saved file: AD rows must not change the fingerprint'
+        }
+        $adOnly = $fixA.Replace('SCOURGE,END,autopath,4,', ($adOne + "`n" + $adTwo + "`n" + 'SCOURGE,END,autopath,4,'))
+        $p = ConvertFrom-ScourgeWire $adOnly
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Sessions[0].DriverRows -eq 2) -and ($p.Sessions[0].SensorRows -eq 0)) 'saved file: AD rows with no AL rows must work'
+        & $expect ((ConvertFrom-ScourgeWire $fixA).Sessions[0].DriverRows -eq 0) 'saved file: an old recording has no driver rows'
+        $p = ConvertFrom-ScourgeWire ($adOne + "`n" + $fixA + $adTwo + "`n")
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Rejected.Count -eq 0) -and ($p.Sessions[0].DriverRows -eq 0)) 'saved file: AD rows outside a recording must be ignored'
+        & $expect ((Get-AutopathFileState $adMix) -eq 'complete') 'saved file: AD rows must not change the file state'
+        # A 60 s driver recording (1200 AP, 300 AL and 1200 AD rows, every number as wide as it gets) reads
+        # whole and stays under the relay's 600000 character limit, so Send takes it in one go.
+        $long = New-Object System.Text.StringBuilder
+        [void]$long.Append("SCOURGE,BEGIN,autopath,1;driver;L;1200;Rec driver,`r`n")
+        for ($i = 0; $i -lt 1200; $i++) { [void]$long.Append('SCOURGE,AP,' + $i + ',' + (59999 - $i) + ";-14399;-14399;-35999;-2147483647;-999999;-999999;-1999;9999,`r`n") }
+        for ($i = 0; $i -lt 300; $i++) { [void]$long.Append('SCOURGE,AL,' + $i + ',59999;' + ($i * 4) + ";S;-1999;-1999;-1999;-1999;URLS;20;20;9999;9999;9999;9999;-2147483647;-2147483647;-2147483647;-2147483647,`r`n") }
+        for ($i = 0; $i -lt 1200; $i++) { [void]$long.Append('SCOURGE,AD,' + $i + ',59999;' + $i + ";-127;-127;-127;-127;4095;-127;-127;-600;-600;-10000;-10000;-2147483647;-1999;1;-127,`r`n") }
+        [void]$long.Append("SCOURGE,END,autopath,1200,`r`n")
+        $longText = $long.ToString()
+        $p = ConvertFrom-ScourgeWire $longText
+        & $expect (($p.Sessions.Count -eq 1) -and ($p.Sessions[0].Rows -eq 1200) -and ($p.Sessions[0].SensorRows -eq 300) -and ($p.Sessions[0].DriverRows -eq 1200)) 'saved file: a 60 s driver recording must read whole'
+        & $expect ($longText.Length -lt 600000) ('saved file: a 60 s driver recording is ' + $longText.Length + ' characters, over the relay limit')
 
         # Right side to left frame: (x, y) -> (-y, -x), heading -> 270 - heading.
         $p = ConvertFrom-ScourgeWire $fixR
@@ -8261,6 +8338,34 @@ if ($SelfTest) {
         & $expectC ($rec.SensorRows -eq 2) 'record: an AL row after END is ignored and the last recording is still described'
         Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;run;L;2;b,'
         & $expectC ($rec.SensorRows -eq 0) 'record: a new BEGIN resets the sensor row count'
+        # AD rows: counted once per number as driver rows, never as values, tests or recording rows.
+        $adRow = '1500;30;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127'
+        $rec = New-RecordState
+        Add-RecordLine $rec ('SCOURGE,AD,0,' + $adRow + ',')
+        & $expectC (($rec.DriverRows -eq 0) -and ($rec.Values -eq 0) -and (-not $rec.Orphan) -and ($rec.Begun -eq 0)) 'record: an AD row with no recording open is ignored'
+        Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;driver;L;2;Rec driver,'
+        Add-RecordLine $rec 'SCOURGE,AP,0,0;0;0;0;0;0;0;0;0,'
+        Add-RecordLine $rec 'SCOURGE,AD,0,1500;30;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        Add-RecordLine $rec 'SCOURGE,AD,0,9999;30;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows + 1 driver rows') 'record: driver rows with no sensor rows read naturally'
+        Add-RecordLine $rec 'SCOURGE,AL,0,600;12;S;-41;7;120;95;UR-?;2;4;312;9999;845;1020;18000;18010;18022;18035,'
+        Add-RecordLine $rec 'SCOURGE,AD,1,1550;31;-127;127;-127;127;4095;-127;127;-2147483648;2147483647;0;0;0;-1;0;-127,'
+        Add-RecordLine $rec 'SCOURGE,AD,2,1600;32;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1,'
+        Add-RecordLine $rec 'SCOURGE,AD,3,1600;32;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127;5,'
+        Add-RecordLine $rec 'SCOURGE,AD,4,1650;-1;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        Add-RecordLine $rec 'SCOURGE,AD,5,1700;33;127;-12;64;0;x;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        Add-RecordLine $rec 'SCOURGE,AD,6,1750;34;127;-12;64;0;2147483649;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        Add-RecordLine $rec 'SCOURGE,AD,-1,1800;35;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127,'
+        Add-RecordLine $rec 'SCOURGE,AD,7,1850;36;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127'
+        & $expectC (($rec.DriverRows -eq 2) -and ($rec.SensorRows -eq 1) -and ($rec.Seen -eq 1) -and ($rec.Values -eq 0) -and ($rec.Tests.Count -eq 0) -and (-not $rec.Orphan)) 'record: AD rows count once per number, malformed ones are ignored, and they are not values or tests'
+        & $expectC ((Get-RecordStatusText $rec) -eq 'Recording: 1 of 2 rows + 1 sensor rows + 2 driver rows') 'record: sensor rows, then driver rows, are appended to the live status'
+        Add-RecordLine $rec 'SCOURGE,AP,1,50;0;0;0;0;0;0;0;0,'
+        Add-RecordLine $rec 'SCOURGE,END,autopath,2,'
+        & $expectC ($rec.Full -eq 1 -and $rec.Cut -eq 0 -and $rec.Values -eq 0 -and $rec.DriverRows -eq 2 -and (Get-RecordStatusText $rec) -eq 'Got the full recording. Click Send Results.') 'record: AD rows must not change whether the recording is whole'
+        Add-RecordLine $rec ('SCOURGE,AD,9,' + $adRow + ',')
+        & $expectC ($rec.DriverRows -eq 2) 'record: an AD row after END is ignored'
+        Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;driver;L;2;Rec driver,'
+        & $expectC (($rec.DriverRows -eq 0) -and ($rec.SensorRows -eq 0)) 'record: a new BEGIN resets the driver row count'
         $rec = New-RecordState
         Add-RecordLine $rec 'SCOURGE,BEGIN,autopath,1;run;L;4;b,'
         Add-RecordLine $rec 'SCOURGE,AP,0,0;0;0;0;0;0;0;0;0,'

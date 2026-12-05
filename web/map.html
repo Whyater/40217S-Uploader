@@ -213,7 +213,7 @@ code { background: var(--track); padding: 1px 4px; border-radius: 4px; }
 .tb-right { margin-left: auto; }
 .toolbar:empty, .tb:empty { display: none; }
 .app[data-frame="local"] .toolbar { display: none; }
-.seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--track); border-radius: 8px; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 2px; background: var(--track); border-radius: 8px; }
 .seg button {
   border: 0; background: transparent; border-radius: 6px; min-height: calc(var(--hit) - 4px); padding: 0 10px;
   font-size: var(--callout); font-weight: 500; transition: background-color 0.15s ease-out, color 0.15s ease-out;
@@ -839,17 +839,22 @@ function normSim(raw) {
   raw.routes.forEach((r, i) => {
     if (!r || typeof r !== 'object') return;
     const fromId = /-([LR])$/.exec(String(r.id || ''));
-    // Skills and RECF (the Pinnacle field) run once from a fixed start in true field coordinates: always the Left frame, never mirrored.
+    // A route on the Skills or Pinnacle field runs once from a fixed start in true field coordinates: always the Left frame,
+    // never mirrored. Files from before the field tag name them only by slot or id: "skills", and "recf" for Pinnacle.
     const pin = r.field === 'pinnacle' || String(r.slot) === 'recf' || String(r.id) === 'recf';
     const skills = !pin && (r.field === 'skills' || String(r.slot) === 'skills' || String(r.id) === 'skills');
     const fixed = pin || skills;
     const side = fixed ? 'L' : /^[LR]$/i.test(String(r.side)) ? String(r.side).toUpperCase() : fromId ? fromId[1] : 'L';
     const s = normSession({ id: r.id != null ? r.id : 'sim-' + (i + 1), kind: 'sim', side, samples: r.samples, events: r.events }, i, 'ms');
     if (s.samples.length < 2) return; // a line needs two points
-    s.slot = pin ? (r.slot != null ? String(r.slot) : 'recf') : fixed ? 'skills' : r.slot != null ? String(r.slot) : null;
+    s.slot = r.slot != null ? String(r.slot) : pin ? 'recf' : skills ? 'skills' : null;
     s.fixed = fixed;
     s.field = pin ? 'pinnacle' : skills ? 'skills' : 'override';
-    s.name = r.name ? String(r.name) : pin ? 'RECF' : fixed ? 'Skills' : s.slot ? 'Taught ' + s.slot : 'AWP';
+    // A routine of the robot's own that runs on the match field under its own slot (solo AWP, BACKUP), not a taught slot.
+    s.builtin = !fixed && s.slot !== null && r.builtin === true;
+    // The routine's controller label, which a recorded run carries as its build label ("Skills 5+5").
+    s.label = typeof r.label === 'string' ? r.label.trim() : '';
+    s.name = r.name ? String(r.name) : pin ? 'RECF' : fixed ? 'Skills' : s.builtin ? s.slot : s.slot ? 'Taught ' + s.slot : 'AWP';
     s.total = isNum(r.total_ms) && r.total_ms > 0 ? r.total_ms / 1000 : s.duration;
     byId.set(s.id, s);
   });
@@ -861,23 +866,33 @@ function normSim(raw) {
   };
 }
 
-// The route picker: AWP first, then Skills (one fixed start, no sides), then every taught slot the prediction or the cleaned routes know about. entry.sim holds the L and R predictions.
+// The route picker: one entry per slot, its label the prediction's name for it. The prediction file says what each route is,
+// so a routine added to the robot shows up here without a change to this page. Groups, in this order: the match AWP; the
+// robot's other routines on the match field (builtin: solo AWP, BACKUP), Left and Right like AWP; the Skills field; the
+// Pinnacle field (both run once from a fixed start, no sides); then every taught slot the prediction or the cleaned routes
+// know about, by letter. Inside a group the file's order is kept. entry.sim holds the L and R predictions, entry.runLabel
+// the controller label its recorded runs carry (lower case, '' when the file gives none).
 const entryMemo = new WeakMap();
 function routeEntries(model) {
   model = model.base || model; // the field view shares its model's picker
   if (entryMemo.has(model)) return entryMemo.get(model);
   const map = new Map();
-  // A Pinnacle (RECF) route runs once from a fixed start in true field coordinates, like Skills, and keeps its own name.
-  const get = (slot, name, field) => {
-    const pin = field === 'pinnacle', fid = pin ? 'pinnacle' : slot === 'skills' ? 'skills' : 'override', key = slot == null ? 'awp' : slot === 'skills' ? 'skills' : pin ? 'p-' + slot : 't-' + slot;
-    if (!map.has(key)) map.set(key, { key, slot: slot == null ? null : slot, label: slot == null ? 'AWP' : slot === 'skills' || pin ? name || (pin ? 'RECF' : 'Skills') : 'Taught ' + slot, routeIdx: -1, sim: {}, fixed: slot === 'skills' || pin, field: fid });
-    return map.get(key);
+  // Any other slot on the match field is a taught slot. A cleaned route (model.routes) is always a taught one.
+  const get = (slot, r) => {
+    const field = r ? r.field : 'override', builtin = !!(r && r.builtin), taught = slot != null && field === 'override' && !builtin;
+    const key = slot == null ? 'awp' : taught ? 't-' + slot : field === 'pinnacle' ? 'p-' + slot : slot;
+    if (!map.has(key)) {
+      map.set(key, { key, slot: slot == null ? null : slot, label: slot == null ? 'AWP' : taught ? 'Taught ' + slot : r.name, routeIdx: -1, sim: {}, fixed: field !== 'override', field, builtin, taught, runLabel: '', order: map.size });
+    }
+    const e = map.get(key);
+    if (r && r.label && !e.runLabel) e.runLabel = r.label.toLowerCase();
+    return e;
   };
   get(null);
-  if (model.sim) model.sim.routes.forEach((r) => { get(r.slot, r.name, r.field).sim[r.side] = r; });
+  if (model.sim) model.sim.routes.forEach((r) => { get(r.slot, r).sim[r.side] = r; });
   model.routes.forEach((r, i) => { get(r.slot).routeIdx = i; });
-  const rank = (e) => (e.slot === null ? 0 : e.slot === 'skills' ? 1 : e.field === 'pinnacle' ? 2 : 3);
-  const list = Array.from(map.values()).sort((a, b) => (rank(a) !== rank(b) ? rank(a) - rank(b) : a.slot < b.slot ? -1 : a.slot > b.slot ? 1 : 0));
+  const rank = (e) => (e.slot === null ? 0 : e.builtin ? 1 : e.field === 'skills' ? 2 : e.field === 'pinnacle' ? 3 : 4);
+  const list = Array.from(map.values()).sort((a, b) => rank(a) - rank(b) || (a.taught ? (a.slot < b.slot ? -1 : a.slot > b.slot ? 1 : 0) : a.order - b.order));
   entryMemo.set(model, list);
   return list;
 }
@@ -885,18 +900,26 @@ const hasSim = (e) => !!(e && (e.sim.L || e.sim.R));
 const simFor = (e, side) => (e ? e.sim[side] || e.sim.L || e.sim.R || null : null);
 // A match autonomous is cut at 15 s and a Skills run goes up to 60 s, so a run longer than this many seconds is a Skills run.
 const SKILLS_MIN_S = 20;
-// The slot a recording is filed under. A taught slot, in the data or the label, always wins. Otherwise a long run is Skills,
-// then the label decides ("Skills" even when stopped early, "RECF ..."); everything else is AWP (null).
-function runSlot(s) {
+// The slot a recording is filed under. A taught slot, in the data or the label, always wins. Then the run's label (the routine's
+// controller label, the build label of a run) picks the picker entry whose route carries the same label; a long run is never
+// filed under a match-field routine that way, whatever its label (those stop at 15 s). Files that carry no labels fall back
+// to the older rules: the two labels below when the picker has that route, then a long run is Skills, then "Skills" (even
+// when stopped early) and "RECF ..."; everything else is AWP (null). The Windows uploader's Get-RunRoutine follows the same order.
+function runSlot(s, entries) {
   if (s.for_slot != null || s.kind !== 'run') return s.for_slot;
-  const b = (s.build || '').trim().toLowerCase();
-  if (s.duration > SKILLS_MIN_S || b === 'skills') return 'skills';
+  const b = (s.build || '').trim().toLowerCase(), long = s.duration > SKILLS_MIN_S, list = entries || [];
+  const own = b ? list.find((x) => x.runLabel === b && !(long && x.field === 'override')) : null;
+  if (own) return own.slot;
+  const has = (slot) => list.some((x) => x.slot === slot);
+  if (b === 'oskills' && has('oskills')) return 'oskills'; // before the length rule: an OSkills run is long too
+  if (b === 'skills 5+5' && has('skills55')) return 'skills55'; // the same for a Skills 5+5 run (its controller label)
+  if (long || b === 'skills') return 'skills';
   return b.indexOf('recf') === 0 ? 'recf' : null;
 }
 // Which entry a recording sits under: its own slot when the picker has one, otherwise AWP (push tests and unplaced files go there,
-// and so does a Skills or RECF run when the prediction has no such entry, so it stays reachable).
+// and so does a run whose route has no entry in this prediction, so it stays reachable).
 function belongs(entries, entry, s) {
-  const slot = runSlot(s);
+  const slot = runSlot(s, entries);
   const own = slot != null && entries.some((x) => x.slot === slot) ? slot : null;
   return entry.slot === own;
 }
@@ -2377,9 +2400,10 @@ function sanitizeDraft(raw) {
     side: lines.length ? (d.side === 'R' && d.field !== 'pinnacle' ? 'R' : 'L') : null,
   }, d.field === 'pinnacle' ? { field: 'pinnacle' } : {});
 }
-// What the map draws while drawing (a plan always stores Override or Pinnacle; drawing from the Skills pick keeps showing the Skills field and its prediction): the whole field with only the prediction under the lines, so no route, recording or step mark is mistaken for one.
-function drawState(state) {
-  return Object.assign({}, state, { fieldId: state.draw && state.draw.field === 'pinnacle' ? 'pinnacle' : state.pick === 'skills' ? 'skills' : 'override', route: null, session: null, step: null, hover: null, view: 'field', layers: Object.assign({}, state.layers, { pred: true }) });
+// What the map draws while drawing (a plan always stores Override or Pinnacle; drawing from a Skills-field pick keeps showing the Skills field and its prediction): the whole field with only the prediction under the lines, so no route, recording or step mark is mistaken for one.
+function drawState(state, model) {
+  const e = model && state.pick != null ? routeEntries(model).find((x) => x.key === state.pick) : null;
+  return Object.assign({}, state, { fieldId: state.draw && state.draw.field === 'pinnacle' ? 'pinnacle' : e && e.field === 'skills' ? 'skills' : 'override', route: null, session: null, step: null, hover: null, view: 'field', layers: Object.assign({}, state.layers, { pred: true }) });
 }
 // Each line: its path, a dot where it starts, an arrow where it ends, and its order number. Sized in px through ctx.k like every other mark.
 function planTag(n) {
@@ -2597,7 +2621,9 @@ function renderLists(model, state, sel) {
       if (s.kind === 'run') {
         const route = model.routes.find((r) => runMatchesRoute(r, s)) || null;
         const sim = title.endsWith(' (simulated)') ? ' (simulated)' : '';
-        const fixed = routeEntries(model).find((x) => x.fixed && x.slot === runSlot(s));
+        const entries = routeEntries(model), slot = runSlot(s, entries);
+        // A run of one of the robot's own routines says that routine's name; a taught one says its route.
+        const fixed = slot != null ? entries.find((x) => x.slot === slot && !x.taught) : null;
         title = fixed ? fixed.label : s.for_slot ? 'Route ' + s.for_slot + sim : title;
         if (s.for_slot && !route && !fixed) note = 'route has changed';
         const sum = runSummary(missRows(route, s), s);
@@ -2854,8 +2880,9 @@ function playInfoText(sel, t) {
   if (!s) return sel.frame === 'local' ? 'This push test has no samples, so there is nothing to play.' : sel.sim ? 'The predicted route is turned off in Layers.' : 'Pick a run or taught session to play it back.';
   const e = activeEvent(s, t);
   // A partner has no use for our step numbers ("step -1 (Opening)"), and the legend above already says what the line is.
-  const root = document.documentElement.classList;
-  if (s.kind === 'sim' && root.contains('embed') && root.contains('partner')) return '';
+  // (No document when map_check.mjs runs this code on its own.)
+  const root = typeof document === 'undefined' ? null : document.documentElement.classList;
+  if (s.kind === 'sim' && root && root.contains('embed') && root.contains('partner')) return '';
   if (s.kind === 'sim') return e ? 'Predicted: ' + (e.step !== null ? 'step ' + e.step : 'a step') + ' (' + (KIND_LABEL[e.type] || e.type || 'step') + ') done at ' + fmt(e.t, 2) + ' s.' : 'Predicted route. No step done yet at this time.';
   const rows = s === sel.runSession ? sel.rows : null;
   if (rows && e) {
@@ -2884,7 +2911,7 @@ function renderEmpty(model, state) {
 // state.draw ({ lines, stroke }) is set while the draw tool is open; then the map layers come from the draw view and the rest of the page is left as it was.
 function renderAll(model, state, W) {
   const sel = resolveSel(model, state), drawing = !!state.draw;
-  const mst = drawing ? drawState(state) : state, msel = drawing ? resolveSel(model, mst) : sel;
+  const mst = drawing ? drawState(state, model) : state, msel = drawing ? resolveSel(model, mst) : sel;
   const ctx = frameCtx(msel.fm, msel, W, msel.viewMode !== 'field', mst.layers);
   const cur = currentStepAt(sel, state.t || 0);
   return {

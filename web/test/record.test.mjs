@@ -257,6 +257,128 @@ test('tally AL: reading a saved file gives the same tally as counting live', () 
   assert.equal(saved.sensorRows, 70);
 });
 
+/* ---------- AD (driver) rows: the AL rule, with their own count and wording ---------- */
+
+const AD_PAYLOAD = '1500;30;127;-12;64;0;2049;127;64;600;-580;2400;2380;-9050;-1;1;127';
+const ad = (i, payload = AD_PAYLOAD) => `SCOURGE,AD,${i},${payload},`;
+
+// A recording with AP/AM/AS rows, then AL rows, then AD rows, then END: the order the robot sends them.
+function withAd(driver, sensor = 0, extra = []) {
+  const lines = fakeAutopath(280, 280, false);
+  for (let i = 0; i < sensor; i++) lines.push(al(i));
+  for (let i = 0; i < driver; i++) lines.push(ad(i));
+  lines.push(...extra, 'SCOURGE,END,autopath,280,');
+  return lines;
+}
+
+test('tally AD: driver rows with sensor rows are a full recording, with 0 values and 0 tests', () => {
+  const t = tallyLines(withAd(280, 70));
+  assert.equal(t.recordings, 1);
+  assert.equal(t.cutOff, 0);
+  assert.equal(t.last, 'full');
+  assert.equal(t.rows, 280);
+  assert.equal(t.sensorRows, 70);
+  assert.equal(t.driverRows, 280);
+  assert.equal(t.values, 0);
+  assert.equal(t.tests.size, 0);
+  assert.equal(t.conflict, false);
+  assert.equal(t.statusLine, 'Got the full recording. Tap Send Results.');
+  assert.equal(t.summary, 'Recorded 1 autopath recording (280 rows + 70 sensor rows + 280 driver rows)');
+});
+
+test('tally AD: driver rows with no sensor rows work and read naturally', () => {
+  const t = tallyLines(withAd(280));
+  assert.equal(t.last, 'full');
+  assert.equal(t.sensorRows, 0);
+  assert.equal(t.driverRows, 280);
+  assert.equal(t.summary, 'Recorded 1 autopath recording (280 rows + 280 driver rows)');
+  const live = new ResultsTally();
+  for (const l of withAd(12).slice(0, -1)) live.add(l.split(','));
+  assert.equal(live.statusLine, 'Recording: 280 of 280 rows + 12 driver rows');
+});
+
+test('tally AD: live status and cut-off wording', () => {
+  const t = new ResultsTally();
+  for (const l of withAd(30, 45).slice(0, -1)) t.add(l.split(','));
+  assert.equal(t.statusLine, 'Recording: 280 of 280 rows + 45 sensor rows + 30 driver rows');
+  const cut = tallyLines(fakeAutopath(280, 4, false).concat([al(0), ad(0), ad(1), ad(2)]));
+  assert.equal(cut.summary, 'Recorded 1 autopath recording (4 rows + 1 sensor rows + 3 driver rows, cut off)');
+});
+
+test('tally AD: a repeat counts once, a changed repeat is ignored without a conflict', () => {
+  const t = tallyLines(withAd(3, 0, [ad(1), ad(1, AD_PAYLOAD.replace('1500;', '1501;'))]));
+  assert.equal(t.driverRows, 3);
+  assert.equal(t.recordings, 1);
+  assert.equal(t.conflict, false);
+});
+
+test('tally AD: malformed rows and rows with no open recording are ignored', () => {
+  const bad = [
+    ad(5, AD_PAYLOAD.split(';').slice(0, 16).join(';')),     // 16 parts
+    ad(6, AD_PAYLOAD + ';1'),                                   // 18 parts
+    ad(7, AD_PAYLOAD.replace('1500;30;', '1500;-1;')),          // negative sample index
+    ad(8, AD_PAYLOAD.replace(';2049;', ';x;')),                 // not an int
+    ad(9, AD_PAYLOAD.replace(';2049;', ';2147483649;')),        // past 2^31
+    ad(10, AD_PAYLOAD.replace(';2049;', ';;')),                 // empty part
+    ad(-1),
+    'SCOURGE,AD,11,' + AD_PAYLOAD,                              // no trailing empty field
+  ];
+  const t = tallyLines(withAd(2, 0, bad));
+  assert.equal(t.driverRows, 2);
+  assert.equal(t.values, 0);
+  assert.equal(t.tests.size, 0);
+  assert.equal(t.last, 'full');
+  const stray = tallyLines([ad(0), ad(1)]);
+  assert.equal(stray.driverRows, 0);
+  assert.equal(stray.values, 0);
+  assert.equal(stray.cutOff, 0);
+  assert.equal(stray.hasAutopath, false);
+  const edge = tallyLines(withAd(0, 0, [ad(0, '0;0;-127;127;-127;127;4095;-127;127;-2147483648;2147483647;0;0;0;-1;0;-127')]));
+  assert.equal(edge.driverRows, 1);
+});
+
+test('tally AD: a new BEGIN resets the count, and a saved file reads the same as counting live', () => {
+  const t = tallyLines([...withAd(5, 2), ...fakeAutopath(6, 6, true, 6)]);
+  assert.equal(t.recordings, 2);
+  assert.equal(t.driverRows, 0);
+  assert.equal(t.sensorRows, 0);
+  const lines = withAd(70, 20, [ad(3), 'SCOURGE,AD,70,junk,']);
+  const live = new ResultsTally();
+  for (const l of lines) live.add(l.split(','));
+  const saved = tallyLines(dataLines(buildCsv(lines)));
+  assert.equal(saved.driverRows, 70);
+  assert.equal(saved.summary, live.closed().summary);
+});
+
+// A 60 s driver recording: 1200 AP rows, 300 AL rows and 1200 AD rows, every number as wide as it
+// gets, so this is longer than any real one. It must fit the relay's limit and go in one POST, whole.
+function longDriverRecording(samples = 1200) {
+  const out = [`SCOURGE,BEGIN,autopath,1;driver;L;${samples};Rec driver,`];
+  for (let i = 0; i < samples; i++) out.push(`SCOURGE,AP,${i},${59999 - i};-14399;-14399;-35999;-2147483647;-999999;-999999;-1999;9999,`);
+  for (let i = 0; i < samples / 4; i++) out.push(al(i, `59999;${i * 4};S;-1999;-1999;-1999;-1999;URLS;20;20;9999;9999;9999;9999;-2147483647;-2147483647;-2147483647;-2147483647`));
+  for (let i = 0; i < samples; i++) out.push(ad(i, `59999;${i};-127;-127;-127;-127;4095;-127;-127;-600;-600;-10000;-10000;-2147483647;-1999;1;-127`));
+  out.push(`SCOURGE,END,autopath,${samples},`);
+  return out;
+}
+
+test('send AD: a 60 s driver recording is one full recording, fits the relay limit, and every row is sent', async () => {
+  const lines = longDriverRecording();
+  const f = file('results-driver', lines);
+  assert.equal(f.tally.last, 'full');
+  assert.equal(f.tally.summary, 'Recorded 1 autopath recording (1200 rows + 300 sensor rows + 1200 driver rows)');
+  const content = buildSubmission({ lines, version: '1', testerBuild: 'build-1', now: NOW });
+  assert.ok(content.body.length < 600000, `body is ${content.body.length} characters`);
+  const fetchFn = fakeFetch({ results: () => new Response('{"ok":true,"issues":[8,9,10,11,12,13],"on_map":true}', { status: 201 }) });
+  const r = await sendResults({ file: f, version: '1', fetchFn, now: NOW });
+  assert.equal(r.ok, true);
+  assert.equal(r.text, TEXT.sentMap);
+  const post = fetchFn.calls.find((c) => c.init.method === 'POST');
+  const body = JSON.parse(post.init.body).body.split('\r\n');
+  assert.equal(body.filter((l) => l.startsWith('SCOURGE,AD,')).length, 1200);
+  assert.equal(body.filter((l) => l.startsWith('SCOURGE,AL,')).length, 300);
+  assert.ok(new TextEncoder().encode(post.init.body).length < 1000000, 'under the relay request limit');
+});
+
 test('tally: tester results keep their wording', () => {
   const t = tallyLines(['SCOURGE,HELLO,tester,1,', 'SCOURGE,BEGIN,drive,0,', 'SCOURGE,drive,left,1.0,m', 'SCOURGE,drive,right,2.0,m',
     'SCOURGE,END,drive,0,', 'SCOURGE,BEGIN,turn,0,', 'SCOURGE,turn,error,0.5,deg']);

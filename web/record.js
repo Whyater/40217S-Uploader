@@ -40,7 +40,7 @@ const STORAGE_KEY = 'scourge-results-v1';
 const SEND_TIMEOUT_MS = 60000;
 const MAX_BODY_CHARS = 600000; // the relay's limit; it splits anything under this into issues itself
 const CLIENT_HEADER = 'web-uploader';
-const ROW_TAGS = new Set(['AP', 'AM', 'AS', 'AL']); // AL: sensor rows, counted apart from the AP/AM/AS rows
+const ROW_TAGS = new Set(['AP', 'AM', 'AS', 'AL', 'AD']); // AL sensor rows and AD driver rows are counted apart from the AP/AM/AS rows
 
 export const TEXT = {
   neutral: 'Recording. On the controller, press X to send.',
@@ -190,6 +190,8 @@ export class ResultsTally {
     this.rows = 0;
     this.sensorRows = 0; // AL rows in the recording; BEGIN and END do not count them
     this.alSeen = new Set(); // AL row numbers already counted (they number from 0 on their own)
+    this.driverRows = 0; // AD rows (a driver recording's controller log); counted like AL rows
+    this.adSeen = new Set(); // AD row numbers already counted (their own numbering from 0)
     this.expected = 0;
     this.last = 'none'; // 'none' | 'full' | 'cutOff'
     this.seen = new Map(); // row number -> row text, so a repeat counts once and a changed repeat is caught
@@ -203,6 +205,7 @@ export class ResultsTally {
     t.tests = new Set(this.tests);
     t.seen = new Map(this.seen);
     t.alSeen = new Set(this.alSeen);
+    t.adSeen = new Set(this.adSeen);
     return t;
   }
 
@@ -224,7 +227,7 @@ export class ResultsTally {
         const begin = wellFormed(fields) ? parseBegin(fields[3]) : null;
         if (!begin) return false;
         if (this.open) this.cutOff += 1; // the last one never ended
-        this.open = true; this.rows = 0; this.sensorRows = 0; this.alSeen = new Set(); this.last = 'none';
+        this.open = true; this.rows = 0; this.sensorRows = 0; this.alSeen = new Set(); this.driverRows = 0; this.adSeen = new Set(); this.last = 'none';
         this.seen = new Map(); this.conflict = false; this.orphaned = false;
         this.expected = begin.rows; this.version = begin.version;
         return true;
@@ -246,6 +249,7 @@ export class ResultsTally {
         this.open = false;
         this.seen = new Map();
         this.alSeen = new Set();
+        this.adSeen = new Set();
         return true;
       }
       case 'HELLO':
@@ -277,6 +281,16 @@ export class ResultsTally {
         this.sensorRows = this.alSeen.size;
         return true;
       }
+      case 'AD': {
+        // Driver rows follow the AL rule: counted once per number inside an open recording, and a
+        // repeat or a bad row is dropped without touching the recording or the tester values.
+        if (!this.open || !wellFormed(fields) || !isInt(fields[2]) || Number(fields[2]) < 0 || !validAd(fields[3])) return false;
+        const seq = Number(fields[2]);
+        if (this.adSeen.has(seq)) return false;
+        this.adSeen.add(seq);
+        this.driverRows = this.adSeen.size;
+        return true;
+      }
       default:
         this.values += 1;
         this.tests.add(fields[1]);
@@ -296,16 +310,19 @@ export class ResultsTally {
     if (!this.hasAutopath) return `Recorded ${tester}`;
     const n = this.recordings + this.cutOff + (this.open ? 1 : 0);
     let auto = `${n} autopath recording${n === 1 ? '' : 's'}`;
-    if (n === 1) auto += ` (${this.rows} rows${this.sensorPart}${this.cutOff === 1 ? ', cut off)' : ')'}`;
+    if (n === 1) auto += ` (${this.rows} rows${this.extraPart}${this.cutOff === 1 ? ', cut off)' : ')'}`;
     else if (this.cutOff > 0) auto += `, ${this.cutOff} cut off`;
     return `Recorded ${this.values > 0 ? `${tester} and ` : ''}${auto}`;
   }
 
   get sensorPart() { return this.sensorRows > 0 ? ` + ${this.sensorRows} sensor rows` : ''; }
+  get driverPart() { return this.driverRows > 0 ? ` + ${this.driverRows} driver rows` : ''; }
+  // What follows the row count: " + 300 sensor rows + 1200 driver rows", either part left out when there are none.
+  get extraPart() { return `${this.sensorPart}${this.driverPart}`; }
 
   // The status line for an autopath recording; null for a tester file.
   get statusLine() {
-    if (this.open) return `Recording: ${this.rows} of ${this.expected} rows${this.sensorPart}`;
+    if (this.open) return `Recording: ${this.rows} of ${this.expected} rows${this.extraPart}`;
     if (this.last === 'full') return TEXT.full;
     if (this.last === 'cutOff') return TEXT.cutOff;
     return null;
@@ -356,6 +373,15 @@ function validAl(payload) {
   if (!p.slice(3, 7).every(num)) return false;
   if (!/^[URLSCBFW?-]{4}$/.test(p[7])) return false;
   return p.slice(8).every(num);
+}
+
+// AD (driver row): exactly 17 whole numbers (time, the AP sample it belongs to, the sticks, the
+// buttons, the drive commands, speeds and currents, the IMU, the lift, the claw and the roller).
+// The sample index is not below 0, and every number is within 2^31 either way, like an AL row.
+function validAd(payload) {
+  const p = payload.split(';');
+  const num = (v) => isInt(v) && Math.abs(Number(v)) <= 2147483648;
+  return p.length === 17 && p.every(num) && Number(p[1]) >= 0;
 }
 
 export function tallyLines(lines) {
@@ -779,7 +805,7 @@ export class Recorder {
     if (!this.saveTimer) this.saveTimer = this.later(() => { this.saveTimer = null; if (this.live) this.save(); }, this.timing.saveMs);
     // Rows arrive many a second: only every 20th, or one after a pause, reaches the screen.
     const isRow = fields.length >= 2 && ROW_TAGS.has(fields[1]);
-    const counted = fields[1] === 'AL' ? this.live.tally.sensorRows : this.live.tally.rows;
+    const counted = fields[1] === 'AL' ? this.live.tally.sensorRows : fields[1] === 'AD' ? this.live.tally.driverRows : this.live.tally.rows;
     const skip = isRow && counted % 20 !== 0 && this.now() - this.lastReport < this.timing.rowGapMs;
     if (skip && !this.flushPending) {
       this.flushPending = true;

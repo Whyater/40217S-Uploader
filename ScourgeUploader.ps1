@@ -99,7 +99,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.9.1'
+$script:UploaderVersion = '2.10.0'
 $script:UploaderScriptPath = $PSCommandPath
 $script:UploaderManifestUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json'
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
@@ -2213,8 +2213,9 @@ $SharedCode = {
     # Turns the text of a GET /map answer into plain data.
     # Returns @{ Status = 'ok'; Sim; SimIsLatest; Recorded; RecordedUpdated; Note } or
     # @{ Status = 'error'; Error }. Sim and Recorded are $null when the service had none.
-    #   Sim      = @{ Tag; Build; Routes = @( @{ Key; Side; Field ('override', 'skills' or 'pinnacle'); Name; Id; TotalMs; T; X; Y; H; Marks; Events } ) }
-    #              Key is the route slot ('A'), 'AWP' for the built-in routine, or 'skills' (one fixed start, Left frame only).
+    #   Sim      = @{ Tag; Build; Routes = @( @{ Key; Side; Field ('override', 'skills' or 'pinnacle'); Name; Id; Label; Builtin; TotalMs; T; X; Y; H; Marks; Events } ) }
+    #              Key is the route slot ('A', 'oskills', 'backup'), 'AWP' for the match routine, or 'skills' for the
+    #              Skills route of older data. Every route on the Skills field is one fixed start, Left frame only.
     #   Recorded = @{ Routes = @( @{ Slot; HasStart; StartX; StartY; Wp = @( @{ X; Y; H; Step } ) } ); Sessions }
     function ConvertFrom-CloudMap {
         param([string]$Text)
@@ -2240,20 +2241,31 @@ $SharedCode = {
                         if (-not ($r -is [System.Collections.IDictionary])) { continue }
                         $side = [string](Get-JsonValue $r 'side')
                         $key = 'AWP'
+                        $hasSlot = $false
                         $slotV = Get-JsonValue $r 'slot'
-                        if (($null -ne $slotV) -and ([string]$slotV).Trim()) { $key = ([string]$slotV).Trim() }
-                        # Skills runs once from a fixed start in field coordinates, so it is always the Left frame.
-                        # The tag 'skills' (newer data) and the slot 'skills' (older data) both mean it.
+                        if (($null -ne $slotV) -and ([string]$slotV).Trim()) { $key = ([string]$slotV).Trim(); $hasSlot = $true }
+                        # A Skills route runs once from a fixed start in field coordinates, so it is always the Left frame.
+                        # Each route on the Skills field keeps its own slot as its key (OSkills, Skills 5+5 and any later
+                        # one get their own entry). Older data marks the one Skills route only by the id or slot 'skills',
+                        # and a Skills-field route with no slot is that one too.
                         $fieldTag = [string](Get-JsonValue $r 'field')
-                        if (($fieldTag -ceq 'skills') -or ([string](Get-JsonValue $r 'id') -ieq 'skills')) { if ($fieldTag -cne 'pinnacle') { $key = 'skills' } }
+                        if (([string](Get-JsonValue $r 'id') -ieq 'skills') -or (($fieldTag -ceq 'skills') -and (-not $hasSlot))) { if ($fieldTag -cne 'pinnacle') { $key = 'skills' } }
                         if ($key -ieq 'skills') { $key = 'skills'; $side = 'L' }
-                        if (($side -cne 'L') -and ($side -cne 'R')) { continue }
                         # A Pinnacle route is in true field coordinates, so it is never mirrored.
                         $fieldName = 'override'
-                        if ($fieldTag -ceq 'pinnacle') { $fieldName = 'pinnacle' } elseif ($key -ceq 'skills') { $fieldName = 'skills' }
+                        if ($fieldTag -ceq 'pinnacle') { $fieldName = 'pinnacle' } elseif (($fieldTag -ceq 'skills') -or ($key -ceq 'skills')) { $fieldName = 'skills'; $side = 'L' }
+                        if (($side -cne 'L') -and ($side -cne 'R')) { continue }
+                        # label is the routine's name on the controller, which recorded runs carry, so a run finds its
+                        # route by it. builtin marks a routine like BACKUP that runs on the match field under its own
+                        # slot: it has both sides like AWP, and it is not a taught route.
+                        $labelText = ''
+                        $labelV = Get-JsonValue $r 'label'
+                        if ($null -ne $labelV) { $labelText = ([string]$labelV).Trim() }
+                        $builtinV = Get-JsonValue $r 'builtin'
                         $pts = ConvertFrom-CloudSamples (Get-JsonValue $r 'samples') 0.001
                         [void]$routes.Add(@{
                             Key = $key; Side = $side; Field = $fieldName; Name = [string](Get-JsonValue $r 'name'); Id = [string](Get-JsonValue $r 'id'); TotalMs = (Get-JsonNumber (Get-JsonValue $r 'total_ms'))
+                            Label = $labelText; Builtin = (($builtinV -is [bool]) -and $builtinV)
                             T = $pts.T; X = $pts.X; Y = $pts.Y; H = $pts.H; Marks = @(); Events = @()
                         })
                     }
@@ -4104,11 +4116,15 @@ function Update-ViewButtons {
     # Skills has one fixed start: Left shows as the only side and neither button works. Drawing a plan still picks a side.
     $p = $script:Plan
     $fixed = (((Test-CloudFixedRoute) -and (-not $p.On)) -or ((Get-ViewFieldName) -ceq 'pinnacle'))
-    Set-SegmentStyle $ui.MapSideL ($fixed -or ($script:Cloud.Side -eq 'L'))
-    Set-SegmentStyle $ui.MapSideR ((-not $fixed) -and ($script:Cloud.Side -eq 'R'))
+    # A routine predicted on one side only shows that side, and the other button stays off.
+    $only = Get-CloudOnlySide
+    $shown = [string]$script:Cloud.Side
+    if ($only) { $shown = $only }
+    Set-SegmentStyle $ui.MapSideL ($fixed -or ($shown -eq 'L'))
+    Set-SegmentStyle $ui.MapSideR ((-not $fixed) -and ($shown -eq 'R'))
     $sideFree = (-not $fixed) -and (-not ($p.On -and (@($p.Lines).Count -gt 0)))
-    $ui.MapSideL.Enabled = $sideFree
-    $ui.MapSideR.Enabled = $sideFree
+    $ui.MapSideL.Enabled = $sideFree -and ($only -cne 'R')
+    $ui.MapSideR.Enabled = $sideFree -and ($only -cne 'L')
 }
 
 # The two view buttons sit at the right end of the header, joined edge to edge.
@@ -4363,33 +4379,61 @@ function Update-MapSessions {
     Update-MapPanel
 }
 
-# Which routine a recorded run belongs to: the taught slot letter (A, B, C), 'Skills', 'RECF' or 'AWP'.
-# A taught route wins, then length (a run past SkillsRunMinSeconds cannot be a match auton), then the
-# label the robot recorded. Nothing is stored: this is worked out each time the list is drawn.
+# The first predicted route under this key, or $null.
+function Get-CloudSimRoute {
+    param([string]$Key)
+    $cl = $script:Cloud
+    if (($null -eq $cl.Data) -or ($null -eq $cl.Data.Sim)) { return $null }
+    foreach ($r in $cl.Data.Sim.Routes) { if ([string]$r.Key -ieq $Key) { return $r } }
+    return $null
+}
+
+# Which routine a recorded run belongs to: the taught slot letter (A, B, C), the key of the predicted
+# route whose label is the run's label ('oskills', 'backup'), 'Skills', 'RECF' or 'AWP'.
+# A taught route wins, then the label of a predicted route, then length (a run past SkillsRunMinSeconds
+# cannot be a match auton), then the label the robot recorded. Nothing is stored: this is worked out
+# each time the list is drawn.
 function Get-RunRoutine {
     param($S)
     $slot = ''
     if ($null -ne $S.ForSlot) { $slot = ([string]$S.ForSlot).Trim() }
     if ($slot) { return $slot }
     $label = ([string]$S.Build).Trim()
-    if ($label -match '^(?i)taught\s+([abc])$') { return $Matches[1].ToUpper() }
     $n = @($S.T).Count
-    if (($n -ge 2) -and (([double]$S.T[$n - 1] - [double]$S.T[0]) -gt $script:SkillsRunMinSeconds)) { return 'Skills' }
+    $long = (($n -ge 2) -and (([double]$S.T[$n - 1] - [double]$S.T[0]) -gt $script:SkillsRunMinSeconds))
+    $cl = $script:Cloud
+    if ($label -and ($null -ne $cl.Data) -and ($null -ne $cl.Data.Sim)) {
+        foreach ($r in $cl.Data.Sim.Routes) {
+            # A long run is not filed under a match field route, whose runs stop at 15 s.
+            if (($long -and ([string]$r.Field -ceq 'override')) -or (-not [string]$r.Label)) { continue }
+            if (([string]$r.Label).Trim() -ieq $label) { return [string]$r.Key }
+        }
+    }
+    if ($label -match '^(?i)taught\s+([abc])$') { return $Matches[1].ToUpper() }
+    # Predictions from before routes carried a label: these two Skills routines are found by name. Both run
+    # past SkillsRunMinSeconds, so they are checked before the length rule.
+    if (($label -ieq 'OSkills') -and ($null -ne (Get-CloudSimRoute 'oskills'))) { return 'oskills' }
+    if (($label -ieq 'Skills 5+5') -and ($null -ne (Get-CloudSimRoute 'skills55'))) { return 'skills55' }
+    if ($long) { return 'Skills' }
     if ($label -ieq 'skills') { return 'Skills' }
     if ($label -like 'RECF*') { return 'RECF' }
     return 'AWP'
 }
 
-# Whether the session list shows this recording for the picked route. Only runs under AWP, Skills
-# and RECF are sorted; every other pick (a taught route, another fixed-start route) and every
-# recording that is not a run is shown as before, so nothing becomes unreachable.
+# Whether the session list shows this recording for the picked route. Only runs under AWP, the
+# Skills field routes, the built-in match field routes and RECF are sorted; every other pick (a
+# taught route, another fixed-start route) and every recording that is not a run is shown as
+# before, so nothing becomes unreachable.
 function Test-MapSessionShown {
     param($S)
     if ([string]$S.Kind -ne 'run') { return $true }
     $route = [string]$script:Cloud.Route
+    $picked = Get-CloudSimRoute $route
     $want = ''
     if ($route -ieq 'AWP') { $want = 'AWP' }
     elseif ($route -ieq 'skills') { $want = 'Skills' }
+    elseif ((Get-CloudRouteField) -ceq 'skills') { $want = $route }
+    elseif (($null -ne $picked) -and $picked.Builtin -and ([string]$picked.Field -ceq 'override')) { $want = $route }
     elseif ($route -like 'recf*') { $want = 'RECF' }
     if (-not $want) { return $true }
     $got = Get-RunRoutine $S
@@ -4607,29 +4651,43 @@ function Get-BuildTagLabel {
     return $Tag
 }
 
-# AWP first, then the fixed-start routes the prediction has (Skills, then Pinnacle ones such as RECF),
-# then each taught route found in the prediction or the recordings.
+# AWP first, then the built-in match field routes (BACKUP) and the Skills field routes (Skills, OSkills, ...),
+# each in the prediction's order, then the Pinnacle ones such as RECF, then each taught route found in the
+# prediction or the recordings. The list comes from the prediction, so a new routine shows up without a new app.
 function Get-CloudRoutes {
     $cl = $script:Cloud
     $list = New-Object System.Collections.ArrayList
     [void]$list.Add(@{ Key = 'AWP'; Label = 'AWP' })
     $keys = @{}
-    $skillsLabel = ''
+    $builtins = New-Object System.Collections.ArrayList
+    $skills = New-Object System.Collections.ArrayList
+    $own = @{}
     $pinnacle = @{}
     if ($null -ne $cl.Data) {
         if ($null -ne $cl.Data.Sim) {
             foreach ($r in $cl.Data.Sim.Routes) {
                 $label = [string]$r.Name
-                if ([string]$r.Key -ieq 'skills') { $skillsLabel = 'Skills'; if ($label) { $skillsLabel = $label } }
-                elseif ([string]$r.Field -ceq 'pinnacle') {
-                    if (-not $label) { $label = [string]$r.Key }
-                    $pinnacle[[string]$r.Key] = $label
-                } elseif ([string]$r.Key -ine 'AWP') { $keys[[string]$r.Key] = $true }
+                $k = [string]$r.Key
+                if ([string]$r.Field -ceq 'skills') {
+                    if (-not $label) { if ($k -ceq 'skills') { $label = 'Skills' } else { $label = $k } }
+                    if (-not $own.ContainsKey($k)) { $own[$k] = $true; [void]$skills.Add(@{ Key = $k; Label = $label }) }
+                } elseif ([string]$r.Field -ceq 'pinnacle') {
+                    if (-not $label) { $label = $k }
+                    $pinnacle[$k] = $label
+                } elseif ($k -ine 'AWP') {
+                    # A built-in routine's Left and Right are one entry, like AWP's.
+                    if ($r.Builtin) {
+                        if (-not $label) { $label = $k }
+                        if (-not $own.ContainsKey($k)) { $own[$k] = $true; [void]$builtins.Add(@{ Key = $k; Label = $label }) }
+                    } else { $keys[$k] = $true }
+                }
             }
         }
-        if ($null -ne $cl.Data.Recorded) { foreach ($r in $cl.Data.Recorded.Routes) { if (([string]$r.Slot -ine 'AWP') -and ([string]$r.Slot -ine 'skills') -and (-not $pinnacle.ContainsKey([string]$r.Slot))) { $keys[[string]$r.Slot] = $true } } }
+        foreach ($k in @($own.Keys)) { $keys.Remove($k) }
+        if ($null -ne $cl.Data.Recorded) { foreach ($r in $cl.Data.Recorded.Routes) { if (([string]$r.Slot -ine 'AWP') -and ([string]$r.Slot -ine 'skills') -and (-not $own.ContainsKey([string]$r.Slot)) -and (-not $pinnacle.ContainsKey([string]$r.Slot))) { $keys[[string]$r.Slot] = $true } } }
     }
-    if ($skillsLabel) { [void]$list.Add(@{ Key = 'skills'; Label = $skillsLabel }) }
+    foreach ($e in $builtins) { [void]$list.Add($e) }
+    foreach ($e in $skills) { [void]$list.Add($e) }
     foreach ($k in @($pinnacle.Keys | Sort-Object)) { [void]$list.Add(@{ Key = [string]$k; Label = [string]$pinnacle[$k] }) }
     foreach ($k in @($keys.Keys | Sort-Object)) { [void]$list.Add(@{ Key = [string]$k; Label = ('Taught ' + $k) }) }
     return $list
@@ -4641,12 +4699,14 @@ function Test-CloudRouteKnown {
     return $false
 }
 
-# The field a route is on: 'pinnacle' when the prediction says so, 'skills' for the Skills route, otherwise 'override'.
+# The field a route is on: 'pinnacle' or 'skills' when the prediction says so (and 'skills' for the
+# Skills route), otherwise 'override'.
 function Get-CloudRouteField {
     $cl = $script:Cloud
     if (($null -ne $cl.Data) -and ($null -ne $cl.Data.Sim)) {
         foreach ($r in $cl.Data.Sim.Routes) {
             if (([string]$r.Key -ieq [string]$cl.Route) -and ([string]$r.Field -ceq 'pinnacle')) { return 'pinnacle' }
+            if (([string]$r.Key -ieq [string]$cl.Route) -and ([string]$r.Field -ceq 'skills')) { return 'skills' }
         }
     }
     if ([string]$cl.Route -ieq 'skills') { return 'skills' }
@@ -4661,15 +4721,33 @@ function Get-ViewFieldName {
     return (Get-CloudRouteField)
 }
 
-# Skills and the Pinnacle routes run once from a fixed start, so they have no side to pick and are never mirrored.
+# The Skills and Pinnacle field routes run once from a fixed start, so they have no side to pick and are never mirrored.
 function Test-CloudFixedRoute {
-    return (([string]$script:Cloud.Route -ieq 'skills') -or ((Get-CloudRouteField) -ceq 'pinnacle'))
+    return ((Get-CloudRouteField) -cne 'override')
 }
 
 # The side the field is drawn from: Left for Skills and Pinnacle, otherwise the picked side.
 function Get-CloudViewSide {
     if ((Test-CloudFixedRoute) -or ((Get-ViewFieldName) -ceq 'pinnacle')) { return 'L' }
+    $only = Get-CloudOnlySide
+    if ($only) { return $only }
     return [string]$script:Cloud.Side
+}
+
+# A built-in routine the prediction has on one side only (solo AWP refuses a Left start) is shown from that
+# side, so picking it never lands on an empty field. The picked side is left alone, so AWP still opens on it
+# afterwards. '' for every other route, and while a plan is being drawn (a plan picks its own side).
+function Get-CloudOnlySide {
+    $cl = $script:Cloud
+    if ($script:Plan.On -or ($null -eq $cl.Data) -or ($null -eq $cl.Data.Sim)) { return '' }
+    $hasL = $false; $hasR = $false
+    foreach ($r in $cl.Data.Sim.Routes) {
+        if (([string]$r.Key -ine [string]$cl.Route) -or (-not $r.Builtin) -or ([string]$r.Field -cne 'override')) { continue }
+        if ([string]$r.Side -ceq 'L') { $hasL = $true } elseif ([string]$r.Side -ceq 'R') { $hasR = $true }
+    }
+    if ($hasL -and (-not $hasR)) { return 'L' }
+    if ($hasR -and (-not $hasL)) { return 'R' }
+    return ''
 }
 
 # The predicted route for the picked route and side, or $null.
@@ -5388,8 +5466,9 @@ function Update-PlanPanel {
     $ui.PlanNoteBox.ReadOnly = $busy
     # The side holds while the plan has lines.
     $sideFree = (-not ($p.On -and ($n -gt 0))) -and ((Get-ViewFieldName) -cne 'pinnacle')
-    $ui.MapSideL.Enabled = $sideFree
-    $ui.MapSideR.Enabled = $sideFree
+    $only = Get-CloudOnlySide
+    $ui.MapSideL.Enabled = $sideFree -and ($only -cne 'R')
+    $ui.MapSideR.Enabled = $sideFree -and ($only -cne 'L')
     $ui.PlanCount.Text = Get-PlanCountText $lines $acts.Count
 
     # The actions list, in route order. Each row keeps its place in the plan in Tag.
@@ -9977,6 +10056,95 @@ if ($SelfTest) {
             Set-CloudRoute 'AWP'
             if ((-not $script:Ui.MapSideL.Enabled) -or (-not $script:Ui.MapSideR.Enabled)) { $failures.Add('Route Map cloud: side buttons should come back for AWP') }
             Set-CloudSide 'L'
+            Set-CloudData $simOnly '2026-10-30T23:05:00Z'
+            # Older data carries no label and no builtin, and a run named OSkills with no OSkills route is still Skills.
+            if (@($skillsOnly.Sim.Routes | Where-Object { ($_.Label -ne '') -or $_.Builtin }).Count -ne 0) { $failures.Add('Route Map cloud: older data should read with no label and no built-in route') }
+            Set-CloudData $skillsOnly '2026-10-30T23:06:00Z'
+            if ((Get-RunRoutine (& $mkRun 'OSkills' 50.0 '')) -cne 'Skills') { $failures.Add('Route Map runs: OSkills with no OSkills route should be Skills') }
+
+            # Every route the prediction has gets its own entry: built-in match field routes after AWP, then every
+            # Skills field route in the file's order with its own name, even one this app has never heard of.
+            $simRt = { param($id, $more, $sd) '{"id":"' + $id + '",' + $more + ',"side":"' + $sd + '","total_ms":2000,"samples":[{"t":0,"x":-50,"y":-20,"h":90},{"t":2000,"x":-30,"y":-10,"h":0}],"events":[]},' }
+            $manyJson = $skillsJson.Replace('{"id":"taught-A-L"', ((& $simRt 'backup-L' '"slot":"backup","name":"BACKUP","label":"BACKUP","builtin":true' 'L') +
+                (& $simRt 'backup-R' '"slot":"backup","name":"BACKUP","label":"BACKUP","builtin":true' 'R') +
+                (& $simRt 'oskills' '"slot":"oskills","name":"OSkills","field":"skills"' 'L') +
+                (& $simRt 'skills55' '"slot":"skills55","name":"Skills 5+5","field":"skills"' 'R') +
+                (& $simRt 'zskills' '"slot":"zskills","name":"ZSkills","field":"skills","label":"ZSkills"' 'L') + '{"id":"taught-A-L"'))
+            $many = ConvertFrom-CloudMap $manyJson
+            $many.Recorded = $null
+            Set-CloudData $many '2026-10-30T23:06:00Z'
+            $mnList = (@(Get-CloudRoutes) | ForEach-Object { [string]$_.Key + '=' + [string]$_.Label }) -join ' | '
+            if ($mnList -cne 'AWP=AWP | backup=BACKUP | skills=Skills | oskills=OSkills | skills55=Skills 5+5 | zskills=ZSkills | A=Taught A') { $failures.Add('Route Map cloud: the picker should list every route in order, got ' + $mnList) }
+            if (@($many.Sim.Routes | Where-Object { $_.Field -eq 'skills' -and $_.Side -ne 'L' }).Count -ne 0) { $failures.Add('Route Map cloud: every Skills field route should parse as the Left frame') }
+            foreach ($skKey in @('oskills', 'skills55', 'zskills')) {
+                Set-CloudSide 'R'
+                Set-CloudRoute $skKey
+                $mnPred = Get-CloudPredicted
+                if (($script:Cloud.Route -cne $skKey) -or ((Get-ViewFieldName) -cne 'skills') -or (-not (Test-CloudFixedRoute)) -or ($null -eq $mnPred) -or ([string]$mnPred.Key -cne $skKey) -or (-not (& $near $mnPred.X[0] -50.0)) -or $script:Ui.MapSideL.Enabled -or $script:Ui.MapSideR.Enabled) { $failures.Add('Route Map cloud: ' + $skKey + ' should show on the Skills field, unmirrored, with no side to pick') }
+                & $paintCanvas ''
+            }
+            if ($script:Ui.MapRouteBox.Items.Count -ne 7) { $failures.Add('Route Map cloud: the route box should have 7 entries, got ' + $script:Ui.MapRouteBox.Items.Count) }
+            Set-CloudRoute 'backup'
+            $bkPred = Get-CloudPredicted
+            if ((Test-CloudFixedRoute) -or ((Get-ViewFieldName) -cne 'override') -or ($null -eq $bkPred) -or ($bkPred.Side -ne 'R') -or (-not (& $near $bkPred.X[0] 20.0)) -or (-not $script:Ui.MapSideL.Enabled)) { $failures.Add('Route Map cloud: BACKUP should be on the match field with both sides, the Right one mirrored') }
+            & $paintCanvas ''
+            Set-CloudSide 'L'
+            # Runs are filed by the label the routes carry, then by name for OSkills and Skills 5+5, then as before.
+            $mnRuns = @(@('OSkills', 50.0, 'oskills'), @('Skills 5+5', 58.0, 'skills55'), @('zskills', 40.0, 'zskills'), @('BACKUP', 12.0, 'backup'), @('BACKUP', 45.0, 'Skills'), @('Skills', 44.4, 'Skills'), @('AWP mirror', 14.5, 'AWP'), @('Taught A', 30.0, 'A'))
+            foreach ($rc in $mnRuns) {
+                $gotRt = Get-RunRoutine (& $mkRun $rc[0] $rc[1] '')
+                if ($gotRt -cne $rc[2]) { $failures.Add('Route Map runs: ' + $rc[0] + ' at ' + $rc[1] + ' s should be ' + $rc[2] + ', got ' + $gotRt) }
+            }
+            # Which runs each pick lists: route key, then run label, length, and whether it shows.
+            $mnShown = @(@('zskills', 'zskills', 40.0, $true), @('zskills', 'Skills', 44.4, $false), @('zskills', 'AWP mirror', 14.5, $false),
+                @('skills', 'Skills', 44.4, $true), @('skills', 'OSkills', 50.0, $false), @('oskills', 'OSkills', 50.0, $true),
+                @('backup', 'BACKUP', 12.0, $true), @('backup', 'AWP mirror', 14.5, $false), @('AWP', 'BACKUP', 12.0, $false), @('AWP', 'AWP mirror', 14.5, $true))
+            foreach ($sc in $mnShown) {
+                Set-CloudRoute $sc[0]
+                if ((Test-MapSessionShown (& $mkRun $sc[1] $sc[2] '')) -ne $sc[3]) { $failures.Add('Route Map runs: under ' + $sc[0] + ' a ' + $sc[1] + ' run should be shown: ' + $sc[3]) }
+            }
+            Set-CloudRoute 'AWP'
+
+            # Solo AWP is predicted from the Right start only: picking it with Left chosen shows the Right run,
+            # mirrored like any Right run, with the Left button off. BACKUP has both sides and follows the pick,
+            # and AWP opens on the side that was picked before.
+            $soloJson = $manyJson.Replace('{"id":"taught-A-L"', ((& $simRt 'solo-R' '"slot":"solo","name":"Solo AWP","label":"Solo AWP","builtin":true' 'R') + '{"id":"taught-A-L"'))
+            $soloData = ConvertFrom-CloudMap $soloJson
+            $soloData.Recorded = $null
+            Set-CloudData $soloData '2026-10-30T23:06:00Z'
+            Set-CloudSide 'L'
+            Set-CloudRoute 'solo'
+            $soPred = Get-CloudPredicted
+            if (($null -eq $soPred) -or ($soPred.Side -ne 'R') -or (-not (& $near $soPred.X[0] 20.0)) -or (-not (& $near $soPred.Y[0] 50.0)) -or ((Get-CloudViewSide) -ne 'R')) { $failures.Add('Route Map cloud: Solo AWP should show its Right run, mirrored, with Left picked') }
+            if ($script:Ui.MapSideL.Enabled -or (-not $script:Ui.MapSideR.Enabled) -or ($script:Ui.MapSideR.BackColor -ne $script:Colors.Accent) -or ($script:Ui.MapSideL.BackColor -eq $script:Colors.Accent)) { $failures.Add('Route Map cloud: for Solo AWP the Right button should be on and the Left one off') }
+            Update-PlanPanel
+            if ($script:Ui.MapSideL.Enabled) { $failures.Add('Route Map cloud: the plan panel should keep the Left button off for Solo AWP') }
+            & $paintCanvas ''
+            Set-CloudRoute 'backup'
+            $bkL = Get-CloudPredicted
+            Set-CloudSide 'R'
+            $bkR = Get-CloudPredicted
+            if (($null -eq $bkL) -or ($bkL.Side -ne 'L') -or ($null -eq $bkR) -or ($bkR.Side -ne 'R') -or (-not $script:Ui.MapSideL.Enabled) -or (-not $script:Ui.MapSideR.Enabled)) { $failures.Add('Route Map cloud: BACKUP should follow the picked side, Left then Right') }
+            Set-CloudSide 'L'
+            Set-CloudRoute 'solo'
+            Set-CloudRoute 'AWP'
+            if (($script:Cloud.Side -ne 'L') -or ((Get-CloudViewSide) -ne 'L') -or (-not $script:Ui.MapSideL.Enabled) -or ([string](Get-CloudPredicted).Side -ne 'L')) { $failures.Add('Route Map cloud: AWP should open on Left again after Solo AWP') }
+
+            # Labels the way the export writes them. The label match gives the lower case key, and a long run is never
+            # filed under a match field routine whatever its label.
+            $lblJson = $skillsJson.Replace('"name":"AWP",', '"name":"AWP","label":"AWP mirror",').Replace('"name":"Skills",', '"name":"Skills","label":"Skills",').Replace('{"id":"taught-A-L"', ((& $simRt 'oskills' '"slot":"oskills","name":"OSkills","field":"skills","label":"OSkills"' 'L') +
+                (& $simRt 'recf' '"slot":"recf","name":"RECF: right Goal + roller","field":"pinnacle","label":"RECF right"' 'L') + '{"id":"taught-A-L"'))
+            $lblData = ConvertFrom-CloudMap $lblJson
+            $lblData.Recorded = $null
+            if (@($lblData.Sim.Routes | Where-Object { $_.Label }).Count -ne 5) { $failures.Add('Route Map cloud: the labeled sample should have 5 labeled routes') }
+            Set-CloudData $lblData '2026-10-30T23:06:00Z'
+            $lblShown = @(@('skills', 'Skills', 44.0, $true), @('oskills', 'Skills', 44.0, $false), @('recf', 'RECF right', 12.0, $true), @('AWP', 'RECF right', 12.0, $false),
+                @('skills', 'AWP mirror', 45.0, $true), @('AWP', 'AWP mirror', 45.0, $false), @('AWP', 'AWP mirror', 14.0, $true), @('skills', 'AWP mirror', 14.0, $false))
+            foreach ($sc in $lblShown) {
+                Set-CloudRoute $sc[0]
+                if ((Test-MapSessionShown (& $mkRun $sc[1] $sc[2] '')) -ne $sc[3]) { $failures.Add('Route Map runs (labeled): under ' + $sc[0] + ' a ' + $sc[2] + ' s ' + $sc[1] + ' run should be shown: ' + $sc[3]) }
+            }
+            Set-CloudRoute 'AWP'
             Set-CloudData $simOnly '2026-10-30T23:05:00Z'
 
             # The Override layout: every Cup, Pin and stack, against the list the robot repo's field.py gives (name, kind, x, y, tip, angle).

@@ -72,7 +72,10 @@ export function modeAvailable(build, modeId) {
 // The four slots a build would fill, in slot order. present: false means the
 // build has no program for that slot.
 export function slotModes(build) {
-  const modes = [MODES[0], MODES[1], MODES[2], slot4Mode(build)];
+  // A build with its own program name (Chronos) puts that name on slot 1.
+  const own = programName(build && build.release && build.release.notes);
+  const first = own ? { ...MODES[0], name: own } : MODES[0];
+  const modes = [first, MODES[1], MODES[2], slot4Mode(build)];
   return modes.map((m) => ({ ...m, present: !!build && modeAvailable(build, m.id) }));
 }
 
@@ -86,6 +89,28 @@ export function buildNumber(tag) {
 export function shortTag(tag) {
   const n = buildNumber(tag);
   return n == null ? String(tag || '') : `Build ${n}`;
+}
+
+// The program name in release notes ("Built from 427398c: Chronos" gives
+// "Chronos"). Scourge builds say "Build 600" there, so they have no name and
+// everything stays as it was. Anything that isn't a plain short name is ignored.
+const PROGRAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$/;
+export function programName(notes) {
+  const first = String(notes == null ? '' : notes).split('\n')[0].trim();
+  const m = /^Built from [0-9a-fA-F]+:\s*(.*)$/.exec(first);
+  if (!m) return null;
+  const name = m[1].trim();
+  if (/^Build \d+$/i.test(name) || !PROGRAM_NAME_RE.test(name)) return null;
+  return name;
+}
+
+// Program names by tag, filled whenever a release's notes are read, so lists
+// can show "Chronos (Build 601)" for builds that are not loaded.
+const PROGRAM_NAMES = new Map();
+export function rememberProgram(tag, notes) {
+  if (typeof tag !== 'string' || !tag) return;
+  const name = programName(notes);
+  if (name) PROGRAM_NAMES.set(tag, name);
 }
 
 const byNumberDesc = (a, b) => (buildNumber(b.tag) ?? -1) - (buildNumber(a.tag) ?? -1);
@@ -102,7 +127,9 @@ export function validateKeepName(s) {
 // "Skills backup (Build 437)" for a kept build, "Build 437" otherwise.
 export function buildTitle(tag, keptName) {
   const base = shortTag(tag);
-  return keptName ? `${keptName} (${base})` : base;
+  if (keptName) return `${keptName} (${base})`;
+  const own = PROGRAM_NAMES.get(tag);
+  return own && base !== String(tag || '') ? `${own} (${base})` : base;
 }
 
 // The 3 highest-numbered entries of full-builds.json except the newest build.
@@ -314,6 +341,7 @@ async function readBuild(cacheName) {
     const metaRes = await cache.match('release.json');
     if (!metaRes) return null;
     const release = await metaRes.json();
+    if (release) rememberProgram(release.tag, release.notes);
     const names = Object.keys((release && release.sha256) || {});
     const files = {};
     for (const name of names) {
@@ -332,7 +360,9 @@ async function readTag(cacheName) {
   try {
     if (!(await caches.has(cacheName))) return null;
     const res = await (await caches.open(cacheName)).match('release.json');
-    const tag = res ? ((await res.json()) || {}).tag : null;
+    const rel = res ? ((await res.json()) || {}) : {};
+    const tag = rel.tag;
+    rememberProgram(tag, rel.notes);
     return typeof tag === 'string' && tag ? tag : null;
   } catch (e) {
     return null;
@@ -571,6 +601,7 @@ export async function loadPublished() {
   let rows;
   try { rows = await res.json(); } catch (e) { throw new Error(CAPTIVE_MESSAGE); }
   if (!Array.isArray(rows)) throw new Error(CAPTIVE_MESSAGE);
+  for (const r of rows) if (r && typeof r.tag_name === 'string') rememberProgram(r.tag_name, r.body); // body repeats the notes line
   return rows
     // Only robot builds: the Mac uploader's own releases share this repo.
     .filter((r) => r && !r.draft && typeof r.tag_name === 'string' && /^build-\d{1,9}-[0-9a-f]{7}$/.test(r.tag_name))
@@ -603,6 +634,7 @@ export async function checkLatest() {
   } catch (e) {
     return { release: have, isNew: false, offline: true, error: CAPTIVE_MESSAGE };
   }
+  if (release && typeof release === 'object') rememberProgram(release.tag, release.notes);
   const stored = await listStored();
   return { release, isNew: !stored.includes(release.tag), offline: false };
 }
@@ -619,6 +651,7 @@ async function downloadBuild({ expectTag, getMeta, getFile }, onProgress) {
     throw new Error(CAPTIVE_MESSAGE);
   }
   if (!release || typeof release !== 'object') throw new Error(CAPTIVE_MESSAGE);
+  rememberProgram(release.tag, release.notes);
   const hashes = release.sha256 || {};
   const names = Object.keys(hashes);
   for (const need of REQUIRED) {

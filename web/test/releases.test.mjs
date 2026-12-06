@@ -314,3 +314,26 @@ test('storedTag reads the tag without loading the files', async () => {
   await p.put('active', new Response('scourge-build-b'));
   assert.equal(await storedTag(), 'new');
 });
+
+test('a build with a program name shows it and uploads slot 1 under it', async () => {
+  const { programName, rememberProgram, buildTitle, slotModes } = await import('../releases.js');
+  const mk = (tag, notes, shaMap) => ({ release: { tag, notes, sha256: shaMap }, files: {} });
+  // Scourge builds: no name, nothing changes.
+  assert.equal(programName('Built from 427398c: Build 600'), null);
+  assert.equal(programName('built from 427398c: build 600'), null);
+  assert.equal(programName('Built from robot code commit 427398c'), null);
+  assert.equal(programName(''), null);
+  assert.equal(programName('Built from abc1234: <script>'), null);
+  assert.equal(programName('Built from abc1234: ' + 'x'.repeat(21)), null);
+  rememberProgram('build-600-bc9a0b3', 'Built from bc9a0b3: Build 600');
+  assert.equal(buildTitle('build-600-bc9a0b3', ''), 'Build 600');
+  assert.equal(slotModes(mk('build-600-bc9a0b3', 'Built from bc9a0b3: Build 600'))[0].name, 'Scourge');
+  // Chronos.
+  assert.equal(programName('Built from 427398c: Chronos\nmore'), 'Chronos');
+  rememberProgram('build-601-427398c', 'Built from 427398c: Chronos');
+  assert.equal(buildTitle('build-601-427398c', ''), 'Chronos (Build 601)');
+  assert.equal(buildTitle('build-601-427398c', 'Mine'), 'Mine (Build 601)');
+  const modes = slotModes(mk('build-601-427398c', 'Built from 427398c: Chronos'));
+  assert.equal(modes[0].name, 'Chronos');
+  assert.equal(modes[1].name, 'Scourge Auton Test');
+});

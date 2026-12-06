@@ -76,7 +76,7 @@ function buildSummary(rel) {
   }
   const short = shortTag(tag);
   const isCI = short !== tag;
-  let title = isCI ? short : subject;
+  let title = isCI ? buildTitle(tag, '') : subject;
   const parts = [];
   if (!title) title = String(rel.title || '').trim() || `Build ${tag}`;
   else if (!isCI) parts.push(`Build ${tag}`);
@@ -349,7 +349,7 @@ async function downloadTag(tag) {
     const from = { newest: 'the newest build on this site', bundled: 'a full build on this site', relay: "the team's relay" };
     const b = await downloadByTag(tag, {
       newestTag: S.newestTag,
-      onSource: (src) => log(`Downloading ${shortTag(tag)} from ${from[src]}`),
+      onSource: (src) => log(`Downloading ${buildTitle(tag, '')} from ${from[src]}`),
       onProgress: ({ file, done, total }) => log(`Downloaded ${file} (${done} of ${total})`),
     });
     S.build = b;
@@ -542,7 +542,7 @@ el.keepForm.addEventListener('submit', async (e) => {
   try {
     const damaged = (await getKept()) === null;
     S.kept = await setKept(S.build.release.tag, v.value);
-    log(`Kept ${shortTag(S.build.release.tag)} as "${v.value}"`);
+    log(`Kept ${buildTitle(S.build.release.tag, '')} as "${v.value}"`);
     if (damaged) { S.result = { kind: 'warn', text: KEPT_RESET_TEXT }; log(KEPT_RESET_TEXT, 'error'); }
     el.keepDlg.close();
   } catch (err) {
@@ -556,7 +556,7 @@ el.keepRemove.addEventListener('click', async () => {
   if (!S.build) return;
   try {
     S.kept = await removeKept(S.build.release.tag);
-    log(`Stopped keeping ${shortTag(S.build.release.tag)}`);
+    log(`Stopped keeping ${buildTitle(S.build.release.tag, '')}`);
   } catch (err) {
     S.result = { kind: 'bad', text: err.message || "Couldn't update the kept builds." };
   }

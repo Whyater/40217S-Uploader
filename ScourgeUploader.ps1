@@ -99,7 +99,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.11.0'
+$script:UploaderVersion = '2.11.1'
 $script:UploaderScriptPath = $PSCommandPath
 $script:UploaderManifestUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json'
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
@@ -2998,6 +2998,9 @@ function Get-BuildSlots {
     $rows = New-Object System.Collections.Generic.List[object]
     for ($i = 0; $i -lt 3; $i++) {
         $m = $script:Modes[$i]
+        # Slot 1 goes up under the build's program name when it has one (a different robot's code).
+        $upName = Get-UploadName $m $Root
+        if ($upName -cne [string]$m.Name) { $m = $m.Clone(); $m.Name = $upName }
         $rows.Add(@{ Mode = $m; Present = [bool](Test-Path (Get-ReleaseAssetPath -Root $Root -AssetName $m.Asset)) })
     }
     if ($null -ne $slotFour) { $rows.Add(@{ Mode = $slotFour; Present = $true }) } else { $rows.Add(@{ Mode = $script:SlotFourNew; Present = $false }) }
@@ -3140,11 +3143,64 @@ function Initialize-Builds {
     Set-SelectedBuild $want -Save
 }
 
-# "Build 313", the short name of a build in the drop-down. Not a CI tag: the tag itself.
-function Get-BuildNumberText {
+# The program name a release carries in its notes: "Built from 427398c: Chronos" gives "Chronos". Scourge
+# builds say "Build 313" there, so they give '' (no name), and so does anything that is not a short plain name.
+# This is the one place the name is read; every label and the slot 1 brain name go through it.
+function Get-ProgramName {
+    param([string]$Notes)
+    $subject = ([string](Split-ReleaseNotes $Notes).Subject).Trim()
+    if (-not $subject) { return '' }
+    if ($subject -match '^Build \d+$') { return '' }
+    if ($subject -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$') { return '' }
+    return $subject
+}
+
+# The program name of the build stored in one folder, read from its version.json. '' when there is none.
+function Get-FolderProgramName {
+    param([string]$Folder)
+    if (-not $Folder) { return '' }
+    $path = Join-Path $Folder 'version.json'
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $v = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        return (Get-ProgramName ([string]$v.notes))
+    } catch { return '' }
+}
+
+# The same for a build on this computer, by tag. A build that is not downloaded has no notes here.
+function Get-TagProgramName {
+    param([string]$Tag)
+    if (($Tag -notmatch '^[A-Za-z0-9._-]+$') -or ($Tag -match '^\.+$')) { return '' }
+    return (Get-FolderProgramName (Join-Path (Join-Path $InstallDir 'builds') $Tag))
+}
+
+# The brain name a slot's program goes up under. Slot 1 of a build with a program name uses it;
+# every other slot, and every build without one, keeps the mode's own name.
+function Get-UploadName {
+    param($Mode, [string]$Folder)
+    if ([int]$Mode.Slot -eq 1) {
+        $p = Get-FolderProgramName $Folder
+        if ($p) { return $p }
+    }
+    return [string]$Mode.Name
+}
+
+# "Build 313" from a CI tag, with no program name. Not a CI tag: the tag itself.
+function Get-BuildNumberOnly {
     param([string]$Tag)
     if ($Tag -match '^build-(\d+)-') { return 'Build ' + $Matches[1] }
     return $Tag
+}
+
+# "Build 313", the short name of a build in the drop-down, or "Chronos (Build 601)" for a build that
+# carries a program name. Not a CI tag: the tag itself.
+function Get-BuildNumberText {
+    param([string]$Tag)
+    $plain = Get-BuildNumberOnly $Tag
+    if ($plain -ceq $Tag) { return $plain }
+    $program = Get-TagProgramName $Tag
+    if ($program) { return ($program + ' (' + $plain + ')') }
+    return $plain
 }
 
 # A build's name at the start of a sentence or as a title: "Build 313", or for a kept build its
@@ -3153,6 +3209,7 @@ function Get-BuildDisplayName {
     param([string]$Tag)
     $plain = Get-BuildNumberText $Tag
     if ($Tag -and $script:Kept.ContainsKey($Tag)) {
+        $plain = Get-BuildNumberOnly $Tag
         if ($plain -ceq $Tag) { return ($script:Kept[$Tag] + ' (' + $Tag + ')') }
         return ($script:Kept[$Tag] + ' (' + $plain + ')')
     }
@@ -4688,7 +4745,11 @@ function Format-CloudWhen {
 function Get-BuildTagLabel {
     param([string]$Tag)
     if ($Tag -and $script:Kept.ContainsKey($Tag)) { return (Get-BuildDisplayName $Tag) }
-    if ($Tag -match '^build-(\d+)-') { return 'build ' + $Matches[1] }
+    if ($Tag -match '^build-(\d+)-') {
+        $program = Get-TagProgramName $Tag
+        if ($program) { return ($program + ' (build ' + $Matches[1] + ')') }
+        return 'build ' + $Matches[1]
+    }
     return $Tag
 }
 
@@ -7026,7 +7087,7 @@ function Save-KeptList {
         foreach ($b in @(Get-StoredBuilds $InstallDir)) {
             $t = [string]$b.Tag
             if ($Kept.ContainsKey($t)) { continue }
-            $n = Get-BuildNumberText $t
+            $n = Get-BuildNumberOnly $t
             if ($n.Length -gt 40) { $n = $n.Substring(0, 40) }
             $Kept[$t] = $n
         }
@@ -7080,7 +7141,7 @@ function Remove-KeptBuild {
 function Invoke-KeepBuild {
     $tag = [string]$script:SelectedTag
     if ($script:Busy -or (-not $tag)) { return }
-    $default = Get-BuildNumberText $tag
+    $default = Get-BuildNumberOnly $tag
     if ($default.Length -gt 40) { $default = $default.Substring(0, 40) }
     $name = Show-NameDialog -Title 'Keep this build' -Prompt ('Keep ' + (Get-BuildNumberText $tag) + ' on this computer under a name you choose. Get latest code will not remove it.') -Default $default -Action 'Keep'
     if ($null -ne $name) { Set-KeptName $tag $name }
@@ -8808,6 +8869,45 @@ if ($SelfTest) {
     } else {
         foreach ($pf in $planFails) { $failures.Add('route map plans: ' + $pf) }
         Write-Host ('  Route Map plans: FAIL (' + ($planFails -join '; ') + ')')
+    }
+
+    # 0c2. A build's program name ("Chronos") comes from its release notes, and only a plain name counts.
+    #      A Scourge build has no name and keeps the old "Build N" and the brain name "Scourge".
+    $progFails = New-Object System.Collections.Generic.List[string]
+    $expectG = { param($ok, $what) if (-not $ok) { [void]$progFails.Add($what) } }
+    $savedInstallDirG = $InstallDir
+    $progRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('scourge-prog-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        & $expectG (((Get-ProgramName 'Built from 427398c: Chronos') -ceq 'Chronos') -and ((Get-ProgramName "Built from 427398c: Chronos`nmore text") -ceq 'Chronos')) 'program name: "Built from 427398c: Chronos" should give Chronos'
+        & $expectG (((Get-ProgramName 'Built from 2808722: Build 308') -ceq '') -and ((Get-ProgramName 'Built from 2808722: build 12') -ceq '') -and ((Get-ProgramName '') -ceq '') -and ((Get-ProgramName 'Built from 2808722:') -ceq '')) 'program name: a Scourge-style subject, an empty one or no notes should give no name'
+        & $expectG (((Get-ProgramName 'Built from abc1234: <script>') -ceq '') -and ((Get-ProgramName 'Built from abc1234: ThisNameIsFarTooLongToUse') -ceq '') -and ((Get-ProgramName 'Built from abc1234: -Chronos') -ceq '')) 'program name: junk should give no name'
+        $builds = Join-Path $progRoot 'builds'
+        foreach ($pair in @(@('build-601-427398c', 'Built from 427398c: Chronos'), @('build-313-3c15a66', 'Built from 3c15a66: Build 313'))) {
+            $d = Join-Path $builds $pair[0]
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+            $v = @{ tag = $pair[0]; name = $pair[0]; notes = $pair[1] }
+            [System.IO.File]::WriteAllText((Join-Path $d 'version.json'), ($v | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+        }
+        $InstallDir = $progRoot
+        $savedKeptG = $script:Kept
+        $script:Kept = @{}
+        & $expectG (((Get-BuildDisplayName 'build-601-427398c') -ceq 'Chronos (Build 601)') -and ((Get-BuildDisplayName 'build-313-3c15a66') -ceq 'Build 313') -and ((Get-BuildDisplayName 'build-999-0000000') -ceq 'Build 999')) 'program name: Chronos should read "Chronos (Build 601)", Scourge "Build 313", an unknown build "Build 999"'
+        $script:Kept = @{ 'build-601-427398c' = 'Pit robot' }
+        & $expectG ((Get-BuildDisplayName 'build-601-427398c') -ceq 'Pit robot (Build 601)') 'program name: a kept name should still win'
+        $script:Kept = $savedKeptG
+        $slotOne = $script:Modes[0]
+        & $expectG (((Get-UploadName $slotOne (Join-Path $builds 'build-601-427398c')) -ceq 'Chronos') -and ((Get-UploadName $slotOne (Join-Path $builds 'build-313-3c15a66')) -ceq 'Scourge') -and ((Get-UploadName $script:Modes[1] (Join-Path $builds 'build-601-427398c')) -ceq 'Scourge Auton Test')) 'program name: slot 1 of Chronos uploads as Chronos, Scourge and the other slots keep their names'
+    } catch {
+        [void]$progFails.Add('program name check threw: ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber)
+    } finally {
+        $InstallDir = $savedInstallDirG
+        Remove-Item -LiteralPath $progRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($progFails.Count -eq 0) {
+        Write-Host '  Program names: OK'
+    } else {
+        foreach ($pf in $progFails) { $failures.Add('program names: ' + $pf) }
+        Write-Host ('  Program names: FAIL (' + ($progFails -join '; ') + ')')
     }
 
     # 0d. Builds on this computer: the newest build, the full builds, kept builds, picking one, and

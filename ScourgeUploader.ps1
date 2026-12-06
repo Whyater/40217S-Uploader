@@ -8938,7 +8938,7 @@ if ($SelfTest) {
                 New-Item -ItemType Directory -Path (Split-Path $p -Parent) -Force | Out-Null
                 [System.IO.File]::WriteAllText($p, ($Tag + '|' + $n), (New-Object System.Text.UTF8Encoding($false)))
             }
-            $ver = @{ tag = $Tag; name = ('Build ' + $Tag); notes = 'Built from abc1234: test'; built_at = $BuiltAt; downloaded_at = '2026-11-09T00:00:00Z' }
+            $ver = @{ tag = $Tag; name = ('Build ' + $Tag); notes = 'Built from abc1234: Build 1'; built_at = $BuiltAt; downloaded_at = '2026-11-09T00:00:00Z' }
             [System.IO.File]::WriteAllText((Join-Path $dir 'version.json'), ($ver | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
             return $dir
         }
@@ -9264,7 +9264,7 @@ if ($SelfTest) {
                     if ($f -eq $Damage) { $served = $utf8.GetBytes('damaged ' + $Tag + '|' + $f) }
                     $hostState.Routes['/releases/download/' + $Tag + '/' + $f] = $served
                 }
-                $json = @{ tag = $Tag; title = ('Build ' + $Tag); notes = 'Built from abc1234: test'; built_at = $BuiltAt; sha256 = $fp } | ConvertTo-Json -Depth 4
+                $json = @{ tag = $Tag; title = ('Build ' + $Tag); notes = 'Built from abc1234: Build 1'; built_at = $BuiltAt; sha256 = $fp } | ConvertTo-Json -Depth 4
                 $hostState.Routes['/releases/download/' + $Tag + '/release.json'] = $utf8.GetBytes($json)
                 return $json
             }
@@ -9332,7 +9332,7 @@ if ($SelfTest) {
                     $hostState.Routes['/releases/download/' + $tg + '/' + $f] = $good
                     if (($script:AssetNames -contains $f) -or ($f -like '*-test-hot.package.bin') -or ($case.Lists -contains $f)) { $fpS[$f] = & $sha256Of $good }
                 }
-                $relS = @{ Tag = $tg; Name = $tg; Notes = 'Built from abc1234: test'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fpS }
+                $relS = @{ Tag = $tg; Name = $tg; Notes = 'Built from abc1234: Build 1'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fpS }
                 $gotRes = Save-ReleaseBuild -Release $relS -ReleasesUrl $relUrl -InstallDir $instSlot4 -AssetNames $script:AssetNames
                 $dirS = Join-Path $instSlot4 ('builds\' + $tg)
                 $hasC = Test-Path (Get-ReleaseAssetPath -Root $dirS -AssetName 'cascade-hot.package.bin')
@@ -9368,7 +9368,7 @@ if ($SelfTest) {
                 $hostState.Routes['/releases/download/' + $t437 + '/' + $f] = $good
                 $fp437[$f] = & $sha256Of $good
             }
-            $rel437 = @{ Tag = $t437; Name = $t437; Notes = 'Built from abc1234: test'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fp437 }
+            $rel437 = @{ Tag = $t437; Name = $t437; Notes = 'Built from abc1234: Build 1'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fp437 }
             $got437 = Save-ReleaseBuild -Release $rel437 -ReleasesUrl $relUrl -InstallDir $instSlot4 -AssetNames $script:AssetNames
             $slots437 = @(Get-BuildSlots -Root (Join-Path $instSlot4 ('builds\' + $t437)))
             & $expectB (($got437.Status -eq 'downloaded') -and $slots437[3].Present -and ($slots437[3].Mode.Label -ceq 'Cascade Only') -and ($slots437[3].Mode.Asset -ceq 'autopath-hot.package.bin')) ('slot 4: build 437 should download the autopath file as Cascade Only, got ' + $got437.Status + ' / ' + $slots437[3].Mode.Label)
@@ -9637,7 +9637,7 @@ if ($SelfTest) {
                     New-Item -ItemType Directory -Path (Split-Path $p -Parent) -Force | Out-Null
                     [System.IO.File]::WriteAllText($p, ($Tag + '|' + $n), (New-Object System.Text.UTF8Encoding($false)))
                 }
-                $ver = @{ tag = $Tag; name = $Tag; notes = ('Built from ' + $Tag.Substring($Tag.Length - 7) + ': test'); built_at = $BuiltAt; downloaded_at = '2026-11-09T00:00:00Z' }
+                $ver = @{ tag = $Tag; name = $Tag; notes = ('Built from ' + $Tag.Substring($Tag.Length - 7) + ': Build 1'); built_at = $BuiltAt; downloaded_at = '2026-11-09T00:00:00Z' }
                 [System.IO.File]::WriteAllText((Join-Path $dir 'version.json'), ($ver | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
             }
             & $uiMake 'build-320-2020202' '2026-11-08T16:00:00Z'
@@ -9848,7 +9848,7 @@ if ($SelfTest) {
                     New-Item -ItemType Directory -Path (Split-Path $p -Parent) -Force | Out-Null
                     [System.IO.File]::WriteAllText($p, ($Tag + '|' + $n), $utf8Ui)
                 }
-                $ver = @{ tag = $Tag; name = $Tag; notes = 'Built from abc1234: test'; built_at = '2026-11-12T00:00:00Z'; downloaded_at = '2026-11-12T00:00:00Z' }
+                $ver = @{ tag = $Tag; name = $Tag; notes = 'Built from abc1234: Build 1'; built_at = '2026-11-12T00:00:00Z'; downloaded_at = '2026-11-12T00:00:00Z' }
                 [System.IO.File]::WriteAllText((Join-Path $dir 'version.json'), ($ver | ConvertTo-Json), $utf8Ui)
             }
             $tNew = 'build-340-4040404'; $tOld = 'build-341-4141414'; $tOne = 'build-342-4242424'

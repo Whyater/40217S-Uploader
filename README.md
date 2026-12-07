@@ -25,6 +25,8 @@ The uploader can update itself. If your copy is an old one that cannot, run the 
 
 Clicking **Get latest code** also updates the uploader whenever a newer one is published. It downloads the new version, checks its fingerprint, restarts, and then gets the code. If the update check fails, the code download still works.
 
+If the team password changes, the app asks for the new one. To sign in again on purpose, click **Change team password** in the main window.
+
 ## On a Mac
 
 There is a Mac version with the same features (uploading, Robot tests, and self-update). It needs an Apple silicon Mac on macOS 26 or later, and the PROS extension installed in VS Code.

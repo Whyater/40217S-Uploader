@@ -63,7 +63,7 @@ const openLimiter = () => ({ limit: async () => ({ success: true }) });
 function lockedEnv(extra = {}) {
   return {
     UPLOADER_PASSWORD: PASSWORD, TEAM_CODE, INGEST_TOKEN: "ingest-1234", GITHUB_TOKEN: "gh-token",
-    LIMITER: openLimiter(), LIMITER_READ: openLimiter(), LIMITER_LOGIN: openLimiter(),
+    LIMITER: openLimiter(), LIMITER_READ: openLimiter(), LIMITER_LOGIN: openLimiter(), LIMITER_LOGIN_ALL: openLimiter(),
     MAP: fakeKv({ "sim/latest": simBlob(), recorded: '{"sessions":[{"id":"run-1"}]}' }), ASSETS: fakeAssets(), ...extra,
   };
 }
@@ -331,7 +331,9 @@ test("the X-Scourge-Session token works on its own; X-Team-Code is refused every
 test("lockdown with anything missing, or a password under 12 characters, answers 500 everywhere and never opens", async () => {
   const broken = [
     { INGEST_TOKEN: undefined }, { INGEST_TOKEN: "" }, { LIMITER_LOGIN: undefined }, { LIMITER_READ: undefined },
-    { LIMITER: undefined }, { UPLOADER_PASSWORD: "elevenchars" },
+    { LIMITER: undefined }, { LIMITER_LOGIN_ALL: undefined }, { UPLOADER_PASSWORD: "elevenchars" },
+    { UPLOADER_PASSWORD: "abc def ghi jk" }, { UPLOADER_PASSWORD: " leading-space-pass" }, { UPLOADER_PASSWORD: "trailing-space-pass " },
+    { UPLOADER_PASSWORD: "aaaabbbbccccdddd" }, { UPLOADER_PASSWORD: "pässwort-lang-genug" }, { UPLOADER_PASSWORD: "tab\tseparated-pass" },
   ];
   const paths = [
     ["POST", "/login"], ["GET", "/login"], ["GET", "/session"], ["GET", "/builds"], ["GET", "/manifest?app=mac"], ["GET", "/download?app=mac"],
@@ -360,8 +362,10 @@ test("lockdown with anything missing, or a password under 12 characters, answers
   const ingestOnly = { ...lockedEnv(), LIMITER_LOGIN: undefined };
   const put = await worker.fetch(call("/map/sim/build-1-aaaaaaa", { method: "PUT", headers: { Authorization: "Bearer ingest-1234" }, body: "{}" }), ingestOnly);
   assert.equal(put.status, 200, "CI's ingest routes keep working");
-  const twelve = await worker.fetch(call("/login"), { ...lockedEnv(), UPLOADER_PASSWORD: "twelve-chars" });
-  assert.equal(twelve.status, 200, "12 characters is enough");
+  for (const good of ["twelve-chars", "a b c d e f g h i j k l", "abcdefgh1234"]) {
+    const ok = await worker.fetch(call("/login"), { ...lockedEnv(), UPLOADER_PASSWORD: good });
+    assert.equal(ok.status, 200, `${good}: 12 non-space characters, 8 different ones, is enough`);
+  }
 });
 
 function keyRecorder() {
@@ -371,28 +375,30 @@ function keyRecorder() {
 
 test("rate limit keys use the /64 for IPv6 and the whole address for IPv4", async () => {
   const cases = [
-    ["2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"],
-    ["2001:0DB8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"],
-    ["2001:db8:1:2::9", "2001:db8:1:2::/64"],
-    ["2001:db8::1", "2001:db8:0:0::/64"],
-    ["::1", "0:0:0:0::/64"],
-    ["::ffff:192.0.2.1", "0:0:0:0::/64"],
-    ["fe80::1%eth0", "fe80:0:0:0::/64"],
-    ["203.0.113.9", "203.0.113.9"],
+    ["2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64", "2001:db8:1::/48"],
+    ["2001:0DB8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64", "2001:db8:1::/48"],
+    ["2001:db8:1:2::9", "2001:db8:1:2::/64", "2001:db8:1::/48"],
+    ["2001:db8::1", "2001:db8:0:0::/64", "2001:db8:0::/48"],
+    ["::1", "0:0:0:0::/64", "0:0:0::/48"],
+    ["::ffff:192.0.2.1", "0:0:0:0::/64", "0:0:0::/48"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64", "fe80:0:0::/48"],
+    ["203.0.113.9", "203.0.113.9", null],
   ];
-  for (const [ip, key] of cases) {
-    const env = lockedEnv({ LIMITER_LOGIN: keyRecorder(), LIMITER_READ: keyRecorder(), LIMITER: keyRecorder() });
+  for (const [ip, key, key48] of cases) {
+    const env = lockedEnv({ LIMITER_LOGIN: keyRecorder(), LIMITER_LOGIN_ALL: keyRecorder(), LIMITER_READ: keyRecorder(), LIMITER: keyRecorder() });
     await worker.fetch(call("/login", { method: "POST", headers: { "CF-Connecting-IP": ip }, body: "{}" }), env);
     await worker.fetch(call("/partner/map", { headers: { "CF-Connecting-IP": ip, "X-Partner-Code": "x" } }), env);
     await worker.fetch(call("/partners", { method: "POST", headers: { ...authed, "CF-Connecting-IP": ip }, body: "{}" }), env);
-    assert.deepEqual(env.LIMITER_LOGIN.keys, [`login:${key}`], ip);
+    assert.deepEqual(env.LIMITER_LOGIN.keys, key48 ? [`login:${key}`, `login48:${key48}`] : [`login:${key}`], ip);
+    assert.deepEqual(env.LIMITER_LOGIN_ALL.keys, ["login:all"], ip);
     assert.deepEqual(env.LIMITER_READ.keys, [`partner:${key}`], ip);
     assert.deepEqual(env.LIMITER.keys, [`partners:${key}`], ip);
   }
   const a = lockedEnv({ LIMITER_LOGIN: failLimiter() });
   for (let i = 0; i < 10; i += 1) await loginFrom(a, "nope", `2001:db8:1:2::${i + 1}`);
   assert.equal((await loginFrom(a, PASSWORD, "2001:db8:1:2:ffff::1")).status, 429, "another address in the same /64 shares the count");
-  assert.equal((await loginFrom(a, PASSWORD, "2001:db8:1:3::1")).status, 200, "the next /64 does not");
+  assert.equal((await loginFrom(a, PASSWORD, "2001:db8:1:3::1")).status, 429, "the next /64 in the same /48 shares the /48 count");
+  assert.equal((await loginFrom(a, PASSWORD, "2001:db8:2::1")).status, 200, "another /48 does not");
 });
 
 test("a partner password equal to any secret gets one generic answer, and changes are limited before any compare", async () => {
@@ -420,12 +426,98 @@ test("a partner password equal to any secret gets one generic answer, and change
   assert.equal((await worker.fetch(call("/partners", { headers: authed }), reads)).status, 200, "reading the list needs only the token");
 });
 
+test("with LOCKDOWN=required a missing or weak password shuts everything, never reopening the old mode", async () => {
+  const paths = [
+    ["GET", "/asset?tag=build-432-53fdd69&name=release.json"], ["POST", "/results"], ["GET", "/map"], ["GET", "/partners"],
+    ["GET", "/partner/map"], ["POST", "/plans"], ["GET", "/login"], ["POST", "/login"], ["GET", "/builds"], ["GET", "/"], ["GET", "/nothing"],
+  ];
+  for (const password of [undefined, "", "short-pass", "aaaabbbbccccdddd"]) {
+    const env = { ...lockedEnv(), UPLOADER_PASSWORD: password, LOCKDOWN: "required" };
+    let github = 0;
+    await withFetch(async () => { github += 1; return new Response("{}"); }, async () => {
+      for (const [method, path] of paths) {
+        const response = await worker.fetch(call(path, {
+          method, body: method === "POST" ? JSON.stringify({ title: "Robot data 2026-10-26", body: "Uploader x\n\nrow", code: TEAM_CODE }) : undefined,
+          headers: { "X-Team-Code": TEAM_CODE, "X-Scourge-Client": "x", "X-Partner-Code": "archive-pass" },
+        }), env);
+        assert.equal(response.status, 500, `${password} ${method} ${path}`);
+        assert.deepEqual(await response.json(), { ok: false, error: "not configured" });
+      }
+    });
+    assert.equal(github, 0);
+    const put = await worker.fetch(call("/map/recorded", { method: "PUT", headers: { Authorization: "Bearer ingest-1234" }, body: "{}" }), env);
+    assert.equal(put.status, 200, "CI's ingest keeps working");
+  }
+  const ready = lockedEnv({ LOCKDOWN: "required" });
+  assert.equal((await worker.fetch(call("/session", { headers: authed }), ready)).status, 200, "required plus a good setup is lockdown");
+  const other = { ...lockedEnv(), UPLOADER_PASSWORD: undefined, LOCKDOWN: "yes" };
+  assert.equal((await worker.fetch(call("/map", { headers: { "X-Team-Code": TEAM_CODE } }), other)).status, 200, "only the exact value turns it on");
+});
+
+test("login also counts the IPv6 /48 and every sign-in everywhere; any one running out is 429", async () => {
+  const all = lockedEnv({ LIMITER_LOGIN_ALL: { limit: async ({ key }) => ({ success: key !== "login:all" }) } });
+  assert.equal((await loginFrom(all, PASSWORD)).status, 429, "the global count");
+  const net = lockedEnv({ LIMITER_LOGIN: { limit: async ({ key }) => ({ success: !key.startsWith("login48:") }) } });
+  assert.equal((await loginFrom(net, PASSWORD, "2001:db8:9:1::5")).status, 429, "the /48 count");
+  assert.equal((await loginFrom(net, PASSWORD, "198.51.100.8")).status, 200, "IPv4 has no /48 count");
+  const counted = lockedEnv({ LIMITER_LOGIN_ALL: failLimiter(60) });
+  for (let i = 0; i < 60; i += 1) await loginFrom(counted, "nope", `192.0.2.${i}`);
+  assert.equal((await loginFrom(counted, PASSWORD, "203.0.113.200")).status, 429, "60 tries from 60 addresses use up the minute");
+});
+
+test("login refuses a code the installer could never send, like a wrong one", async () => {
+  const long = "Abcdefgh-1".repeat(13); // 130 printable characters
+  const env = { ...lockedEnv(), UPLOADER_PASSWORD: long };
+  const response = await loginFrom(env, long);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { ok: false, error: "wrong password" });
+  const okEnv = { ...lockedEnv(), UPLOADER_PASSWORD: long.slice(0, 128) };
+  assert.equal((await loginFrom(okEnv, long.slice(0, 128))).status, 200, "128 is allowed");
+  assert.equal((await loginFrom(lockedEnv(), `${PASSWORD}\u00e9`)).status, 401);
+  assert.equal((await loginFrom(lockedEnv(), `${PASSWORD}\n`)).status, 401);
+});
+
+test("the locked /asset cache is never served by the open path, which never sends the token", async () => {
+  const store = new Map();
+  globalThis.caches = { default: {
+    match: async (req) => { const r = store.get(req.url); return r ? r.clone() : undefined; },
+    put: async (req, res) => { store.set(req.url, res); },
+  } };
+  try {
+    const { stub } = github({ assets: { "build-620-48db8c6": { "release.json": "locked-copy" } } });
+    const locked = await withFetch(stub, () => worker.fetch(call("/asset?tag=build-620-48db8c6&name=release.json", { headers: authed }), lockedEnv()));
+    assert.equal(await locked.text(), "locked-copy");
+    assert.deepEqual([...store.keys()], ["https://locked-asset-cache.invalid/build-620-48db8c6/release.json"]);
+    const calls = [];
+    const open = await withFetch(async (url, options) => {
+      calls.push({ url: String(url), auth: options?.headers?.Authorization ?? null });
+      return new Response("public-copy", { status: 200 });
+    }, () => worker.fetch(call("/asset?tag=build-620-48db8c6&name=release.json"), { GITHUB_TOKEN: "gh-token" }));
+    assert.equal(await open.text(), "public-copy", "a miss for the open path, not the locked copy");
+    assert.deepEqual(calls, [{ url: "https://github.com/Whyater/40217S-Uploader/releases/download/build-620-48db8c6/release.json", auth: null }]);
+  } finally {
+    delete globalThis.caches;
+  }
+});
+
+test("a partner password can't be the team's own name, or the name with up to 4 characters added", async () => {
+  const env = lockedEnv();
+  const post = (name, code) => worker.fetch(call("/partners", { method: "POST", headers: authed, body: JSON.stringify({ name, code, build: "latest" }) }), env);
+  for (const code of ["ironlions", "Iron-Lions!", "iron lions", "ironlions1234", "2026ironlions", "xironlionsx"]) {
+    const response = await post("Iron Lions", code);
+    assert.equal(response.status, 400, code);
+    assert.deepEqual(await response.json(), { ok: false, error: "choose a different password" });
+  }
+  assert.equal((await post("Iron Lions", "ironlions12345")).status, 201, "5 extra characters is allowed");
+  assert.equal((await post("!!!", "punctuation-team")).status, 201, "a name with no letters or digits checks nothing");
+});
+
 /* ---------- CSRF ---------- */
 
 test("a cookie-authenticated change needs X-Scourge-Client; a token-header change does not", async () => {
   const env = lockedEnv();
   const { cookie } = await login(env);
-  const body = JSON.stringify({ name: "Archive", code: "archive-1", build: "latest" });
+  const body = JSON.stringify({ name: "Archive", code: "harbor-key-1", build: "latest" });
   const bare = await worker.fetch(call("/partners", { method: "POST", headers: { Cookie: cookie }, body }), env);
   assert.equal(bare.status, 403);
   assert.equal(env.MAP.store.get("partners"), undefined);
@@ -512,6 +604,14 @@ test("the partner files are served without signing in, and /partner goes to the 
   assert.equal((await worker.fetch(call("/mapcloud.js"), env)).status, 401, "only the listed map file is public");
 });
 
+test("web/ is asked for the decoded path that was checked, not the raw one", async () => {
+  const env = lockedEnv();
+  assert.equal((await worker.fetch(call("/partner%2Ejs"), env)).status, 200);
+  assert.equal((await worker.fetch(call("/ap%70.js", { headers: authed }), env)).status, 200);
+  assert.equal((await worker.fetch(call("/ap%70.js"), env)).status, 401, "decoded, it is a gated file");
+  assert.deepEqual(env.ASSETS.calls, ["/partner.js", "/app.js"]);
+});
+
 test("signed in, files come from web/ with private caching, pages with no-store", async () => {
   const env = lockedEnv();
   const { cookie } = await login(env);
@@ -556,6 +656,7 @@ test("the web tests and web/package.json are never served, even signed in", asyn
     "/test/builds.test.mjs", "/test", "/test/", "/TEST/builds.test.mjs", "/%74est/builds.test.mjs", "/test%2Fbuilds.test.mjs",
     "/icons/..%2Ftest%2Fbuilds.test.mjs", "/icons/%2e%2e/test/builds.test.mjs", "/package.json", "/Package.json",
     "/%70ackage.json", "/.assetsignore", "/icons/.hidden", "//test/builds.test.mjs", "/x%5C..%5Ctest", "/%E0%A4%A",
+    "/icons/%252e%252e/app.js", "/%2570artner.js", "/app%2525.js",
   ];
   for (const path of paths) {
     const response = await worker.fetch(new Request(ORIGIN + path, { headers: { Cookie: cookie, Accept: "text/html" } }), env);
@@ -881,17 +982,17 @@ test("in lockdown a partner password needs 8 characters, and a stored short one 
 test("the owner sets routes per team; an update without routes keeps them; choices come from the latest build", async () => {
   const env = lockedEnv();
   const post = (body) => worker.fetch(call("/partners", { method: "POST", headers: authed, body: JSON.stringify(body) }), env);
-  const added = await post({ name: "Archive", code: "archive-1", build: "latest", routes: ["skills", "skills", "future-id"] });
+  const added = await post({ name: "Archive", code: "harbor-key-1", build: "latest", routes: ["skills", "skills", "future-id"] });
   assert.equal(added.status, 201);
   assert.deepEqual((await added.json()).teams[0].routes, ["skills", "future-id"]);
-  const updated = await post({ name: "archive", code: "archive-2", build: "latest" });
+  const updated = await post({ name: "archive", code: "harbor-key-2", build: "latest" });
   assert.deepEqual((await updated.json()).teams[0].routes, ["skills", "future-id"]);
   const list = await (await worker.fetch(call("/partners", { headers: authed }), env)).json();
   assert.deepEqual(list.route_choices, [
     { id: "awp-L", name: "AWP" }, { id: "awp-R", name: "AWP" }, { id: "skills", name: `Skills ${"x".repeat(53)}` }, { id: "recf", name: "RECF" },
   ]);
   for (const routes of ["skills", [1], ["bad id"], ["x".repeat(41)], Array.from({ length: 31 }, (_, i) => `r${i}`), null]) {
-    const response = await post({ name: "Archive", code: "archive-3", build: "latest", routes });
+    const response = await post({ name: "Archive", code: "harbor-key-3", build: "latest", routes });
     assert.equal(response.status, 400, JSON.stringify(routes).slice(0, 40));
   }
   env.MAP.store.delete("sim/latest");

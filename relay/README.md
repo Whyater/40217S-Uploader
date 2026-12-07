@@ -15,7 +15,9 @@ The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
 `npx wrangler secret delete UPLOADER_PASSWORD` to go back.
 
 - Unset (or empty) keeps the old behavior. Every route that existed before works
-  exactly as it did: `/asset` needs no code, `/results` files for anyone,
+  as it did, with one change: `/asset` needs no code and makes only anonymous
+  downloads from GitHub's public release addresses (it no longer falls back to
+  the relay's token when GitHub rate-limits), `/results` files for anyone,
   `/map`, `/plans` and `/partners` take `X-Team-Code` equal to `TEAM_CODE`, and
   browsers may call them from `https://whyater.github.io`. The routes added
   with the lockdown (`/login`, `/logout`, `/session`, `/builds`, `/manifest`,
@@ -26,12 +28,34 @@ The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
   uploader, and it is checked in one place only: `POST /login`. `TEAM_CODE` and
   the `X-Team-Code` header are not accepted anywhere.
 
-`UPLOADER_PASSWORD` must be at least 12 characters; a random passphrase of
-several words is best. Lockdown also needs `INGEST_TOKEN` and the `LIMITER`,
-`LIMITER_READ` and `LIMITER_LOGIN` bindings. If the password is shorter or any
-of those is missing, every route except CI's two ingest routes answers
-`500 {"ok":false,"error":"not configured"}`, so a half-finished setup never
-opens anything or falls back to a weaker key.
+`UPLOADER_PASSWORD` must be printable ASCII only, with no space at either end,
+at least 12 characters that are not spaces, and at least 8 different
+characters; a random passphrase of several words is best. Keep it to 128
+characters or fewer, since `POST /login` refuses longer codes (as the Windows
+installer does). Lockdown also needs `INGEST_TOKEN` and the `LIMITER`,
+`LIMITER_READ`, `LIMITER_LOGIN` and `LIMITER_LOGIN_ALL` bindings. If the
+password breaks a rule or any of those is missing, every route except CI's two
+ingest routes answers `500 {"ok":false,"error":"not configured"}`, so a
+half-finished setup never opens anything or falls back to a weaker key.
+
+### Making the lockdown mandatory (go-live)
+
+Deleting `UPLOADER_PASSWORD`, or losing it, would on its own quietly reopen the
+old open mode. To stop that, go-live adds one plain variable to
+`wrangler.toml` right after the password is set and the relay is deployed with
+it:
+
+```toml
+[vars]
+LOCKDOWN = "required"
+```
+
+With `LOCKDOWN = "required"`, a missing or weak `UPLOADER_PASSWORD` makes
+every route except CI's ingest routes answer
+`500 {"ok":false,"error":"not configured"}`; the old open mode never comes
+back. It is not in `wrangler.toml` yet on purpose: deploying it before the
+password exists would shut the relay for everyone. Only the exact value
+`required` counts.
 
 In lockdown, "team auth" means a valid session token, sent either as the
 cookie `scourge_session` (the web app) or in the header
@@ -63,10 +87,13 @@ A request signed in by the cookie that changes something (`POST`, `PUT`,
 gets a `403`. Other sites can make a browser send the cookie, but not a custom
 header. A request using the `X-Scourge-Session` header needs no such check.
 
-Every `POST /login` attempt, right or wrong, counts against `LIMITER_LOGIN`
-(about 10 per minute per address, key `login:<address>`) before the body is
-read or
-the password compared. Over the limit the answer is
+Every `POST /login` attempt, right or wrong, is counted three ways before the
+body is read or the password compared: per address (`LIMITER_LOGIN`, about 10
+per minute, key `login:<address>`), per IPv6 /48 (`LIMITER_LOGIN`, about 10 per
+minute, key `login48:<prefix>`; IPv4 addresses skip this one), and for every
+sign-in everywhere (`LIMITER_LOGIN_ALL`, about 60 per minute, key
+`login:all`), so spreading guesses over many addresses doesn't help much. If
+any of the three runs out, the answer is a `429`. Over the limit the answer is
 `429 {"ok":false,"error":"too many tries"}`, even for the right password, so a
 guesser learns nothing more until the minute is up. Nothing else checks the
 password, and a session token can't be guessed, so ordinary requests with a
@@ -97,7 +124,9 @@ The Worker serves `web/` as static files and runs before every request.
   for HTML, or the path ends in `.html` or `/`) gets the sign-in page in place,
   and any other file a `401`. `/` serves `index.html`.
 - `web/test/`, `web/package.json`, hidden files and odd paths (dot segments,
-  encoded slashes or backslashes) are a `404` even when signed in.
+  encoded slashes or backslashes, and anything still holding a `%` after one
+  decode, like `%252e`) are a `404` even when signed in. The path is decoded
+  once, checked, and that decoded path is what the Worker asks `web/` for.
 - Signed-in pages are sent with `Cache-Control: no-store`, other files with
   `private, no-cache`, so no shared cache keeps them.
 
@@ -132,7 +161,8 @@ signed download address, which the relay follows by hand without the
 `Authorization` header, so the token only ever goes to `api.github.com`.
 
 Short answers (the build list, Latest, manifests, `full-builds.json`) are kept
-for about 60 seconds. Release files are kept for a day under their tag. Note
+for about 60 seconds. Release files are kept for a day under their tag, in a
+cache space of their own that the open (pre-lockdown) `/asset` never reads. Note
 that Cloudflare's cache does nothing on a `workers.dev` address, so there the
 60 second copies are kept in the Worker's memory instead, per instance. The
 cached copies are only read after the password check.
@@ -223,8 +253,11 @@ password of at least 8 characters (resending the short one is refused).
 Passwords are stored in lower case and compared trimmed and in lower case.
 A partner password can't equal `UPLOADER_PASSWORD`, `TEAM_CODE` or
 `INGEST_TOKEN`: those are compared on hashes with no early exit, and a match
-gets the same `choose a different password` answer whichever one matched. Two
-teams can't share one. Partner passwords are not
+gets the same `choose a different password` answer whichever one matched. It
+also can't be the team's own name, or the name with up to 4 characters added
+(both compared in lower case with everything but letters and digits removed,
+so "Iron Lions" refuses `ironlions`, `Iron-Lions!` and `ironlions2026`), with
+the same answer. Two teams can't share one. Partner passwords are not
 accepted by any other route, and neither the team password nor the session
 cookie is accepted by `/partner/map`.
 
@@ -282,9 +315,11 @@ can also be written with
    `CLOUDFLARE_ACCOUNT_ID` (shown on the Workers overview page).
 9. Deploy: push to `main`, or run `npx wrangler deploy`.
 10. When the apps are ready for it, turn the lockdown on:
-    `npx wrangler secret put UPLOADER_PASSWORD` (at least 12 characters,
-    ideally a random passphrase). Then give any partner team marked
+    `npx wrangler secret put UPLOADER_PASSWORD` (see the rules above; ideally
+    a random passphrase). Then give any partner team marked
     `needs_new_password` a new password of at least 8 characters.
+11. Right after that, make it mandatory: add `[vars] LOCKDOWN = "required"` to
+    `wrangler.toml` and deploy (see "Making the lockdown mandatory").
 
 ## Known limits
 

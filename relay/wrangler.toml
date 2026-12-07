@@ -7,7 +7,7 @@ compatibility_date = "2025-01-01"
 
 # The web uploader, served by this Worker. The Worker runs first on every request, so it decides what needs the
 # password; html_handling "none" keeps paths exact (no automatic redirects between /x and /x.html).
-# The deploy workflow writes web/.assetsignore so web/test and web/package.json are never uploaded.
+# web/.assetsignore (committed) keeps web/test and web/package.json from ever being uploaded.
 [assets]
 directory = "../web"
 binding = "ASSETS"
@@ -37,12 +37,23 @@ namespace_id = "1002"
   limit = 30
   period = 60
 
-# Sign-in attempts in lockdown: about 10 per minute per address at POST /login, counted before the password is
-# compared, right or wrong. The password is checked nowhere else; every other route takes the session token.
+# Sign-in attempts in lockdown: about 10 per minute per address (an IPv6 /64), and 10 per minute per IPv6 /48,
+# at POST /login, counted before the password is compared, right or wrong. The password is checked nowhere else;
+# every other route takes the session token.
 [[ratelimits]]
 name = "LIMITER_LOGIN"
 namespace_id = "1003"
 
   [ratelimits.simple]
   limit = 10
+  period = 60
+
+# Every sign-in attempt from anywhere, at most 60 per minute in total (key login:all), so guesses spread over
+# many addresses still get nowhere fast. Lockdown refuses to run without it.
+[[ratelimits]]
+name = "LIMITER_LOGIN_ALL"
+namespace_id = "1004"
+
+  [ratelimits.simple]
+  limit = 60
   period = 60

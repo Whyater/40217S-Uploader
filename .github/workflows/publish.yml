@@ -224,3 +224,4 @@ jobs:
           name: uploader-window
           path: ${{ runner.temp }}\uploader-window.png
           if-no-files-found: warn
+          retention-days: 7

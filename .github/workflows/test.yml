@@ -164,3 +164,4 @@ jobs:
             ${{ runner.temp }}\uploader-route-map-plan-field.png
             ${{ runner.temp }}\uploader-route-map-plan-short.png
           if-no-files-found: warn
+          retention-days: 7

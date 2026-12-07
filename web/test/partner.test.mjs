@@ -200,8 +200,8 @@ test('partnersCall lists, adds and removes with the session cookie, and no team 
   const list = await partnersCall({ fetchFn: f });
   assert.equal(list.ok, true);
   assert.deepEqual(list.teams, [
-    { name: 'Archive', code: 'archive', build: 'latest', added: '2026-11-09T00:00:00.000Z', routes: ['awp-L', 'skills'] },
-    { name: 'Old', code: 'old', build: 'latest', added: '', routes: DEFAULT_ROUTE_IDS },
+    { name: 'Archive', code: 'archive', build: 'latest', added: '2026-11-09T00:00:00.000Z', routes: ['awp-L', 'skills'], needsNewPassword: false },
+    { name: 'Old', code: 'old', build: 'latest', added: '', routes: DEFAULT_ROUTE_IDS, needsNewPassword: false },
   ]);
   assert.deepEqual(list.routeChoices, [{ id: 'awp-L', name: 'AWP' }, { id: 'awp-R', name: 'AWP' }, { id: 'skills', name: 'Skills' }]);
   await partnersCall({ method: 'POST', body: { name: 'Archive', code: 'archive', build: 'latest', routes: ['awp-L', 'skills'] }, fetchFn: f });
@@ -325,4 +325,31 @@ test('the share panel sends the ticked routes, from route_choices', () => {
   assert.match(js, /body: \{ name: t\.name, code: t\.code, build: t\.build, routes \}/);
   assert.match(js, /r\.routeChoices/);
   assert.match(js, /partnerLink\(location\.origin\)/);
+});
+
+/* ---------- a partner whose stored password is too short ---------- */
+
+test('cleanTeams carries the server\'s needs_new_password flag, and only a literal true counts', () => {
+  const teams = cleanTeams([
+    { name: 'A', code: 'abc', needs_new_password: true },
+    { name: 'B', code: 'abcdefgh' },
+    { name: 'C', code: 'abc', needs_new_password: 'yes' },
+  ]);
+  assert.deepEqual(teams.map((t) => t.needsNewPassword), [true, false, false]);
+});
+
+test('the relay\'s own error text is shown as sent, only capitalised and ended with a full stop', async () => {
+  const f = fakeFetch(() => new Response(JSON.stringify({ ok: false, error: 'choose a different password' }), { status: 400 }));
+  const r = await partnersCall({ method: 'POST', body: { name: 'A', code: 'x' }, fetchFn: f });
+  assert.equal(r.message, 'Choose a different password.');
+});
+
+test('the share panel flags a team that needs a new password, offers to set one, and never re-sends the old code for a tick', async () => {
+  const { NEW_PASSWORD_TEXT } = await import('../mapshare.js');
+  assert.equal(NEW_PASSWORD_TEXT, 'This password no longer works. Set a new one of at least 8 characters.');
+  const js = read('mapshare.js');
+  assert.match(js, /t\.needsNewPassword\) \{[^}]*NEW_PASSWORD_TEXT/s, 'the line is on the team');
+  assert.match(js, /'Set New Password'/);
+  assert.match(js, /if \(t\.needsNewPassword\) \{ render\(\); startEdit\(t\); return; \}\n\s*const routes = ticked/, 'the route tick stops before it builds the request');
+  assert.match(js, /if \(!t\.needsNewPassword\) meta\.append\('Password '/, 'the dead password is not shown');
 });

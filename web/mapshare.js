@@ -9,6 +9,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const RECHECK_MS = 20000;
+export const NEW_PASSWORD_TEXT = 'This password no longer works. Set a new one of at least 8 characters.';
 
 // viewedTag(): the build the map is showing, or null. onUnauthorized(message): the session ended.
 export function initShare({ viewedTag, onUnauthorized }) {
@@ -142,16 +143,26 @@ export function initShare({ viewedTag, onUnauthorized }) {
         s.textContent = text;
         return s;
       };
-      meta.append('Password ', pw, ' · ', piece(buildText(t.build)));
+      if (!t.needsNewPassword) meta.append('Password ', pw, ' · ');
+      meta.append(piece(buildText(t.build)));
       if (t.added) meta.append(' · ', piece(`Added ${dateText(t.added)}`));
-      if (isGuessable(t.code, t.name)) {
+      if (!t.needsNewPassword && isGuessable(t.code, t.name)) {
         const w = document.createElement('span');
         w.dataset.kind = 'warn';
         w.className = 'nowrap';
         w.textContent = ' · easy to guess';
         meta.append(w);
       }
-      li.append(head, meta, routeBoxes(t.routes, { team: String(i) }, `Routes ${t.name} can see`));
+      li.append(head, meta);
+      if (t.needsNewPassword) {
+        const bad = document.createElement('p');
+        bad.className = 'line';
+        bad.dataset.kind = 'bad';
+        bad.setAttribute('role', 'alert');
+        bad.textContent = NEW_PASSWORD_TEXT;
+        li.append(bad);
+      }
+      li.append(routeBoxes(t.routes, { team: String(i) }, `Routes ${t.name} can see`));
 
       if (S.confirm === t.name) {
         const box = document.createElement('div');
@@ -178,7 +189,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
         copyLink.setAttribute('aria-label', `Copy Link for ${t.name}`);
         const rm = button('Remove', { ask: String(i) }, 'link danger');
         rm.setAttribute('aria-label', `Remove ${t.name}`);
-        row.append(copyMsg, copyLink, grow, rm);
+        if (t.needsNewPassword) {
+          const fix = button('Set New Password', { edit: String(i) }, 'btn bordered accent-text primary');
+          fix.setAttribute('aria-label', `Set a new password for ${t.name}`);
+          row.append(fix, grow, rm);
+        } else row.append(copyMsg, copyLink, grow, rm);
         li.append(row);
       }
       el.list.appendChild(li);
@@ -210,6 +225,19 @@ export function initShare({ viewedTag, onUnauthorized }) {
     const easy = !short && code.length >= CODE_MIN && isGuessable(code, el.name.value);
     el.codeHint.hidden = !(short || easy);
     el.codeHint.textContent = short ? `Use at least ${CODE_MIN} characters.` : easy ? 'Anyone at the event could guess this. A longer password is safer.' : '';
+  }
+
+  // The existing update path: the team's name goes into the form with an empty password, ready for a new one.
+  function startEdit(t) {
+    if (!t) return;
+    el.name.value = t.name;
+    el.code.value = '';
+    S.codeEdited = true;
+    el.formHint.hidden = true;
+    paintForm();
+    note('warn', NEW_PASSWORD_TEXT);
+    el.disc.open = true;
+    el.code.focus();
   }
 
   /* ----- copying ----- */
@@ -278,6 +306,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     const b = e.target && e.target.closest ? e.target.closest('button') : null;
     if (!b || !el.list.contains(b)) return;
     if (b.dataset.copy) { onCopy(b.dataset.copy, +b.dataset.i); return; }
+    if (b.dataset.edit) { startEdit((S.teams || [])[+b.dataset.edit]); return; }
     if (b.dataset.ask) {
       S.confirm = (S.teams || [])[+b.dataset.ask]?.name || null;
       renderKeepingFocus('[data-cancel]');
@@ -297,6 +326,8 @@ export function initShare({ viewedTag, onUnauthorized }) {
     if (!box || box.type !== 'checkbox' || box.dataset.team === undefined || S.busy) return;
     const t = (S.teams || [])[+box.dataset.team];
     if (!t) return;
+    // The stored password no longer works and the server refuses it, so a tick is never sent with it.
+    if (t.needsNewPassword) { render(); startEdit(t); return; }
     const routes = ticked(box.closest('.routes'));
     setBusy(true);
     const r = await call({ method: 'POST', body: { name: t.name, code: t.code, build: t.build, routes } });

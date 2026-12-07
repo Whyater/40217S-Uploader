@@ -222,6 +222,8 @@ export function cleanTeams(list) {
     .map((t) => ({
       name: t.name, code: t.code, build: typeof t.build === 'string' ? t.build : 'latest', added: typeof t.added === 'string' ? t.added : '',
       routes: Array.isArray(t.routes) ? [...new Set(cleanRouteIds(t.routes))] : [...DEFAULT_ROUTE_IDS],
+      // The server marks a stored password too short to work any more; only a new one fixes it.
+      needsNewPassword: t.needs_new_password === true,
     }));
 }
 

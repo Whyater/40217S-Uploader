@@ -87,12 +87,14 @@ A request signed in by the cookie that changes something (`POST`, `PUT`,
 gets a `403`. Other sites can make a browser send the cookie, but not a custom
 header. A request using the `X-Scourge-Session` header needs no such check.
 
-Every `POST /login` attempt, right or wrong, is counted three ways before the
-body is read or the password compared: per address (`LIMITER_LOGIN`, 10 per
-minute, key `login:<address>`), per IPv6 /48 (`LIMITER_LOGIN`, 10 per minute,
-key `login48:<prefix>`; IPv4 addresses skip this one), and for every sign-in
-everywhere (`LIMITER_LOGIN_ALL`, 60 per minute, key `login:all`), so spreading
-guesses over many addresses doesn't help much. If any of the three runs out,
+Every `POST /login` attempt, right or wrong, is counted before the body is
+read or the password compared: per address (`LIMITER_LOGIN`, 10 per minute,
+key `login:<address>`) and per IPv6 /48 (`LIMITER_LOGIN`, 10 per minute, key
+`login48:<prefix>`; IPv4 addresses skip this one). Only an attempt both of
+those allow is then counted for every sign-in everywhere (`LIMITER_LOGIN_ALL`,
+60 per minute, key `login:all`), so spreading guesses over many addresses
+doesn't help much, and one address (or one /48) adds at most 10 a minute to
+the global count and can't lock the team out alone. If any count runs out,
 the answer is a `429`. If the counter can't be reached, the answer is
 `503 {"ok":false,"error":"try again"}` and the password is never read. Over
 the limit the answer is `429 {"ok":false,"error":"too many tries"}`, even for
@@ -101,14 +103,24 @@ Nothing else checks the password, and a session token can't be guessed, so
 ordinary requests with a token are never rate limited. Before lockdown the old
 routes keep their old limits and this one is never used.
 
+The global count can still be used up by several attackers on different
+networks (six IPv4 addresses or /48s at full speed are enough). Then every
+new sign-in, the team's included, gets a `429` for the rest of that minute.
+Anyone already signed in keeps working, since a session token is never rate
+limited.
+
 ### Rate limits
 
 Every limit is counted by a Durable Object, the class `RateLimiter` in
 `src/index.js`, bound as `RATE_DO`. Each limiter name and key gets its own
 object (`idFromName("LIMITER_LOGIN|login:<address>")`), which holds one fixed
-60-second window in its storage. Every call counts, refused ones too, and the
-11th call in a 10-per-minute window is refused. A Durable Object is a single
-instance with strongly consistent storage, so the count is exact.
+60-second window in its storage, starting at the key's first call. Every call
+counts, refused ones too, and the 11th call in a 10-per-minute window is
+refused. A Durable Object is a single instance with strongly consistent
+storage, so the count is exact. Because the window is fixed, a burst just
+before it ends and another just after can pass up to about twice the limit in
+a short stretch (about 20 sign-ins from one address in a few seconds), but
+never more than the limit within any one window.
 
 | Limiter | Limit | Keys |
 | --- | --- | --- |
@@ -132,12 +144,15 @@ If a Durable Object call fails, the request is refused with
 through uncounted.
 
 Cost: every limited request is one Durable Object request and one storage row
-read and written (a sign-in is three: address, /48 and the global count).
-The Workers Free plan allows 100,000 Durable Object requests and 100,000 rows
-written per day, so a flood of about 33,000 sign-in attempts in a day would
-use the day's allowance, after which the limited routes answer `503` until it
-resets. Each object keeps one small row; the objects for addresses that never
-come back stay in storage (a few bytes each, far under the free 5 GB).
+read and written, refused ones included (a sign-in is up to three: address,
+/48 and the global count). The Workers Free plan allows 100,000 Durable Object
+requests and 100,000 rows written per day, shared by every limited route, so
+a flood of about 33,000 sign-in attempts, or 100,000 calls to `/results`,
+`/plans`, `/map` or the partner routes, in a day would use the day's
+allowance. After that every limited route answers `503` until it resets,
+including `/results`, so robot data can't be sent until then. Each object
+keeps one small row; the objects for addresses that never come back stay in
+storage (a few bytes each, far under the free 5 GB).
 
 ## Routes
 
@@ -309,8 +324,9 @@ wrong). Reading the list needs only a session token. Adding and removing keep
 the send limit (about 10 per minute, key `partners:<address>`), checked before
 anything is compared, so a stolen token can't test passwords at server speed.
 
-In every lockdown limit, `<address>` is the IPv4 address, or for IPv6 its /64
-(the first four groups), since one IPv6 user usually holds a whole /64.
+In every lockdown limit, and in the `/results`, `/plans` and `/map` limits in
+both modes, `<address>` is the IPv4 address, or for IPv6 its /64 (the first
+four groups), since one IPv6 user usually holds a whole /64.
 KV can take up to a minute to show a change everywhere, so a removed partner
 may get in for up to a minute after.
 

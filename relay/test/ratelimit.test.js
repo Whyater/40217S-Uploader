@@ -180,3 +180,30 @@ test("wrangler.toml binds RATE_DO to RateLimiter with a SQLite migration", async
   assert.match(toml, /\[\[durable_objects\.bindings\]\]\s*\nname = "RATE_DO"\s*\nclass_name = "RateLimiter"/);
   assert.match(toml, /\[\[migrations\]\]\s*\ntag = "v1"\s*\nnew_sqlite_classes = \["RateLimiter"\]/);
 });
+
+test("one address can't use up the global sign-in count: refused tries never reach login:all", async () => {
+  const env = doEnv();
+  for (let i = 0; i < 61; i += 1) await login(env, `guess-${i}`, "203.0.113.9");
+  assert.equal((await login(env, PASSWORD, "198.51.100.20")).status, 200, "another IPv4 address still signs in");
+  const v6 = doEnv();
+  for (let i = 0; i < 61; i += 1) await login(v6, `guess-${i}`, `2001:db8:1:${i}::1`);
+  assert.equal((await login(v6, PASSWORD, "2001:db8:2::1")).status, 200, "another /48 still signs in");
+  const global = async (e) => (await e.RATE_DO.get(e.RATE_DO.idFromName("LIMITER_LOGIN_ALL|login:all")).hit(1000, 60)).count - 1;
+  assert.equal(await global(env), 11, "10 from the busy address plus the one sign-in");
+  assert.equal(await global(v6), 11, "10 from the busy /48 plus the one sign-in");
+});
+
+test("/results, /plans and the unlocked /map count an IPv6 address as its /64", async () => {
+  const keys = [];
+  const recorder = { limit: async ({ key }) => { keys.push(key); return { success: false }; } };
+  const env = { TEAM_CODE: "code-1234", LIMITER: recorder, LIMITER_READ: recorder };
+  const headers = { "CF-Connecting-IP": "2001:db8:1:2:3:4:5:6", "X-Scourge-Client": "x", "X-Team-Code": "code-1234" };
+  for (const [method, path] of [["POST", "/results"], ["POST", "/plans"], ["GET", "/map"]]) {
+    const response = await worker.fetch(new Request(`${ORIGIN}${path}`, { method, headers, body: method === "POST" ? "{}" : undefined }), env);
+    assert.equal(response.status, 429, path);
+  }
+  assert.deepEqual(keys, ["2001:db8:1:2::/64", "2001:db8:1:2::/64", "2001:db8:1:2::/64"]);
+  keys.length = 0;
+  await worker.fetch(new Request(`${ORIGIN}/results`, { method: "POST", headers: { ...headers, "CF-Connecting-IP": "192.0.2.4" }, body: "{}" }), env);
+  assert.deepEqual(keys, ["192.0.2.4"], "IPv4 keys are unchanged");
+});

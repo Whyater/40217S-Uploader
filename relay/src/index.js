@@ -362,16 +362,17 @@ function noStoreJson(payload, status, extra = {}) {
 // compare (LIMITER_LOGIN, about 10 per minute per address), so a guesser gets no answer once it runs out.
 async function handleLogin(request, env) {
   if (!lockdownOn(env)) return notSetUp();
-  // Three counts, all before the body is read: the address (an IPv6 /64), its /48 for IPv6 (10 per minute each,
-  // LIMITER_LOGIN), and every sign-in everywhere (60 per minute, LIMITER_LOGIN_ALL), so spreading guesses over
-  // many addresses doesn't help much. Any one running out answers 429; a count that can't be reached answers 503.
+  // Up to three counts, all before the body is read: the address (an IPv6 /64) and, for IPv6, its /48 (10 per
+  // minute each, LIMITER_LOGIN); then, only if both allow it, every sign-in everywhere (60 per minute,
+  // LIMITER_LOGIN_ALL). A try the address limit refuses never reaches the global count, so one address adds at
+  // most 10 a minute to it and can't lock everyone else out alone. Any count running out answers 429; a count
+  // that can't be reached answers 503.
   const net48 = ip48Key(request);
-  const checks = [
-    env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` }),
-    env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }),
-  ];
-  if (net48) checks.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
-  const results = await Promise.all(checks);
+  const local = [env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` })];
+  if (net48) local.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
+  const results = await Promise.all(local);
+  if (results.some((r) => r?.unavailable)) return noStoreJson(TRY_AGAIN, 503);
+  if (results.every((r) => r?.success)) results.push(await env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }));
   if (results.some((r) => r?.unavailable)) return noStoreJson(TRY_AGAIN, 503);
   if (results.some((r) => !r?.success)) return noStoreJson({ ok: false, error: "too many tries" }, 429);
   const bodyRead = await readRequestBody(request, MAX_LOGIN_BODY);
@@ -522,7 +523,7 @@ async function handleMap(request, env, url) {
   // Before lockdown, the old read limit slows guessing the team code. In lockdown no password is checked here
   // (only the session token, which can't be guessed), so the limit is left to /login.
   if (env?.LIMITER_READ && !lockdownOn(env)) {
-    const { success, unavailable } = await env.LIMITER_READ.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER_READ.limit({ key: ipKey(request) });
     if (unavailable) return mapResponse(TRY_AGAIN, 503);
     if (!success) return mapResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
@@ -688,7 +689,7 @@ async function handlePlans(request, env) {
   }
   // Before the code check, so this also slows guessing the team code.
   if (env?.LIMITER) {
-    const { success, unavailable } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER.limit({ key: ipKey(request) });
     if (unavailable) return plansResponse(TRY_AGAIN, 503);
     if (!success) return plansResponse({ ok: false, error: "too many sends, try again in a minute" }, 429);
   }
@@ -1596,7 +1597,7 @@ async function handleResults(request, env) {
   // The client is public, so anyone can call this. A per-address limit keeps a spammer to a
   // trickle of issues; a whole team sending from one school address stays far under it.
   if (env?.LIMITER) {
-    const { success, unavailable } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER.limit({ key: ipKey(request) });
     if (unavailable) return resultsResponse(TRY_AGAIN, 503);
     if (!success) return resultsResponse({ ok: false, error: "too many sends, try again in a minute" }, 429);
   }

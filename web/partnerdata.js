@@ -28,9 +28,21 @@ export function normalCode(raw) {
   return String(raw == null ? '' : raw).trim().toLowerCase();
 }
 
-// "Archive" -> "archive", "Iron Lions" -> "ironlions": the suggested password for a new team.
-export function defaultCode(name) {
-  return String(name == null ? '' : name).toLowerCase().replace(/[^\x21-\x7e]/g, '').slice(0, CODE_MAX);
+// What the team name would make as a password: the guess an opponent tries first. Used only to warn, never as a suggestion.
+const nameCode = (name) => String(name == null ? '' : name).toLowerCase().replace(/[^\x21-\x7e]/g, '').slice(0, CODE_MAX);
+
+// 32 characters with nothing easy to misread (no l, o, 0 or 1), so a byte maps to one with no bias.
+export const CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
+
+// The suggested password for a new team: 12 random characters in groups of 4 joined by dashes
+// ("k7mq-x3vt-9pah", 14 characters; the dashes are part of the code).
+export function randomCode(getRandomValues = (a) => globalThis.crypto.getRandomValues(a), name = '') {
+  for (;;) {
+    const bytes = getRandomValues(new Uint8Array(12));
+    const chars = Array.from(bytes, (b) => CODE_ALPHABET[b & 31]);
+    const code = [chars.slice(0, 4), chars.slice(4, 8), chars.slice(8)].map((g) => g.join('')).join('-');
+    if (code !== nameCode(name)) return code; // cannot happen with the dashes, but a suggestion never equals the name
+  }
 }
 
 export function cleanName(raw) {
@@ -62,7 +74,7 @@ export function checkCode(raw, { forPartner = false } = {}) {
 export function isGuessable(code, name) {
   const c = normalCode(code);
   if (!c) return false;
-  return c === defaultCode(name) || c === normalCode(name) || /^\d{1,5}[a-z]{0,2}$/.test(c) || (/^[a-z]+$/.test(c) && c.length < 9);
+  return c === nameCode(name) || c === normalCode(name) || /^\d{1,5}[a-z]{0,2}$/.test(c) || (/^[a-z]+$/.test(c) && c.length < 9);
 }
 
 /* ---------- what the owner copies ---------- */

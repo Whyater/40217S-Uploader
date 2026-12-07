@@ -3,8 +3,8 @@
 // tick which routes each team may see, and copies each team's link and message. Nothing is asked
 // of the server until the panel is opened.
 import {
-  CODE_MIN, DEFAULT_ROUTE_IDS, buildText, checkCode, checkName, dateText, defaultCode, isGuessable, isReleaseTag,
-  normalCode, partnerLink, partnersCall, shareMessage,
+  CODE_MIN, DEFAULT_ROUTE_IDS, buildText, checkCode, checkName, dateText, isGuessable, isReleaseTag,
+  normalCode, partnerLink, partnersCall, randomCode, shareMessage,
 } from './partnerdata.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,7 +18,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     form: $('share-form'), name: $('share-name'), code: $('share-code'), codeHint: $('share-code-hint'), build: $('share-build'),
     formHint: $('share-form-hint'), add: $('share-add'), routes: $('share-routes'), routesWrap: $('share-routes-wrap'),
   };
-  const S = { teams: null, choices: [], loaded: 0, busy: false, confirm: null, codeEdited: false, routesEdited: false, formRoutes: null, copied: null, copyTimer: 0 };
+  const S = { suggested: '', teams: null, choices: [], loaded: 0, busy: false, confirm: null, codeEdited: false, routesEdited: false, formRoutes: null, copied: null, copyTimer: 0 };
   const fetchFn = (u, init) => fetch(u, init);
 
   /* ----- talking to the server ----- */
@@ -346,7 +346,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
   /* ----- adding ----- */
 
   el.name.addEventListener('input', () => {
-    if (!S.codeEdited) el.code.value = defaultCode(el.name.value);
+    // A new team starts with a random password, kept while the name is typed. Nothing is suggested before a name.
+    if (!S.codeEdited) {
+      if (!el.name.value.trim()) { S.suggested = ''; el.code.value = ''; }
+      else { if (!S.suggested) S.suggested = randomCode(undefined, el.name.value); el.code.value = S.suggested; }
+    }
     el.formHint.hidden = true;
     paintForm();
   });
@@ -388,7 +392,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     }
     const updated = r.status === 200;
     S.teams = r.teams; S.loaded = Date.now();
-    el.name.value = ''; el.code.value = ''; S.codeEdited = false; S.routesEdited = false;
+    el.name.value = ''; el.code.value = ''; S.codeEdited = false; S.routesEdited = false; S.suggested = '';
     note('good', `${updated ? 'Updated' : 'Added'} ${name.value}. Copy the message and send it to them.`);
     render();
     const i = S.teams.findIndex((t) => t.name.toLowerCase() === name.value.toLowerCase());

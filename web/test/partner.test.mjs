@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  partnerLink, normalCode, defaultCode, checkCode, checkName, isGuessable, shareMessage, buildText,
+  partnerLink, normalCode, randomCode, CODE_ALPHABET, checkCode, checkName, isGuessable, shareMessage, buildText,
   cleanPartnerData, groupRoutes, routeName, partnerInput, fetchPartnerMap, describePartner, partnersCall, cleanTeams,
   DEFAULT_ROUTE_IDS,
 } from '../partnerdata.js';
@@ -32,11 +32,31 @@ test('passwords compare trimmed and in lower case', () => {
   assert.equal(normalCode(null), '');
 });
 
-test('the suggested password is the team name, lower case, with no spaces', () => {
-  assert.equal(defaultCode('Archive'), 'archive');
-  assert.equal(defaultCode('Iron  Lions 2'), 'ironlions2');
-  assert.equal(defaultCode('Café'), 'caf');
-  assert.equal(defaultCode('x'.repeat(80)).length, 64);
+test('the suggested password is random: 14 characters with dashes, from the clear alphabet, never the team name', () => {
+  assert.equal(CODE_ALPHABET.length, 32);
+  assert.equal(/[lo01]/.test(CODE_ALPHABET), false);
+  const seen = new Set();
+  for (let i = 0; i < 200; i += 1) {
+    const c = randomCode(undefined, 'Iron Lions');
+    assert.match(c, /^[a-km-np-z2-9]{4}-[a-km-np-z2-9]{4}-[a-km-np-z2-9]{4}$/);
+    assert.equal(c.length, 14);
+    assert.notEqual(c, 'ironlions');
+    assert.equal(checkCode(c).ok, true, 'the owner form accepts it');
+    seen.add(c);
+  }
+  assert.equal(seen.size, 200, 'different every call');
+  // Every one of the 256 byte values lands on a character of the set, evenly (8 bytes each).
+  const counts = new Map();
+  randomCode((a) => { for (let i = 0; i < a.length; i += 1) a[i] = 37 * i; return a; });
+  for (let b = 0; b < 256; b += 1) counts.set(CODE_ALPHABET[b & 31], (counts.get(CODE_ALPHABET[b & 31]) || 0) + 1);
+  assert.ok([...counts.values()].every((n) => n === 8));
+});
+
+test('the panel suggests a random password and no longer derives one from the team name', () => {
+  const js = read('mapshare.js');
+  assert.match(js, /randomCode\(undefined, el\.name\.value\)/);
+  assert.doesNotMatch(js, /defaultCode/);
+  assert.doesNotMatch(read('partnerdata.js'), /export function defaultCode/);
 });
 
 test('checkCode: what the owner may set', () => {

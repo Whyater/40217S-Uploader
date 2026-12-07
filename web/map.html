@@ -3364,17 +3364,18 @@ const AP = { LIMITS, wrap180, headingMiss, missIn, rate, rateIn, rateDeg, normal
   loadDraft();
 
   /* ----- host ----- */
-  // In partner mode only the match auton prediction is read, whatever the host sends: no recordings, files, or other routes.
+  // In partner mode only the prediction is read, whatever the host sends: no recordings or files. The server decides which
+  // routes a team may see; the page keeps only plain predicted routes (no taught slot, no field tag) with a safe id.
   function partnerOnly(input) {
     const sim = input && typeof input === 'object' && input.simulated && typeof input.simulated === 'object' ? input.simulated : null;
-    const routes = sim && Array.isArray(sim.routes) ? sim.routes.filter((r) => r && (r.id === 'awp-L' || r.id === 'awp-R') && r.slot == null && r.field == null) : [];
+    const routes = sim && Array.isArray(sim.routes) ? sim.routes.filter((r) => r && typeof r.id === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(r.id) && r.slot == null && r.field == null) : [];
     return { simulated: sim ? { schema: 1, tag: sim.tag, build: sim.build, generated: sim.generated, routes } : null };
   }
   function load(input) {
     stop();
     model = buildModel(PARTNER ? partnerOnly(input) : input);
-    // "AWP" means nothing to another team, so the partner page names the route in plain words.
-    if (PARTNER) routeEntries(model).forEach((e) => { if (e.slot === null) e.label = 'Match auton'; });
+    // "AWP" means nothing to another team, so the partner page names the route by the name it was sent with ("Match auton" for the AWP).
+    if (PARTNER) routeEntries(model).forEach((e) => { if (e.slot === null) { const r = e.sim.L || e.sim.R; e.label = r && r.name && r.name !== 'AWP' ? r.name : 'Match auton'; } });
     model.illustrative = false; // only the page's own sample is ever a sample
     $('samplebadge').hidden = true;
     $('gen').textContent = '';

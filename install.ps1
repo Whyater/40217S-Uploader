@@ -4,11 +4,16 @@
 #   1. Downloads the official PROS command line tool for Windows (pinned to
 #      version 3.5.6) and checks its SHA-256 fingerprint so we know the file
 #      is exactly the one we tested with.
-#   2. Installs the Scourge Uploader app (ScourgeUploader.ps1).
-#   3. Makes a Desktop shortcut and a Start Menu shortcut, then opens the app.
+#   2. Asks for the team password and logs in to the team relay with it (POST /login).
+#      Nothing else is downloaded without it. Only the session token the relay gives back is kept.
+#   3. Installs the Scourge Uploader app (ScourgeUploader.ps1) from the relay,
+#      and checks its SHA-256 fingerprint against the relay's manifest.
+#   4. Saves the session token for the app (encrypted for this Windows user, the same
+#      way the app does), so the first launch does not ask again.
+#   5. Makes a Desktop shortcut and a Start Menu shortcut, then opens the app.
 #
 # How a teammate runs it (one line, in PowerShell):
-#   irm https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/install.ps1 | iex
+#   irm https://scourge-results.scourge.workers.dev/install.ps1 | iex
 #
 # Running it again is safe: it replaces the app script and keeps the PROS tool
 # if it is already the right version.
@@ -16,7 +21,13 @@
 # Settings for testing (environment variables, all optional):
 #   SCOURGE_INSTALL_DIR     install somewhere other than %LOCALAPPDATA%\ScourgeUploader
 #   SCOURGE_INSTALL_SOURCE  folder that holds ScourgeUploader.ps1 (copy it from
-#                           there instead of downloading it from GitHub)
+#                           there instead of downloading it from the relay; no
+#                           password is asked for or saved in this mode)
+#   SCOURGE_RELAY           relay address to use instead of the real one (https,
+#                           or http://127.0.0.1:<port> for a stand-in on this computer)
+#   SCOURGE_TEAM_CODE       the team password, so a test needs no typing (never use
+#                           it for a real install)
+#   SCOURGE_SETTINGS_DIR    where to save settings.json instead of %APPDATA%\ScourgeUploader
 #   SCOURGE_NO_SHORTCUTS=1  skip the shortcuts and do not open the app at the end
 #
 # This file is run through "iex", so it must never call "exit" (that would
@@ -33,9 +44,11 @@ function Install-ScourgeUploader {
     # run Get-FileHash on it, and paste the new hash here.
     $ProsZipUrl = 'https://github.com/purduesigbots/pros-cli/releases/download/3.5.6/pros_cli-3.5.6-win-64bit.zip'
     $ProsZipSha256 = '47ab4db7f398d42ffb354ba8e2b6aa839282efb767dd2d8f97092f53a63ab0c2'
-    $GuiUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/ScourgeUploader.ps1'
+    # The team relay. Its address is not a secret; the password is.
+    $Relay = 'https://scourge-results.scourge.workers.dev'
+    if ($env:SCOURGE_RELAY) { $Relay = ([string]$env:SCOURGE_RELAY).TrimEnd('/') }
 
-    # GitHub only accepts TLS 1.2 or newer. Older PowerShell defaults can be lower.
+    # The relay and GitHub only accept TLS 1.2 or newer. Older PowerShell defaults can be lower.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     if ($env:OS -ne 'Windows_NT') {
@@ -64,6 +77,38 @@ function Install-ScourgeUploader {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     try {
+        # ---------- Step 0: the team password ----------
+        # Asked for first, so a wrong password stops everything before anything is downloaded.
+        # It is typed hidden, sent only to the relay's /login, and never printed, logged or saved: the relay
+        # answers with a session token, and that is what the rest of the install uses and keeps.
+        $relayApp = -not $env:SCOURGE_INSTALL_SOURCE
+        $sessionToken = ''
+        if ($relayApp) {
+            Write-Host 'The uploader needs the team password. The programmer has it.'
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                $scripted = [bool]$env:SCOURGE_TEAM_CODE
+                if ($scripted) { $candidate = [string]$env:SCOURGE_TEAM_CODE } else { $candidate = [string](Read-ScourgeTeamPassword) }
+                $candidate = $candidate.Trim()
+                if ($candidate -notmatch '^[\x20-\x7e]{1,128}$') {
+                    if ($scripted) { throw 'The team password has characters that are not allowed. Nothing was installed.' }
+                    Write-Host '  Type the password exactly as the programmer gave it.'
+                    continue
+                }
+                $login = Invoke-ScourgeLogin -Url ($Relay + '/login') -Password $candidate
+                $status = [int]$login.Status
+                if ($status -eq 200) { $sessionToken = [string]$login.Session; break }
+                if ($status -eq 0) { throw 'Could not reach the team service. Check your internet connection and try again. Nothing was installed.' }
+                if ($status -eq 429) { throw 'Too many tries from this network. Wait a minute and try again. Nothing was installed.' }
+                if ($status -eq 503) { throw 'The team service isn''t switched on yet. Try again later. Nothing was installed.' }
+                if ($status -ne 401) { throw ('The team service answered with HTTP ' + $status + '. Try again in a moment. Nothing was installed.') }
+                if ($scripted) { throw 'That password was not accepted. Nothing was installed.' }
+                Write-Host '  That password was not accepted.'
+            }
+            $candidate = $null
+            if (-not $sessionToken) { throw 'The team password was not accepted. Nothing was installed.' }
+            Write-Host '  Password accepted.'
+        }
+
         # ---------- Step 1: PROS command line tool ----------
         $keepPros = $false
         if (Test-Path $hashMarker) {
@@ -123,11 +168,17 @@ function Install-ScourgeUploader {
             }
             Copy-Item -Path $sourceGui -Destination $newGui -Force
         } else {
-            try {
-                Invoke-WebRequest -Uri $GuiUrl -OutFile $newGui -UseBasicParsing
-            } catch {
-                throw ('Could not download the Scourge Uploader app. Check your internet connection and try again. Details: ' + $_.Exception.Message)
-            }
+            # The relay's manifest says which SHA-256 the app must have.
+            $manifestPath = Join-Path $tempDir 'manifest.json'
+            $status = Invoke-ScourgeRelay -Url ($Relay + '/manifest?app=windows') -Code $sessionToken -OutFile $manifestPath
+            if ($status -eq 429) { throw 'Too many tries from this network. Wait a minute and try again. Nothing was installed.' }
+            if ($status -ne 200) { throw ('Could not get the uploader manifest from the team service (HTTP ' + $status + '). Check your internet connection and try again.') }
+            $wantHash = ''
+            try { $wantHash = ([string]((Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).sha256)).ToLowerInvariant() } catch { }
+            if ($wantHash -notmatch '^[0-9a-f]{64}$') { throw 'The uploader manifest has no valid SHA-256 fingerprint. Nothing was installed.' }
+            $status = Invoke-ScourgeRelay -Url ($Relay + '/download?app=windows') -Code $sessionToken -OutFile $newGui
+            if ($status -eq 429) { throw 'Too many tries from this network. Wait a minute and try again. Nothing was installed.' }
+            if ($status -ne 200) { throw ('Could not download the Scourge Uploader app from the team service (HTTP ' + $status + '). Check your internet connection and try again.') }
         }
         # Sanity check: make sure we got the real script and not, say, a Wi-Fi
         # login page that some school networks show instead.
@@ -135,8 +186,24 @@ function Install-ScourgeUploader {
         if (($null -eq $guiText) -or ($guiText -notmatch 'Scourge Uploader')) {
             throw 'The downloaded app file does not look right (maybe a Wi-Fi login page got in the way). Try again on a different network.'
         }
+        # And that it is exactly the file the manifest describes.
+        if ($relayApp) {
+            $gotHash = (Get-FileHash -Path $newGui -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($gotHash -ne $wantHash) {
+                throw ('The downloaded app does not match its SHA-256 fingerprint. Expected ' + $wantHash + ' but got ' + $gotHash + '. Nothing was installed.')
+            }
+        }
         Copy-Item -Path $newGui -Destination $guiPath -Force
         try { Unblock-File -Path $guiPath } catch { }
+
+        # The app finds the password where it saved it itself, so the first launch does not ask again.
+        if ($relayApp) {
+            $settingsDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ScourgeUploader'
+            if ($env:SCOURGE_SETTINGS_DIR) { $settingsDir = [string]$env:SCOURGE_SETTINGS_DIR }
+            Save-ScourgeTeamCode -Code $sessionToken -SettingsPath (Join-Path $settingsDir 'settings.json')
+            $sessionToken = $null
+            Write-Host '  Signed in. The app will not ask again on this Windows account.'
+        }
 
         # ---------- Step 3: shortcuts ----------
         if ($env:SCOURGE_NO_SHORTCUTS -eq '1') {
@@ -181,6 +248,72 @@ function Install-ScourgeUploader {
         Write-Host 'Opening Scourge Uploader. Next time, use the "Scourge Uploader" shortcut on your Desktop.'
         Start-Process -FilePath $psExe -ArgumentList $psArgs -WindowStyle Hidden
     }
+}
+
+# Reads the team password typed hidden. It is turned into plain text only here, the memory copy
+# is wiped right after, and the text is never printed or logged.
+function Read-ScourgeTeamPassword {
+    $secure = Read-Host -Prompt 'Team password' -AsSecureString
+    $bstr = [IntPtr]::Zero
+    try {
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        if ($bstr -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        $secure.Dispose()
+    }
+}
+
+# One request to the team relay, saved to a file. The session token goes only in the X-Scourge-Session header,
+# only https is used (or this computer's own loopback address, for tests), and a redirect is never
+# followed, so the password cannot be sent anywhere else. Returns the HTTP status: 200 when the file
+# was saved, 401 for a wrong token, 0 when nothing answered. No message ever contains the token.
+function Invoke-ScourgeRelay {
+    param([string]$Url, [string]$Code, [string]$OutFile)
+    if (($Url -notlike 'https://*') -and ($Url -notlike 'http://127.0.0.1:*')) {
+        throw 'The relay address is not secure, so it was not used.'
+    }
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 120 -MaximumRedirection 0 -Headers @{ 'X-Scourge-Session' = $Code }
+        return 200
+    } catch {
+        $status = 0
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        return $status
+    }
+}
+
+# Logs in: POST /login with {"code": <password>}. The password goes nowhere else. Returns @{ Status; Session }:
+# Status is the HTTP status (200 on success, 401 wrong password, 429 too many tries, 503 not set up, 0 no answer).
+function Invoke-ScourgeLogin {
+    param([string]$Url, [string]$Password)
+    if (($Url -notlike 'https://*') -and ($Url -notlike 'http://127.0.0.1:*')) {
+        throw 'The relay address is not secure, so it was not used.'
+    }
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes((@{ code = $Password } | ConvertTo-Json -Compress))
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 60 -MaximumRedirection 0 -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
+        $d = [System.Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray()) | ConvertFrom-Json
+        $tok = ''
+        if ($null -ne $d.PSObject.Properties['session']) { $tok = [string]$d.session }
+        if (($d.ok -ne $true) -or ($tok -notmatch '^[A-Za-z0-9._~-]{8,512}$')) { return @{ Status = 500; Session = '' } }
+        return @{ Status = 200; Session = $tok }
+    } catch {
+        $status = 0
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        return @{ Status = $status; Session = '' }
+    }
+}
+
+# Saves the session token exactly the way the app does (Save-TeamCode in ScourgeUploader.ps1): encrypted for
+# this Windows user with DPAPI, in settings.json as {"session": "<encrypted text>"}. The file is written whole,
+# so an old team_code value from an earlier version is dropped.
+function Save-ScourgeTeamCode {
+    param([string]$Code, [string]$SettingsPath)
+    New-Item -ItemType Directory -Path (Split-Path $SettingsPath -Parent) -Force | Out-Null
+    $enc = ConvertTo-SecureString -String $Code -AsPlainText -Force | ConvertFrom-SecureString
+    $json = @{ session = $enc } | ConvertTo-Json
+    [System.IO.File]::WriteAllText($SettingsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # Draws a simple app icon (a rounded square in the team accent color with a

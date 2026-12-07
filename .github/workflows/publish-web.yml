@@ -1,48 +1,40 @@
-name: Publish web uploader
+name: Web uploader tests
 
-# Puts the web uploader on GitHub Pages (gh-pages) with the latest release, so the web
-# app never lags behind a build. Runs after every new release, after a change to web/ or full-builds.json
-# on main, and by hand. scripts/publish-web.sh does the work and refuses to publish if
-# the web tests or a release hash fail.
+# The web uploader used to be published to GitHub Pages from here. It is now hosted by the relay Worker
+# (deploy-relay.yml), behind the team password, so this workflow only runs the web tests.
 on:
-  workflow_run:
-    workflows: [Publish release]
-    types: [completed]
   push:
     branches: [main]
     paths:
       - 'web/**'
-      - 'scripts/publish-web.sh'
-      - 'full-builds.json'
+      - '.github/workflows/publish-web.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - '.github/workflows/publish-web.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: publish-web
-  cancel-in-progress: false
+  group: web-tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  publish:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+  test:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out main
+      - name: Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bash scripts/publish-web.sh
+      - name: Run the web tests
+        working-directory: web
+        run: node --test test/

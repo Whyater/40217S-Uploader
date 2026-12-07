@@ -2,7 +2,7 @@
 // one is picked, what is published, and downloads that are verified before
 // they replace anything.
 
-import { MANIFEST_URL, relayBase } from './mapcloud.js';
+import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -289,13 +289,11 @@ const CACHE_B = 'scourge-build-b';
 const POINTER_CACHE = 'scourge-build-pointer';
 const POINTER_KEY = 'active';
 const LEGACY_CACHE = 'scourge-build-v1';
-const BASE = './build/';
-const OWNER_REPO = 'Whyater/40217S-Uploader';
-const FULL_BUILDS_URL = `https://raw.githubusercontent.com/${OWNER_REPO}/main/full-builds.json`;
-const RELEASES_URL = `https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100`;
-const BUNDLE_INDEX = BASE + 'builds.json';
+const BUILDS_URL = '/builds';
 const FULL_TAG = /^build-\d{1,9}-[0-9a-f]{7}$/;
-const RELAY_DOWN = "Older builds need the team's relay, which didn't answer. Full builds still work.";
+// The tag the server calls Latest goes into a URL, so it only has to be a plain name.
+const isTag = (t) => typeof t === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(t);
+const SERVER_DOWN = "Couldn't reach the team's server. Check your connection and try again.";
 const CAPTIVE_MESSAGE = "Couldn't read the release info. If you're on public Wi-Fi, open a web page first to sign in, then try again.";
 const OFFLINE_DOWNLOAD = "Couldn't reach the download. Check your connection and try again.";
 
@@ -539,20 +537,29 @@ export async function removeKept(tag) {
 
 /* ---------- published lists ---------- */
 
-// Plain-language failure for GitHub requests.
-function githubError(res, what) {
-  if (res && (res.status === 429 || (res.status === 403 && res.headers && res.headers.get && res.headers.get('x-ratelimit-remaining') === '0'))) {
-    return new Error('GitHub is limiting requests right now. Wait a few minutes and try again.');
+// One call to the server's /builds list: { latest, releases, full_builds }. Throws a plain message.
+// A 401 sends the page to the sign-in screen.
+async function loadBuildsIndex() {
+  let res;
+  try {
+    res = await fetch(BUILDS_URL, apiInit({ cache: 'no-store' }));
+  } catch (e) {
+    throw new Error(SERVER_DOWN);
   }
-  return new Error(`Couldn't load ${what} from GitHub (error ${res ? res.status : 'unknown'}). Try again.`);
+  if (res.status === 401) { goToLogin(); throw new Error(SIGNED_OUT); }
+  if (!res.ok) throw new Error(`Couldn't load the build list (error ${res.status}). Try again.`);
+  let j;
+  try { j = await res.json(); } catch (e) { throw new Error(CAPTIVE_MESSAGE); }
+  if (!j || typeof j !== 'object' || Array.isArray(j) || j.ok === false) throw new Error(CAPTIVE_MESSAGE);
+  return j;
 }
 
 // Same rules as the Mac: version 1, real build tags only, each tag once (the
 // first wins), highest number first. An empty result counts as unreadable: the
 // team never means to list no full builds, and taking it would let cleanup
-// delete every one.
-function parseFullBuilds(text) {
-  const j = JSON.parse(text);
+// delete every one. Takes the list as text or as the parsed object.
+function parseFullBuilds(input) {
+  const j = typeof input === 'string' ? JSON.parse(input) : input;
   if (!j || typeof j !== 'object' || j.version !== 1 || !Array.isArray(j.builds)) throw new Error('bad shape');
   const seen = new Set();
   const builds = [];
@@ -568,11 +575,9 @@ function parseFullBuilds(text) {
 // { builds, stale } or { builds: null } when never fetched and offline.
 export async function loadFullBuilds() {
   try {
-    const res = await fetch(FULL_BUILDS_URL, { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const text = await res.text();
-    const builds = parseFullBuilds(text);
-    try { await metaPut('full-builds', text); } catch (e) { /* offline copy is optional */ }
+    const j = await loadBuildsIndex();
+    const builds = parseFullBuilds(j.full_builds);
+    try { await metaPut('full-builds', JSON.stringify(j.full_builds)); } catch (e) { /* offline copy is optional */ }
     return { builds, stale: false };
   } catch (e) {
     const cached = await metaGet('full-builds');
@@ -589,31 +594,20 @@ export async function cachedFullBuilds() {
   try { return parseFullBuilds(cached); } catch (e) { return null; }
 }
 
-// Every published build, newest first, with asset ids. Throws a plain message.
+// Every published build, newest first. Throws a plain message.
 export async function loadPublished() {
-  let res;
-  try {
-    res = await fetch(RELEASES_URL, { headers: { Accept: 'application/vnd.github+json' } });
-  } catch (e) {
-    throw new Error("Couldn't reach GitHub. Check your connection and try again.");
-  }
-  if (!res.ok) throw githubError(res, 'the build list');
-  let rows;
-  try { rows = await res.json(); } catch (e) { throw new Error(CAPTIVE_MESSAGE); }
-  if (!Array.isArray(rows)) throw new Error(CAPTIVE_MESSAGE);
-  for (const r of rows) if (r && typeof r.tag_name === 'string') rememberProgram(r.tag_name, r.body); // body repeats the notes line
-  return rows
-    // Only robot builds: the Mac uploader's own releases share this repo.
-    .filter((r) => r && !r.draft && typeof r.tag_name === 'string' && /^build-\d{1,9}-[0-9a-f]{7}$/.test(r.tag_name))
-    .map((r) => ({
-      tag: r.tag_name,
-      date: r.published_at || r.created_at || '',
-      assets: Object.fromEntries((r.assets || []).filter((a) => a && a.name).map((a) => [a.name, a.id])),
-    }))
+  const j = await loadBuildsIndex();
+  if (!Array.isArray(j.releases)) throw new Error(CAPTIVE_MESSAGE);
+  return j.releases
+    // Only robot builds: the Mac uploader's own releases share the repo.
+    .filter((r) => r && typeof r.tag === 'string' && FULL_TAG.test(r.tag))
+    .map((r) => ({ tag: r.tag, date: r.published_at || '' }))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
 /* ---------- checking and downloading ---------- */
+
+const assetUrl = (tag, name) => `/asset?tag=${encodeURIComponent(tag)}&name=${encodeURIComponent(name)}`;
 
 // Offline or unreadable answers never throw: the result has offline: true, and
 // `error` holds a plain message when the cause was something other than no
@@ -622,11 +616,17 @@ export async function checkLatest() {
   const have = ((await loadBuild()) || {}).release || null;
   let text;
   try {
-    const res = await fetch(BASE + 'release.json', { cache: 'no-store' });
+    const index = await loadBuildsIndex();
+    if (!isTag(index.latest)) {
+      return { release: have, isNew: false, offline: true, error: 'No robot build is published yet.' };
+    }
+    const res = await fetch(assetUrl(index.latest, 'release.json'), apiInit({ cache: 'no-store' }));
+    if (res.status === 401) { goToLogin(); throw new Error(SIGNED_OUT); }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     text = await res.text();
   } catch (e) {
-    return { release: have, isNew: false, offline: true };
+    const known = e && (e.message === CAPTIVE_MESSAGE || e.message === SIGNED_OUT);
+    return known ? { release: have, isNew: false, offline: true, error: e.message } : { release: have, isNew: false, offline: true };
   }
   let release;
   try {
@@ -694,62 +694,26 @@ async function downloadBuild({ expectTag, getMeta, getFile }, onProgress) {
   return { release, files };
 }
 
-// The newest build, bundled with this site.
-export function downloadLatest(onProgress) {
-  return downloadBuild({
-    getMeta: async () => {
-      try {
-        const res = await fetch(BASE + 'release.json', { cache: 'no-store' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return await res.text();
-      } catch (e) {
-        throw new Error(OFFLINE_DOWNLOAD);
-      }
-    },
-    getFile: async (name) => {
-      try {
-        const res = await fetch(BASE + name, { cache: 'no-store' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return new Uint8Array(await res.arrayBuffer());
-      } catch (e) {
-        throw new Error("Couldn't finish the download (" + name + '). Check your connection and try again.');
-      }
-    },
-  }, onProgress);
-}
-
-// The builds this site carries besides the newest, from build/builds.json
-// (written by scripts/publish-web.sh). Empty when the site has none or the
-// index can't be read.
-export async function bundledTags() {
-  try {
-    const res = await fetch(BUNDLE_INDEX, { cache: 'no-store' });
-    if (!res.ok) return [];
-    const j = await res.json();
-    if (!j || j.version !== 1 || !Array.isArray(j.builds)) return [];
-    return j.builds.filter((t) => typeof t === 'string' && FULL_TAG.test(t));
-  } catch (e) {
-    return [];
-  }
-}
-
-// Bytes from a fetch, or a plain error. A 404 means the file is not there.
+// Bytes from the server, or a plain error. A 404 means the file is not there.
 async function fetchBytes(url, name, offlineText) {
   let res;
   try {
-    res = await fetch(url, { cache: 'no-store' });
+    res = await fetch(url, apiInit({ cache: 'no-store' }));
   } catch (e) {
     throw new Error(offlineText);
   }
+  if (res.status === 401) { goToLogin(); throw new Error(SIGNED_OUT); }
   if (res.status === 404) throw new Error('Download was damaged (' + name + ' is missing from the release).');
   if (!res.ok) throw new Error(offlineText);
   return new Uint8Array(await res.arrayBuffer());
 }
 
-// One of the full builds bundled with this site, from build/<tag>/.
-function downloadBundled(tag, onProgress) {
-  const base = `${BASE}${encodeURIComponent(tag)}/`;
-  const get = (name) => fetchBytes(base + name, name, "Couldn't finish the download (" + name + '). Check your connection and try again.');
+/**
+ * Downloads, verifies and picks the build `tag`, every file through the server's /asset route and
+ * checked against that build's release.json.
+ */
+export function downloadByTag(tag, { onProgress } = {}) {
+  const get = (name) => fetchBytes(assetUrl(tag, name), name, "Couldn't finish the download (" + name + '). Check your connection and try again.');
   return downloadBuild({
     expectTag: tag,
     getMeta: async () => new TextDecoder().decode(await get('release.json')),
@@ -757,44 +721,16 @@ function downloadBundled(tag, onProgress) {
   }, onProgress);
 }
 
-// The relay's address, from the manifest the laptop app reads. Throws a plain message.
-async function findRelay() {
-  let res;
+// The newest build: the one the server lists as Latest.
+export async function downloadLatest(onProgress) {
+  let index;
   try {
-    res = await fetch(`${MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    index = await loadBuildsIndex();
   } catch (e) {
-    throw new Error(OFFLINE_DOWNLOAD);
+    throw e && (e.message === SIGNED_OUT || e.message === CAPTIVE_MESSAGE) ? e : new Error(OFFLINE_DOWNLOAD);
   }
-  let base = '';
-  try { if (res.ok) base = relayBase((JSON.parse(await res.text()) || {}).results_url); } catch (e) { base = ''; }
-  if (!base) throw new Error(RELAY_DOWN);
-  return base;
-}
-
-// Any other published build, through the relay's /asset route: GitHub's
-// release downloads send no CORS headers, so a page can't read them directly.
-async function downloadViaRelay(tag, onProgress) {
-  const relay = await findRelay();
-  const url = (name) => `${relay}/asset?tag=${encodeURIComponent(tag)}&name=${encodeURIComponent(name)}`;
-  return downloadBuild({
-    expectTag: tag,
-    // A relay without the /asset route answers without CORS, which reads as no answer.
-    getMeta: async () => new TextDecoder().decode(await fetchBytes(url('release.json'), 'release.json', RELAY_DOWN)),
-    getFile: (name) => fetchBytes(url(name), name, "Couldn't finish the download (" + name + '). Check your connection and try again.'),
-  }, onProgress);
-}
-
-/**
- * Downloads, verifies and picks the build `tag`: the newest from build/, a
- * bundled full build from build/<tag>/, anything else through the relay.
- * onSource('newest' | 'bundled' | 'relay') says which, before it starts.
- */
-export async function downloadByTag(tag, { newestTag = null, onProgress, onSource } = {}) {
-  const say = typeof onSource === 'function' ? onSource : () => {};
-  if (tag === newestTag) { say('newest'); return downloadLatest(onProgress); }
-  if ((await bundledTags()).includes(tag)) { say('bundled'); return downloadBundled(tag, onProgress); }
-  say('relay');
-  return downloadViaRelay(tag, onProgress);
+  if (!isTag(index.latest)) throw new Error('No robot build is published yet.');
+  return downloadByTag(index.latest, { onProgress });
 }
 
 // Run only after a good download. Never deletes while a list is unknown.

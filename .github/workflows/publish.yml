@@ -149,11 +149,22 @@ jobs:
   windows-test:
     needs: release
     runs-on: windows-latest
+    env:
+      SCOURGE_TEAM_CODE: ${{ secrets.SCOURGE_SELFTEST_CODE }}
+      SCOURGE_SELFTEST_CODE: ${{ secrets.SCOURGE_SELFTEST_CODE }}
     defaults:
       run:
         shell: powershell
     steps:
-      - name: Set up environment
+      # The install goes through the relay and needs the uploader password (Actions secret
+      # SCOURGE_SELFTEST_CODE). Without the secret every step below is skipped.
+      - name: Check for the uploader password
+        id: gate
+        run: |
+          if ([string]::IsNullOrEmpty($env:SCOURGE_TEAM_CODE)) { Write-Host '::notice::SCOURGE_SELFTEST_CODE is not set, so the install check is skipped.'; Add-Content -Path $env:GITHUB_OUTPUT -Value 'on=false' } else { Add-Content -Path $env:GITHUB_OUTPUT -Value 'on=true' }
+
+      - if: steps.gate.outputs.on == 'true'
+        name: Set up environment
         run: |
           function Set-GhEnv([string]$Name, [string]$Value) {
             [System.IO.File]::AppendAllText($env:GITHUB_ENV, ($Name + '=' + $Value + "`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -163,10 +174,11 @@ jobs:
           Set-GhEnv 'SCOURGE_SELFTEST_DOWNLOAD' '1'
           Set-GhEnv 'SCOURGE_SCREENSHOT' (Join-Path $env:RUNNER_TEMP 'uploader-window.png')
 
-      - name: Install with the real one-liner
+      - if: steps.gate.outputs.on == 'true'
+        name: Install with the real one-liner
         run: |
           $ErrorActionPreference = 'Continue'
-          $out = & { irm https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/install.ps1 | iex } *>&1 | Out-String
+          $out = & { irm https://scourge-results.scourge.workers.dev/install.ps1 | iex } *>&1 | Out-String
           Write-Host $out
           if ($out -notmatch 'Scourge Uploader installed to') {
             Write-Host '::error::Installer did not report success'
@@ -185,7 +197,8 @@ jobs:
           }
           exit 0
 
-      - name: Run the app self-test (downloads the latest release)
+      - if: steps.gate.outputs.on == 'true'
+        name: Run the app self-test (downloads the latest release)
         run: |
           $ErrorActionPreference = 'Continue'
           $script = Join-Path $env:SCOURGE_INSTALL_DIR 'ScourgeUploader.ps1'
@@ -205,7 +218,7 @@ jobs:
           exit 0
 
       - name: Upload window screenshot
-        if: always()
+        if: always() && steps.gate.outputs.on == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uploader-window

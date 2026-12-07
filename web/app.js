@@ -8,7 +8,7 @@ import {
 import { queryBrain, uploadProgram } from './protocol/index.js';
 import { Recorder, requestRecordPort, knownRecordPort } from './record.js';
 import { recordRules, idleLine, lineKind, RECORD_HELP } from './recordui.js';
-import { loadCloud } from './mapstore.js';
+import { signOut } from './net.js';
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -346,10 +346,8 @@ async function downloadTag(tag) {
   S.catalogError = '';
   render();
   try {
-    const from = { newest: 'the newest build on this site', bundled: 'a full build on this site', relay: "the team's relay" };
+    log(`Downloading ${buildTitle(tag, '')}`);
     const b = await downloadByTag(tag, {
-      newestTag: S.newestTag,
-      onSource: (src) => log(`Downloading ${buildTitle(tag, '')} from ${from[src]}`),
       onProgress: ({ file, done, total }) => log(`Downloaded ${file} (${done} of ${total})`),
     });
     S.build = b;
@@ -387,7 +385,7 @@ async function checkForNew({ download = false } = {}) {
   try {
     const r = await checkLatest();
     if (r.offline && r.error) {
-      // Online but something (often public Wi-Fi sign-in) answered instead of GitHub.
+      // Online but something (often public Wi-Fi sign-in) answered instead of the server.
       S.result = { kind: 'warn', text: S.build ? `${r.error} You can still upload the build you already have.` : r.error };
       log(`Update check failed: ${r.error}`, 'error');
     } else if (r.offline) {
@@ -776,18 +774,6 @@ const recorder = new Recorder({
 });
 el.recHelp.textContent = RECORD_HELP;
 
-async function savedCode() {
-  try { const rec = await loadCloud(); return (rec && rec.code) || ''; } catch { return ''; }
-}
-// The code is saved on the Route Map tab, which has no event for it, so look again when the page comes back.
-async function syncTeamCode() {
-  const code = await savedCode();
-  if (code) { recorder.teamCodeSaved(code); render(); }
-}
-window.addEventListener('focus', syncTeamCode);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTeamCode(); });
-el.tests.addEventListener('toggle', () => { if (el.tests.open) syncTeamCode(); });
-
 async function onRecord() {
   if (S.recording) { S.stopping = true; recorder.stop(); render(); return; }
   if (S.busy || S.downloading) return;
@@ -816,8 +802,7 @@ el.recRecord.addEventListener('click', onRecord);
 
 async function onSend() {
   if (!recorder.canSend || S.busy || S.recording) return;
-  const code = await savedCode();
-  const send = recorder.send({ version: RECORD_VERSION, testerBuild: S.build ? S.build.release.tag : '', code });
+  const send = recorder.send({ version: RECORD_VERSION, testerBuild: S.build ? S.build.release.tag : '' });
   render();
   await send;
   render();
@@ -846,9 +831,21 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch((e) => log(`Offline install unavailable: ${e.message || e}`));
 }
 
+const signOutBtn = document.getElementById('sign-out');
+const signOutNote = document.getElementById('sign-out-note');
+signOutBtn.addEventListener('click', async () => {
+  signOutBtn.disabled = true;
+  signOutNote.hidden = true;
+  const r = await signOut();
+  if (!r.ok) {
+    signOutBtn.disabled = false;
+    signOutNote.textContent = "Couldn't sign out. Check your connection and try again.";
+    signOutNote.hidden = false;
+  }
+});
+
 async function start() {
   recorder.load();
-  syncTeamCode();
   try { S.sup = support(); } catch { S.sup = { serial: false, usb: false }; }
   log(`Browser support: serial ${S.sup.serial ? 'yes' : 'no'}, usb ${S.sup.usb ? 'yes' : 'no'}`);
   setConn(supported() ? 'idle' : 'unavailable');

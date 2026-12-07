@@ -72,15 +72,19 @@ if (-not $InstallDir) {
     $InstallDir = Join-Path $env:LOCALAPPDATA 'ScourgeUploader'
 }
 
-# GitHub needs TLS 1.2. This setting covers every thread in this process.
+# The relay needs TLS 1.2. This setting covers every thread in this process.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
-# Releases page of the public repo. Files are downloaded from
-#   <ReleasesUrl>/latest/download/release.json and <ReleasesUrl>/download/<tag>/<file>
-$script:ReleasesUrl = 'https://github.com/Whyater/40217S-Uploader/releases'
+# Everything comes from the team relay, which asks for the team password on every request
+# (X-Scourge-Session header, a token the relay hands out at login). Nothing is read from GitHub. The relay address is not a secret.
+#   <RelayBase>/builds                        build list and full-build notes
+#   <RelayBase>/asset?tag=<tag|latest>&name=<file>   release.json and the build files
+#   <RelayBase>/manifest?app=windows          this app's newest version and SHA-256
+#   <RelayBase>/download?app=windows          this app's newest script
+$script:RelayBase = 'https://scourge-results.scourge.workers.dev'
 $script:AssetNames = @('hot.package.bin', 'cold.package.bin', 'project.pros')
 $script:TesterAssetNames = @('tester-hot.package.bin', 'tester-cold.package.bin', 'tester-project.pros')
 # One robot source builds four programs that differ only in the hot file;
@@ -99,19 +103,15 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.11.1'
+$script:UploaderVersion = '2.12.0'
 $script:UploaderScriptPath = $PSCommandPath
-$script:UploaderManifestUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json'
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads.
 # Set-SelectedBuild points the three paths below at the picked build; until one is picked they
 # name the old single-build place, where an install that could not be moved forward still has its build.
 # CI publishes a build for every push, so one work session can make several. The last one of a
-# session is a "full build"; full-builds.json on the Uploader repo lists them, each with a note.
-$script:FullBuildsUrl = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/full-builds.json'
+# session is a "full build"; the relay's /builds answer lists them, each with a note.
 $script:FullBuildsToShow = 3
-# Every published build, for the Older build list. The releases feed is the fallback; it lists only the newest few.
-$script:ReleasesApiUrl = 'https://api.github.com/repos/Whyater/40217S-Uploader/releases?per_page=100'
 $script:SelectedFile = Join-Path $InstallDir 'selected.json'
 $script:SelectedTag = ''
 $script:ProjectDir = Join-Path $InstallDir 'project'
@@ -121,7 +121,7 @@ $script:ProsDir    = Join-Path $InstallDir 'pros-cli'
 $script:PollSeconds = 5        # how often to check for a plugged-in brain while idle
 $script:UploadTimeoutSec = 600 # wireless uploads through a controller can take minutes
 $script:LinkWaitSec = 30       # how long to wait for the controller's radio link between slots
-$script:ResultsUrl = ''
+$script:ResultsUrl = $script:RelayBase + '/results'
 
 # ---------------------------------------------------------------------------
 # Shared code. These functions are used in two places:
@@ -695,52 +695,167 @@ $SharedCode = {
         return 'brain'
     }
 
-    # Ask GitHub about the newest release by downloading its small release.json
-    # file. This goes through github.com release downloads (served from a CDN),
-    # not the GitHub API, so there is no 60-requests-per-hour limit to hit on a
-    # shared school network.
+    # ------------------------------------------------------------------
+    # The team relay. Every request carries the session token (from POST /login) in the X-Scourge-Session header
+    # (never in the address, never logged; the password itself is only ever sent to /login). Only https is used, except this computer's own
+    # loopback address (-SelfTest and the installer's tests), and a redirect is never
+    # followed, so the password cannot be sent to another host.
+    # ------------------------------------------------------------------
+
+    function Test-RelayUrl {
+        param([string]$Url)
+        return (($Url -like 'https://*') -or ($Url -like 'http://127.0.0.1:*'))
+    }
+
+    # The HTTP status a failed request got, or 0 when nothing answered.
+    function Get-RelayHttpStatus {
+        param($ErrorRecord)
+        $resp = $null
+        try { $resp = $ErrorRecord.Exception.Response } catch { }
+        if ($null -eq $resp) { return 0 }
+        try { return [int]$resp.StatusCode } catch { return 0 }
+    }
+
+    # Downloads one relay address into a file. Throws like Invoke-WebRequest does, so a caller can
+    # read the status from the error (Get-RelayHttpStatus).
+    function Invoke-RelayFile {
+        param([string]$Uri, [string]$Code, [string]$OutFile, [int]$TimeoutSec = 20)
+        if (-not (Test-RelayUrl $Uri)) { throw 'The relay address is not secure, so it was not used.' }
+        $headers = @{}
+        if ($Code) { $headers['X-Scourge-Session'] = [string]$Code }
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec -MaximumRedirection 0 -Headers $headers
+    }
+
+    # The words for a 429 (the relay's rate limit). Nothing retries by itself.
+    function Get-RelayBusyText {
+        return 'Too many tries from this network. Wait a minute and try again.'
+    }
+
+    # Reads one relay address as UTF-8 text.
+    # Returns @{ Status = 'ok' | 'unauthorized' (401) | 'notfound' (404) | 'offline' | 'error'; Http; Text; Error }.
+    function Get-RelayText {
+        param([string]$Uri, [string]$Code, [int]$TimeoutSec = 20)
+        $tmp = [System.IO.Path]::GetTempFileName()
+        try {
+            try {
+                Invoke-RelayFile -Uri $Uri -Code $Code -OutFile $tmp -TimeoutSec $TimeoutSec
+            } catch {
+                $http = Get-RelayHttpStatus $_
+                if ($http -eq 401) { return @{ Status = 'unauthorized'; Http = 401; Text = ''; Error = 'The team password was not accepted.' } }
+                if ($http -eq 404) { return @{ Status = 'notfound'; Http = 404; Text = ''; Error = 'The relay has no such file.' } }
+                if ($http -eq 429) { return @{ Status = 'error'; Http = 429; Text = ''; Error = (Get-RelayBusyText) } }
+                if ($http -gt 0) {
+                    # The relay's own words for a failure (for example 503 "not set up"), when it sent any.
+                    $body = ''
+                    try {
+                        $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                        try { $body = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                    } catch { }
+                    return @{ Status = 'error'; Http = $http; Text = $body; Error = ('The relay answered with HTTP ' + $http + '.') }
+                }
+                if ($_.Exception -is [System.Net.WebException]) { return @{ Status = 'offline'; Http = 0; Text = ''; Error = $_.Exception.Message } }
+                return @{ Status = 'error'; Http = 0; Text = ''; Error = $_.Exception.Message }
+            }
+            $text = ''
+            try { $text = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8) } catch { return @{ Status = 'error'; Http = 200; Text = ''; Error = $_.Exception.Message } }
+            return @{ Status = 'ok'; Http = 200; Text = $text; Error = '' }
+        } finally {
+            Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Logs in: POST <relay>/login with {"code": <password>}. This is the only place the password is sent; the relay
+    # answers with a session token, which is all the app keeps. 429 is 'ratelimited'; 503 with "not set up"
+    # (the relay's password switch is still off) is 'notsetup'. Only 401 means the password is wrong.
+    # Returns @{ Status = 'ok' | 'unauthorized' | 'notsetup' | 'ratelimited' | 'offline' | 'error'; Session; Expires; Error }.
+    function Invoke-TeamLogin {
+        param([string]$RelayBase, [string]$Password, [int]$TimeoutSec = 20)
+        $uri = $RelayBase.TrimEnd('/') + '/login'
+        if (-not (Test-RelayUrl $uri)) { return @{ Status = 'error'; Error = 'The relay address is not secure, so it was not used.' } }
+        $text = ''
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes((@{ code = $Password } | ConvertTo-Json -Compress))
+            # Content-Type goes through -ContentType: PowerShell 5.1 refuses it inside -Headers.
+            $resp = Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec $TimeoutSec -MaximumRedirection 0 -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
+            $text = [System.Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray())
+        } catch {
+            $http = Get-RelayHttpStatus $_
+            if ($http -eq 401) { return @{ Status = 'unauthorized'; Error = 'That password was not accepted.' } }
+            if ($http -eq 429) { return @{ Status = 'ratelimited'; Error = (Get-RelayBusyText) } }
+            if ($http -gt 0) {
+                $body = ''
+                try {
+                    $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                    try { $body = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                } catch { }
+                if (($http -eq 503) -and ($body -match 'not set up')) { return @{ Status = 'notsetup'; Error = 'The team service is not switched on yet.' } }
+                return @{ Status = 'error'; Error = ('The relay answered with HTTP ' + $http + '.') }
+            }
+            if ($_.Exception -is [System.Net.WebException]) { return @{ Status = 'offline'; Error = $_.Exception.Message } }
+            return @{ Status = 'error'; Error = $_.Exception.Message }
+        }
+        try {
+            $d = $text | ConvertFrom-Json
+            $tok = ''
+            if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['session'])) { $tok = [string]$d.session }
+            if (($d.ok -eq $true) -and ($tok -match '^[A-Za-z0-9._~-]{8,512}$')) {
+                $exp = 0
+                if ($null -ne $d.PSObject.Properties['expires']) { try { $exp = [long]$d.expires } catch { } }
+                return @{ Status = 'ok'; Session = $tok; Expires = $exp; Error = '' }
+            }
+        } catch { }
+        return @{ Status = 'error'; Error = 'The relay gave an unexpected answer.' }
+    }
+
+    # Checks a saved session token: GET <relay>/session answers 200 while it is good and 401 once it has
+    # expired or the password changed. Only 'unauthorized' means the token is no good; every other answer
+    # is just "could not check".
+    # Returns @{ Status = 'ok' | 'unauthorized' | 'ratelimited' | 'offline' | 'error'; Error }.
+    function Test-TeamSession {
+        param([string]$RelayBase, [string]$Code, [int]$TimeoutSec = 15)
+        $r = Get-RelayText -Uri ($RelayBase.TrimEnd('/') + '/session') -Code $Code -TimeoutSec $TimeoutSec
+        if ($r.Http -eq 429) { return @{ Status = 'ratelimited'; Error = (Get-RelayBusyText) } }
+        if ($r.Status -eq 'ok') {
+            try {
+                $d = $r.Text | ConvertFrom-Json
+                if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['ok']) -and ($d.ok -eq $true)) { return @{ Status = 'ok'; Error = '' } }
+            } catch { }
+            return @{ Status = 'error'; Error = 'The relay gave an unexpected answer.' }
+        }
+        return @{ Status = [string]$r.Status; Error = [string]$r.Error }
+    }
+
+    # Ask the relay for a build's release.json: the newest build's (tag latest) or an older one's.
     # release.json fields: tag, title, notes, built_at (built_at may be missing
     # on older builds).
-    # Returns @{ Status = 'ok' | 'none' | 'offline' | 'error'; Release; Error }.
+    # Returns @{ Status = 'ok' | 'none' | 'unauthorized' | 'offline' | 'error'; Release; Error }.
     # 'none' means there is no release.json yet (no build published, or the
     # newest build is from before release.json existed).
     # With -Tag it reads that older build's release.json instead of the newest one's.
     function Get-LatestRelease {
-        param([string]$ReleasesUrl, [string]$Tag = '')
-        $path = '/latest/download/release.json'
+        param([string]$RelayBase, [string]$Code = '', [string]$Tag = '')
+        $which = 'latest'
         if ($Tag) {
             if ($Tag -notmatch '^[A-Za-z0-9._-]+$') { return @{ Status = 'error'; Error = 'The build tag has characters that are not allowed.' } }
-            $path = '/download/' + $Tag + '/release.json'
+            $which = $Tag
         }
-        $tmp = [System.IO.Path]::GetTempFileName()
+        $uri = $RelayBase.TrimEnd('/') + '/asset?tag=' + $which + '&name=release.json'
+        $text = ''
+        # The relay now and then answers 5xx once and is fine a second later, so a 5xx is tried again once.
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            $got = Get-RelayText -Uri $uri -Code $Code -TimeoutSec 20
+            if (($got.Status -eq 'error') -and ($got.Http -ge 500) -and ($attempt -lt 2)) { Start-Sleep -Milliseconds 800; continue }
+            if ($got.Status -eq 'unauthorized') { return @{ Status = 'unauthorized'; Error = [string]$got.Error } }
+            if ($got.Status -eq 'notfound') { return @{ Status = 'none' } }
+            if ($got.Status -eq 'offline') { return @{ Status = 'offline'; Error = [string]$got.Error } }
+            if ($got.Status -ne 'ok') { return @{ Status = 'error'; Error = [string]$got.Error } }
+            $text = [string]$got.Text
+            break
+        }
         try {
-            # GitHub's CDN now and then answers 5xx once and is fine a second later, so a 5xx is tried again once.
-            for ($attempt = 1; $attempt -le 2; $attempt++) {
-                try {
-                    # GitHub caches the 'latest' redirect for a few minutes; a unique query string skips that
-                    # cache so a build published a moment ago shows up right away.
-                    $fresh = '?t=' + [DateTime]::UtcNow.Ticks
-                    Invoke-WebRequest -Uri ($ReleasesUrl + $path + $fresh) -OutFile $tmp -UseBasicParsing -TimeoutSec 20
-                    break
-                } catch {
-                    $code = 0
-                    $resp = $_.Exception.Response
-                    if ($null -ne $resp) {
-                        try { $code = [int]$resp.StatusCode } catch { }
-                    }
-                    if (($code -ge 500) -and ($attempt -lt 2)) { Start-Sleep -Milliseconds 800; continue }
-                    if ($code -eq 404) { return @{ Status = 'none' } }
-                    if ($code -eq 0) { return @{ Status = 'offline'; Error = $_.Exception.Message } }
-                    return @{ Status = 'error'; Error = ('GitHub answered with HTTP ' + $code + '.') }
-                }
-            }
-            try {
-                $rel = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            } catch {
-                return @{ Status = 'error'; Error = 'The release information file is damaged.' }
-            }
-        } finally {
-            Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+            $rel = $text | ConvertFrom-Json
+        } catch {
+            return @{ Status = 'error'; Error = 'The release information file is damaged.' }
         }
         $tag = [string]$rel.tag
         # The tag becomes part of a web address, so only allow safe characters.
@@ -770,39 +885,34 @@ $SharedCode = {
         }
     }
 
+    # This app's newest version and SHA-256, from the relay (GET /manifest?app=windows).
+    # Returns @{ Status = 'ok' | 'unauthorized' | 'offline' | 'error'; Version; Sha256; Error }.
     function Get-RemoteUploaderManifest {
-        param([string]$ManifestUrl)
-        $tmp = [System.IO.Path]::GetTempFileName()
-        try {
-            try {
-                Invoke-WebRequest -Uri ($ManifestUrl + '?t=' + [DateTime]::UtcNow.Ticks) -OutFile $tmp -UseBasicParsing -TimeoutSec 20
-                $m = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            } catch {
-                return @{ Status = 'offline'; Error = $_.Exception.Message }
-            }
-        } finally {
-            Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
-        }
+        param([string]$RelayBase, [string]$Code = '')
+        $got = Get-RelayText -Uri ($RelayBase.TrimEnd('/') + '/manifest?app=windows') -Code $Code -TimeoutSec 20
+        if ($got.Status -eq 'unauthorized') { return @{ Status = 'unauthorized'; Error = [string]$got.Error } }
+        if ($got.Status -ne 'ok') { return @{ Status = 'offline'; Error = [string]$got.Error } }
+        try { $m = $got.Text | ConvertFrom-Json } catch { return @{ Status = 'error'; Error = 'The uploader manifest is damaged.' } }
+        if (($null -eq $m) -or ($null -eq $m.PSObject.Properties['version']) -or ($null -eq $m.PSObject.Properties['sha256'])) { return @{ Status = 'error'; Error = 'The uploader manifest is incomplete.' } }
         $version = [string]$m.version
         $hash = ([string]$m.sha256).ToLowerInvariant()
-        $resultsUrl = ''
-        if ($null -ne $m.PSObject.Properties['results_url']) {
-            $candidateUrl = [string]$m.results_url
-            if ($candidateUrl -match '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$') { $resultsUrl = $candidateUrl }
-        }
         if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { return @{ Status = 'error'; Error = 'The uploader manifest has an invalid version.' } }
         if ($hash -notmatch '^[0-9a-f]{64}$') { return @{ Status = 'error'; Error = 'The uploader manifest has an invalid SHA-256 fingerprint.' } }
-        return @{ Status = 'ok'; Version = $version; Sha256 = $hash; ResultsUrl = $resultsUrl }
+        return @{ Status = 'ok'; Version = $version; Sha256 = $hash }
     }
 
     function Save-UploaderUpdate {
-        param([string]$ScriptPath, [string]$ExpectedVersion, [string]$ExpectedSha256)
+        param([string]$RelayBase, [string]$Code, [string]$ScriptPath, [string]$ExpectedVersion, [string]$ExpectedSha256)
         $tmp = [System.IO.Path]::GetTempFileName()
         try {
             try {
-                Invoke-WebRequest -Uri ('https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/ScourgeUploader.ps1?t=' + [DateTime]::UtcNow.Ticks) -OutFile $tmp -UseBasicParsing -TimeoutSec 60
-            } catch { return @{ Status = 'error'; Error = ('Could not download the uploader update: ' + $_.Exception.Message) } }
-            # The raw GitHub response is LF text. Hash those downloaded bytes exactly.
+                Invoke-RelayFile -Uri ($RelayBase.TrimEnd('/') + '/download?app=windows') -Code $Code -OutFile $tmp -TimeoutSec 60
+            } catch {
+                if ((Get-RelayHttpStatus $_) -eq 401) { return @{ Status = 'unauthorized'; Error = 'The team password was not accepted.' } }
+                if ((Get-RelayHttpStatus $_) -eq 429) { return @{ Status = 'error'; Error = (Get-RelayBusyText) } }
+                return @{ Status = 'error'; Error = ('Could not download the uploader update: ' + $_.Exception.Message) }
+            }
+            # The relay sends the script's bytes exactly as stored. Hash those downloaded bytes exactly.
             $actual = Get-FileSha256 -Path $tmp
             if ($actual -ne $ExpectedSha256) { return @{ Status = 'error'; Error = ('Uploader update SHA-256 mismatch. Expected ' + $ExpectedSha256 + ' but got ' + $actual + '.') } }
             $bak = $ScriptPath + '.bak'
@@ -843,101 +953,30 @@ $SharedCode = {
             @{ Expression = { [string]$_.Tag }; Descending = $false })
     }
 
-    # The build tags a releases.atom feed lists, in feed order, without repeats. Tags that
-    # are not build-N-sha (for example the Mac app's own releases) are left out.
-    function Read-ReleasesAtom {
-        param([string]$Text)
-        $tags = New-Object System.Collections.Generic.List[string]
-        foreach ($m in [regex]::Matches($Text, '(?:releases/tag/|Repository/\d+/)([A-Za-z0-9._-]+)["<]')) {
-            $t = $m.Groups[1].Value
-            if (((Get-BuildNumber $t) -ge 0) -and (-not $tags.Contains($t))) { $tags.Add($t) }
-        }
-        return @($tags.ToArray())
-    }
-
-    # The <updated> time of each build entry in a releases.atom feed, as tag -> text.
-    function Read-ReleasesAtomDates {
-        param([string]$Text)
-        $dates = @{}
-        foreach ($e in [regex]::Matches($Text, '<entry>(.*?)</entry>', [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
-            $body = $e.Groups[1].Value
-            $t = @(Read-ReleasesAtom $body)
-            $u = [regex]::Match($body, '<updated>([^<]+)</updated>')
-            if (($t.Count -gt 0) -and $u.Success -and (-not $dates.ContainsKey($t[0]))) { $dates[$t[0]] = $u.Groups[1].Value.Trim() }
-        }
-        return $dates
-    }
-
-    # Asks the public releases feed which builds exist. GitHub does not promise this feed's
-    # shape, so any trouble just means "earlier builds unavailable" and the caller carries on.
-    # Returns @{ Status = 'ok' | 'error'; Tags; Dates (tag -> time, when the feed has one); Error }.
-    function Get-PublishedBuildTags {
-        param([string]$ReleasesUrl)
-        $tmp = [System.IO.Path]::GetTempFileName()
-        try {
-            try {
-                Invoke-WebRequest -Uri ($ReleasesUrl + '.atom?t=' + [DateTime]::UtcNow.Ticks) -OutFile $tmp -UseBasicParsing -TimeoutSec 20
-                $text = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8)
-            } catch {
-                return @{ Status = 'error'; Tags = @(); Dates = @{}; Error = $_.Exception.Message }
-            }
-            return @{ Status = 'ok'; Tags = @(Read-ReleasesAtom $text); Dates = (Read-ReleasesAtomDates $text); Error = '' }
-        } finally {
-            Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    # Every build-N release, newest first, as @{ Tag; BuiltAt }, for the Older build list. The GitHub
-    # API answers one page at a time (60 requests an hour without a login, shared by everyone on a school
-    # network), so pages are read until a short one, at most 10 like the Mac app. If the first page fails
-    # or is rate limited, the releases feed lists the newest few instead. If a later page fails, or the
-    # tenth is full, the pages read so far are the answer and Partial says the list may be incomplete.
-    # Returns @{ Status = 'ok' | 'error'; Source = 'api' | 'atom'; Builds; Partial; ApiError; Error }.
+    # Every build-N release, newest first, as @{ Tag; BuiltAt }, for the Older build list. The relay's
+    # /builds answer carries them (robot builds only, drafts left out).
+    # Returns @{ Status = 'ok' | 'unauthorized' | 'error'; Source = 'relay'; Builds; Partial = $false; ApiError = ''; Error }.
     function Get-ReleaseBuildList {
-        param([string]$ApiUrl, [string]$ReleasesUrl)
-        $apiError = ''
-        $perPage = 30
-        if ($ApiUrl -match '[?&]per_page=(\d+)') { $perPage = [int]$Matches[1] }
-        $join = if ($ApiUrl.Contains('?')) { '&' } else { '?' }
+        param([string]$RelayBase, [string]$Code = '')
+        $fail = { param([string]$St, [string]$Why) @{ Status = $St; Source = ''; Builds = @(); Partial = $false; ApiError = ''; Error = $Why } }
+        $got = Get-RelayText -Uri ($RelayBase.TrimEnd('/') + '/builds') -Code $Code -TimeoutSec 30
+        if ($got.Status -eq 'unauthorized') { return (& $fail 'unauthorized' ([string]$got.Error)) }
+        if ($got.Status -ne 'ok') { return (& $fail 'error' ([string]$got.Error)) }
+        try { $d = $got.Text | ConvertFrom-Json } catch { return (& $fail 'error' 'The list of builds is damaged.') }
+        if (($null -eq $d) -or ($null -eq $d.PSObject.Properties['releases'])) { return (& $fail 'error' 'The answer is not a list of builds.') }
         $list = New-Object System.Collections.ArrayList
         $seen = @{}
-        $partial = $false
-        for ($page = 1; $page -le 10; $page++) {
-            $tmp = [System.IO.Path]::GetTempFileName()
-            try {
-                Invoke-WebRequest -Uri ($ApiUrl + $join + 'page=' + $page) -OutFile $tmp -UseBasicParsing -TimeoutSec 20
-                $parsed = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-                $parsed = @($parsed)
-                foreach ($r in $parsed) {
-                    if (($null -eq $r) -or ($null -eq $r.PSObject.Properties['tag_name'])) { throw 'The answer is not a list of releases.' }
-                }
-                foreach ($r in $parsed) {
-                    $t = [string]$r.tag_name
-                    if (((Get-BuildNumber $t) -lt 0) -or $seen.ContainsKey($t) -or ($r.draft -eq $true)) { continue }
-                    $seen[$t] = $true
-                    $when = $r.published_at
-                    if ($when -is [datetime]) { $when = $when.ToUniversalTime().ToString('o') }
-                    [void]$list.Add(@{ Tag = $t; BuiltAt = [string]$when })
-                }
-                if ($parsed.Count -lt $perPage) { break }
-                if ($page -eq 10) { $partial = $true; $apiError = 'GitHub has more than 10 pages of releases.' }
-            } catch {
-                $apiError = $_.Exception.Message
-                if ($page -gt 1) { $partial = $true }
-                break
-            } finally {
-                Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
-            }
+        foreach ($r in @($d.releases)) {
+            if ($null -eq $r) { continue }
+            $t = [string]$r.tag
+            if (((Get-BuildNumber $t) -lt 0) -or $seen.ContainsKey($t)) { continue }
+            $seen[$t] = $true
+            $when = $r.published_at
+            if ($when -is [datetime]) { $when = $when.ToUniversalTime().ToString('o') }
+            [void]$list.Add(@{ Tag = $t; BuiltAt = [string]$when })
         }
-        if ($list.Count -gt 0) { return @{ Status = 'ok'; Source = 'api'; Builds = @(Sort-Builds $list.ToArray()); Partial = $partial; ApiError = $apiError; Error = '' } }
-        if (-not $apiError) { $apiError = 'The answer lists no builds.' }
-        $feed = Get-PublishedBuildTags -ReleasesUrl $ReleasesUrl
-        if (($feed.Status -ne 'ok') -or (@($feed.Tags).Count -eq 0)) {
-            $why = if ($feed.Error) { [string]$feed.Error } else { 'The releases feed lists no builds.' }
-            return @{ Status = 'error'; Source = ''; Builds = @(); Partial = $false; ApiError = $apiError; Error = $why }
-        }
-        $builds = @($feed.Tags | ForEach-Object { @{ Tag = [string]$_; BuiltAt = [string]$feed.Dates[[string]$_] } })
-        return @{ Status = 'ok'; Source = 'atom'; Builds = @(Sort-Builds $builds); Partial = $false; ApiError = $apiError; Error = '' }
+        if ($list.Count -eq 0) { return (& $fail 'error' 'The answer lists no builds.') }
+        return @{ Status = 'ok'; Source = 'relay'; Builds = @(Sort-Builds $list.ToArray()); Partial = $false; ApiError = ''; Error = '' }
     }
 
     # A full-builds.json tag: build-<number>-<7 lowercase hex>.
@@ -990,35 +1029,42 @@ $SharedCode = {
         return @{ Ok = $false; Builds = @(); Skipped = @(); Error = 'There is no saved copy.' }
     }
 
-    # The full-builds list: the published copy when it can be read (and then saved to $CachePath),
+    # The full-builds list: the relay's copy when it can be read (and then saved to $CachePath),
     # else the last good copy, else an empty list. Never throws: Get latest code must not fail over it.
+    # The relay's /builds answer carries full-builds.json as full_builds.
     # Returns @{ Status = 'ok' | 'cache' | 'none'; Builds; Skipped (entries left out); Error }.
     function Get-FullBuilds {
-        param([string]$Url, [string]$CachePath)
+        param([string]$RelayBase, [string]$Code = '', [string]$CachePath)
         $err = ''
-        $tmp = $null
-        try {
-            $tmp = [System.IO.Path]::GetTempFileName()
-            # raw.githubusercontent.com caches for a few minutes; a unique query string asks for the current copy.
-            Invoke-WebRequest -Uri ($Url + '?t=' + [DateTime]::UtcNow.Ticks) -OutFile $tmp -UseBasicParsing -TimeoutSec 20
-            $text = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8)
-            $r = Read-FullBuilds $text
-            if ($r.Ok) {
-                if ($CachePath) {
-                    try {
-                        # Its own temp name: the startup check and Get latest code can both save at once.
-                        $part = $CachePath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-                        [System.IO.File]::WriteAllText($part, $text, (New-Object System.Text.UTF8Encoding($false)))
-                        Move-Item -LiteralPath $part -Destination $CachePath -Force
-                    } catch { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+        $got = Get-RelayText -Uri ($RelayBase.TrimEnd('/') + '/builds') -Code $Code -TimeoutSec 30
+        if ($got.Status -eq 'ok') {
+            try {
+                $d = $got.Text | ConvertFrom-Json
+                $fb = $null
+                if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['full_builds'])) { $fb = $d.full_builds }
+                if ($null -eq $fb) {
+                    $err = 'The relay could not read full-builds.json.'
+                } else {
+                    $text = $fb | ConvertTo-Json -Depth 6 -Compress
+                    $r = Read-FullBuilds $text
+                    if ($r.Ok) {
+                        if ($CachePath) {
+                            $part = $CachePath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+                            try {
+                                # Its own temp name: the startup check and Get latest code can both save at once.
+                                [System.IO.File]::WriteAllText($part, $text, (New-Object System.Text.UTF8Encoding($false)))
+                                Move-Item -LiteralPath $part -Destination $CachePath -Force
+                            } catch { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+                        }
+                        return @{ Status = 'ok'; Builds = $r.Builds; Skipped = $r.Skipped; Error = '' }
+                    }
+                    $err = 'The published full-builds.json is damaged. ' + $r.Error
                 }
-                return @{ Status = 'ok'; Builds = $r.Builds; Skipped = $r.Skipped; Error = '' }
+            } catch {
+                $err = $_.Exception.Message
             }
-            $err = 'The published full-builds.json is damaged. ' + $r.Error
-        } catch {
-            $err = $_.Exception.Message
-        } finally {
-            if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        } else {
+            $err = [string]$got.Error
         }
         $c = Read-FullBuildsCache $CachePath
         if ($c.Ok) { return @{ Status = 'cache'; Builds = $c.Builds; Skipped = $c.Skipped; Error = $err } }
@@ -1267,11 +1313,18 @@ $SharedCode = {
         return $tag
     }
 
+    # The relay address of one file of a build.
+    function Get-RelayAssetUrl {
+        param([string]$RelayBase, [string]$Tag, [string]$Name)
+        return ($RelayBase.TrimEnd('/') + '/asset?tag=' + [uri]::EscapeDataString($Tag) + '&name=' + [uri]::EscapeDataString($Name))
+    }
+
     # Download one release into builds\<tag>, checking every file against the fingerprints in
     # its release.json. $Release is the Release hashtable Get-LatestRelease returns.
-    # Returns @{ Status = 'downloaded' | 'current' | 'offline' | 'error'; Release; Error }.
+    # Every file comes from the relay: <RelayBase>/asset?tag=<tag>&name=<file>, with the team password.
+    # Returns @{ Status = 'downloaded' | 'current' | 'unauthorized' | 'offline' | 'error'; Release; Error }.
     function Save-ReleaseBuild {
-        param($Release, [string]$ReleasesUrl, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null)
+        param($Release, [string]$RelayBase, [string]$Code, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null)
         $rel = $Release
         $testerNames = @('tester-hot.package.bin', 'tester-cold.package.bin', 'tester-project.pros')
         $testerMentioned = $false
@@ -1351,9 +1404,9 @@ $SharedCode = {
             foreach ($n in $AssetNames) {
                 $dest = Get-ReleaseAssetPath -Root $stage -AssetName $n
                 New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
-                $url = $ReleasesUrl + '/download/' + $rel.Tag + '/' + $n
+                $url = Get-RelayAssetUrl -RelayBase $RelayBase -Tag $rel.Tag -Name $n
                 try {
-                    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 120
+                    Invoke-RelayFile -Uri $url -Code $Code -OutFile $dest -TimeoutSec 120
                 } catch {
                     $resp = $_.Exception.Response
                     if (($null -ne $resp) -and ([int]$resp.StatusCode -eq 404)) {
@@ -1378,6 +1431,9 @@ $SharedCode = {
         } catch {
             $err = $_.Exception
             Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue
+            # A refused password stops the whole download; the caller asks for it again.
+            if ((Get-RelayHttpStatus $_) -eq 401) { return @{ Status = 'unauthorized'; Error = 'The team password was not accepted.' } }
+            if ((Get-RelayHttpStatus $_) -eq 429) { return @{ Status = 'error'; Error = (Get-RelayBusyText) } }
             # No server answer at all means no internet.
             # (PowerShell 5.1 reports that as a WebException with no Response.)
             if ((($err -is [System.Net.WebException]) -and ($null -eq $err.Response)) -or
@@ -1393,9 +1449,9 @@ $SharedCode = {
                 foreach ($n in $testerNames) {
                     $dest = Get-ReleaseAssetPath -Root $stage -AssetName $n
                     New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
-                    $url = $ReleasesUrl + '/download/' + $rel.Tag + '/' + $n
+                    $url = Get-RelayAssetUrl -RelayBase $RelayBase -Tag $rel.Tag -Name $n
                     try {
-                        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 120
+                        Invoke-RelayFile -Uri $url -Code $Code -OutFile $dest -TimeoutSec 120
                     } catch {
                         $resp = $_.Exception.Response
                         if (($null -ne $resp) -and ([int]$resp.StatusCode -eq 404)) {
@@ -1426,7 +1482,7 @@ $SharedCode = {
             $dest = Get-ReleaseAssetPath -Root $stage -AssetName $n
             try {
                 New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
-                Invoke-WebRequest -Uri ($ReleasesUrl + '/download/' + $rel.Tag + '/' + $n) -OutFile $dest -UseBasicParsing -TimeoutSec 120
+                Invoke-RelayFile -Uri (Get-RelayAssetUrl -RelayBase $RelayBase -Tag $rel.Tag -Name $n) -Code $Code -OutFile $dest -TimeoutSec 120
                 if ((-not (Test-Path $dest)) -or ((Get-Item $dest).Length -eq 0)) { throw ('Downloaded file ' + $n + ' is empty.') }
                 $actual = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLowerInvariant()
                 if ($actual -ne $rel.Sha256[$n]) { throw ('Download was damaged (' + $n + ' failed its SHA-256 check).') }
@@ -1484,18 +1540,17 @@ $SharedCode = {
     #     when a full-builds list was read and kept.json could be read (both when the window started,
     #     $KeptDamaged false, and again just before removing): without both, a build to keep cannot be
     #     told from the rest, so nothing is removed.
-    # Returns @{ Status = 'downloaded' | 'current' | 'none' | 'offline' | 'error'; Release (the newest);
+    # Returns @{ Status = 'downloaded' | 'current' | 'none' | 'unauthorized' | 'offline' | 'error'; Release (the newest);
     #            Downloaded (tags fetched this time); Failed (tag -> reason); Evicted (tags removed);
     #            FullBuilds; FullStatus; Error }.
     function Save-LatestRelease {
-        param([string]$ReleasesUrl, [string]$InstallDir, [string[]]$AssetNames, [string]$SelectedTag = '',
-            [string]$FullBuildsUrl = '', [string]$FullBuildsCache = '', [string[]]$KeptTags = @(), [bool]$KeptDamaged = $false, [int]$FullCount = 3, $Sync = $null)
-        $info = Get-LatestRelease -ReleasesUrl $ReleasesUrl
+        param([string]$RelayBase, [string]$Code, [string]$InstallDir, [string[]]$AssetNames, [string]$SelectedTag = '',
+            [string]$FullBuildsCache = '', [string[]]$KeptTags = @(), [bool]$KeptDamaged = $false, [int]$FullCount = 3, $Sync = $null)
+        $info = Get-LatestRelease -RelayBase $RelayBase -Code $Code
         if ($info.Status -ne 'ok') { return $info }
         $latest = $info.Release
 
-        $full = @{ Status = 'none'; Builds = @(); Error = 'No full-builds address was given.' }
-        if ($FullBuildsUrl) { $full = Get-FullBuilds -Url $FullBuildsUrl -CachePath $FullBuildsCache }
+        $full = Get-FullBuilds -RelayBase $RelayBase -Code $Code -CachePath $FullBuildsCache
         if ($full.Status -eq 'cache') { Add-SharedLog $Sync ('Full builds: using the saved list, the published one could not be read (' + $full.Error + ')') }
         elseif ($full.Status -eq 'none') { Add-SharedLog $Sync ('Full builds unavailable, so only the newest build was fetched: ' + $full.Error) }
         if (@($full.Skipped).Count -gt 0) { Add-SharedLog $Sync ('Full builds: left out entries whose tag is not build-N-<7 lowercase hex>: ' + (@($full.Skipped) -join ', ')) }
@@ -1510,7 +1565,8 @@ $SharedCode = {
             if ($tag -ceq $latest.Tag) {
                 $rel = $latest
             } else {
-                $older = Get-LatestRelease -ReleasesUrl $ReleasesUrl -Tag $tag
+                $older = Get-LatestRelease -RelayBase $RelayBase -Code $Code -Tag $tag
+                if ($older.Status -eq 'unauthorized') { return @{ Status = 'unauthorized'; Error = [string]$older.Error } }
                 if (($older.Status -eq 'ok') -and ($older.Release.Tag -ceq $tag)) {
                     $rel = $older.Release
                 } else {
@@ -1519,7 +1575,8 @@ $SharedCode = {
                     continue
                 }
             }
-            $r = Save-ReleaseBuild -Release $rel -ReleasesUrl $ReleasesUrl -InstallDir $InstallDir -AssetNames $AssetNames -Sync $Sync
+            $r = Save-ReleaseBuild -Release $rel -RelayBase $RelayBase -Code $Code -InstallDir $InstallDir -AssetNames $AssetNames -Sync $Sync
+            if ($r.Status -eq 'unauthorized') { return @{ Status = 'unauthorized'; Error = [string]$r.Error } }
             if ($tag -ceq $latest.Tag) { $latestResult = $r }
             if ($r.Status -eq 'downloaded') { $downloaded.Add($tag) }
             elseif ($r.Status -ne 'current') {
@@ -1559,12 +1616,12 @@ $SharedCode = {
     # an older build picked this way stays until the next Get latest code, unless it is kept.
     # Returns Save-ReleaseBuild's result plus Tag.
     function Save-OneBuild {
-        param([string]$ReleasesUrl, [string]$InstallDir, [string[]]$AssetNames, [string]$Tag, $Sync = $null)
-        $info = Get-LatestRelease -ReleasesUrl $ReleasesUrl -Tag $Tag
+        param([string]$RelayBase, [string]$Code, [string]$InstallDir, [string[]]$AssetNames, [string]$Tag, $Sync = $null)
+        $info = Get-LatestRelease -RelayBase $RelayBase -Code $Code -Tag $Tag
         if ($info.Status -eq 'none') { return @{ Status = 'error'; Tag = $Tag; Error = ('Build ' + $Tag + ' has no release information, so it cannot be checked.') } }
         if ($info.Status -ne 'ok') { $info.Tag = $Tag; return $info }
         if ($info.Release.Tag -cne $Tag) { return @{ Status = 'error'; Tag = $Tag; Error = ('The release information for ' + $Tag + ' names a different build.') } }
-        $r = Save-ReleaseBuild -Release $info.Release -ReleasesUrl $ReleasesUrl -InstallDir $InstallDir -AssetNames $AssetNames -Sync $Sync
+        $r = Save-ReleaseBuild -Release $info.Release -RelayBase $RelayBase -Code $Code -InstallDir $InstallDir -AssetNames $AssetNames -Sync $Sync
         $r.Tag = $Tag
         return $r
     }
@@ -2397,7 +2454,7 @@ $SharedCode = {
         return @{ Status = 'ok'; Data = $parsed; Fetched = (Get-Item -LiteralPath $Path).LastWriteTimeUtc.ToString('o') }
     }
 
-    # Asks the relay for the map. The team code goes only in the X-Team-Code header of
+    # Asks the relay for the map. The session token goes only in the X-Scourge-Session header of
     # this one request, is never logged, and redirects are not followed so it can
     # never be sent anywhere else. Status: ok, unauthorized (HTTP 401), offline (no
     # answer at all), or error.
@@ -2416,7 +2473,7 @@ $SharedCode = {
             $req.AllowAutoRedirect = $false
             $req.UserAgent = 'ScourgeUploader'
             $req.Accept = 'application/json'
-            $req.Headers.Add('X-Team-Code', $Code)
+            $req.Headers.Add('X-Scourge-Session', $Code)
             $resp = $req.GetResponse()
             try {
                 if ([int]$resp.StatusCode -ne 200) { return @{ Status = 'error'; Error = ('The route service answered with HTTP ' + [int]$resp.StatusCode + '.') } }
@@ -2431,6 +2488,7 @@ $SharedCode = {
             try { $status = [int]$er.StatusCode } catch { }
             try { $er.Close() } catch { }
             if ($status -eq 401) { return @{ Status = 'unauthorized'; Error = '' } }
+            if ($status -eq 429) { return @{ Status = 'error'; Error = (Get-RelayBusyText) } }
             return @{ Status = 'error'; Error = ('The route service answered with HTTP ' + $status + '.') }
         } catch {
             return @{ Status = 'error'; Error = $_.Exception.Message }
@@ -2818,6 +2876,7 @@ $SharedCode = {
     function ConvertFrom-PlanReply {
         param([int]$StatusCode, [string]$Text)
         if ($StatusCode -eq 401) { return @{ Status = 'unauthorized'; Detail = '' } }
+        if ($StatusCode -eq 429) { return @{ Status = 'error'; Detail = (Get-RelayBusyText) } }
         $reply = $null
         try {
             Add-Type -AssemblyName System.Web.Extensions
@@ -2840,14 +2899,14 @@ $SharedCode = {
         return @{ Status = 'sent'; Issue = $issue }
     }
 
-    # Sends a plan's JSON to the relay. The team code goes only in the X-Team-Code
+    # Sends a plan's JSON to the relay. The session token goes only in the X-Scourge-Session
     # header of this one request, is never logged, and redirects are not followed.
     # Status: sent, unauthorized, offline (no answer at all), or error with Detail.
     function Send-ProposedPlan {
         param([string]$Url, [string]$Code, [string]$Body, [string]$Client, [int]$TimeoutMs = 30000)
         # Only https, except this computer's own loopback address (used by -SelfTest).
         if (($Url -notlike 'https://*') -and ($Url -notlike 'http://127.0.0.1:*')) { return @{ Status = 'error'; Detail = 'the relay address is not secure' } }
-        if (-not $Code) { return @{ Status = 'error'; Detail = 'enter the team code first' } }
+        if (-not $Code) { return @{ Status = 'error'; Detail = 'the team password is needed first' } }
         $status = 0
         $text = ''
         try {
@@ -2860,7 +2919,7 @@ $SharedCode = {
             $req.UserAgent = 'ScourgeUploader'
             $req.Accept = 'application/json'
             $req.ContentType = 'application/json'
-            $req.Headers.Add('X-Team-Code', $Code)
+            $req.Headers.Add('X-Scourge-Session', $Code)
             $req.Headers.Add('X-Scourge-Client', $Client)
             $req.ContentLength = $bytes.Length
             $rs = $req.GetRequestStream()
@@ -2900,8 +2959,10 @@ $LinkProbeBody = { Start-Sleep -Seconds 1; Invoke-Pros -ProsExe $A.ProsExe -Argu
 $LsusbBody    = { Invoke-Pros -ProsExe $A.ProsExe -Arguments 'lsusb --target v5 --no-analytics --no-sentry' -WorkDir $A.WorkDir -TimeoutSec 20 -Sync $Sync -Quiet }
 # The startup check also reads the full-builds list, so the drop-down can label the builds before any download.
 $CheckBody    = {
-    $r = Get-LatestRelease -ReleasesUrl $A.ReleasesUrl
-    $f = Get-FullBuilds -Url $A.FullBuildsUrl -CachePath $A.FullBuildsCache
+    $r = Get-LatestRelease -RelayBase $A.RelayBase -Code $A.Code
+    # A refused password is dealt with first; the rest of the check would be refused too.
+    if ($r.Status -eq 'unauthorized') { $r.FullBuilds = @(); $r.FullStatus = 'none'; return $r }
+    $f = Get-FullBuilds -RelayBase $A.RelayBase -Code $A.Code -CachePath $A.FullBuildsCache
     $r.FullBuilds = $f.Builds
     $r.FullStatus = $f.Status
     $r
@@ -2914,16 +2975,21 @@ $SendBody = {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
         # Content-Type goes through -ContentType: PowerShell 5.1 refuses it inside -Headers.
         $headers = @{ 'X-Scourge-Client' = 'windows-uploader ' + [string]$A.Version }
-        # The team code lets the service put a route recording on the map. It is optional and never logged.
-        if ($A.Code) { $headers['X-Team-Code'] = [string]$A.Code }
+        # The relay needs the team password for every send (and uses it to put a route recording on the map). Never logged.
+        # (The app always has one; with none the relay answers 401.)
+        if ($A.Code) { $headers['X-Scourge-Session'] = [string]$A.Code }
+        # Only https, except this computer's own loopback address (used by -SelfTest). A redirect is never followed.
+        if (($A.ResultsUrl -notlike 'https://*') -and ($A.ResultsUrl -notlike 'http://127.0.0.1:*')) { $result.Error = 'The relay address is not secure, so it was not used.'; return $result }
         try {
-            $response = Invoke-WebRequest -Uri $A.ResultsUrl -UseBasicParsing -TimeoutSec 60 -Method Post -Body $bytes -Headers $headers -ContentType 'application/json; charset=utf-8'
+            $response = Invoke-WebRequest -Uri $A.ResultsUrl -UseBasicParsing -TimeoutSec 60 -Method Post -Body $bytes -Headers $headers -ContentType 'application/json; charset=utf-8' -MaximumRedirection 0
             $statusCode = [int]$response.StatusCode
             $responseText = [string]$response.Content
         } catch {
             $response = $_.Exception.Response
             $statusCode = 0
             if ($null -ne $response) { try { $statusCode = [int]$response.StatusCode } catch { } }
+            if ($statusCode -eq 401) { $result.Status = 'unauthorized'; $result.Error = 'The team password was not accepted.'; return $result }
+            if ($statusCode -eq 429) { $result.Error = 'Too many tries from this network. Wait a minute and try again.'; return $result }
             if ($statusCode -eq 0) { $result.Error = $_.Exception.Message } else { $result.Error = 'Relay returned HTTP ' + $statusCode + '.' }
             return $result
         }
@@ -2949,13 +3015,13 @@ $SendBody = {
 # never acts on the click.
 $UploaderCheckBody = {
     $m = $null
-    try { $m = Get-RemoteUploaderManifest -ManifestUrl $A.ManifestUrl } catch { $m = @{ Status = 'error'; Error = $_.Exception.Message } }
+    try { $m = Get-RemoteUploaderManifest -RelayBase $A.RelayBase -Code $A.Code } catch { $m = @{ Status = 'error'; Error = $_.Exception.Message } }
     $m.ForClick = [bool]$A.ForClick
     $m
 }
-$DownloadBody = { Save-LatestRelease -ReleasesUrl $A.ReleasesUrl -InstallDir $A.InstallDir -AssetNames $A.AssetNames -SelectedTag $A.SelectedTag -FullBuildsUrl $A.FullBuildsUrl -FullBuildsCache $A.FullBuildsCache -KeptTags $A.KeptTags -KeptDamaged ([bool]$A.KeptDamaged) -FullCount $A.FullCount -Sync $Sync }
-$OlderListBody = { Get-ReleaseBuildList -ApiUrl $A.ApiUrl -ReleasesUrl $A.ReleasesUrl }
-$OneBuildBody = { Save-OneBuild -ReleasesUrl $A.ReleasesUrl -InstallDir $A.InstallDir -AssetNames $A.AssetNames -Tag $A.Tag -Sync $Sync }
+$DownloadBody = { Save-LatestRelease -RelayBase $A.RelayBase -Code $A.Code -InstallDir $A.InstallDir -AssetNames $A.AssetNames -SelectedTag $A.SelectedTag -FullBuildsCache $A.FullBuildsCache -KeptTags $A.KeptTags -KeptDamaged ([bool]$A.KeptDamaged) -FullCount $A.FullCount -Sync $Sync }
+$OlderListBody = { Get-ReleaseBuildList -RelayBase $A.RelayBase -Code $A.Code }
+$OneBuildBody = { Save-OneBuild -RelayBase $A.RelayBase -Code $A.Code -InstallDir $A.InstallDir -AssetNames $A.AssetNames -Tag $A.Tag -Sync $Sync }
 $MapBody = { Read-ScourgeResults -Folder $A.Folder -Skip $A.Skip -Cache $A.Cache }
 $CloudBody = { $r = Get-CloudMap -MapUrl $A.MapUrl -Build $A.Build -Code $A.Code -CachePath $A.CachePath; $r.Build = [string]$A.Build; $r }
 $CloudCacheBody = {
@@ -3732,14 +3798,20 @@ function New-MainForm {
     $ui.Log.BackColor = $c.LogBack
     $ui.Log.Font = $f.Mono
     $ui.Log.Visible = $false
-    $form.Controls.AddRange(@($ui.DetailsLink, $ui.Log))
+    $ui.PasswordLink = New-Object System.Windows.Forms.LinkLabel
+    $ui.PasswordLink.Text = 'Change team password'
+    $ui.PasswordLink.AutoSize = $true
+    $ui.PasswordLink.LinkColor = $c.Accent
+    $ui.PasswordLink.ActiveLinkColor = $c.AccentDown
+    $ui.PasswordLink.LinkBehavior = [System.Windows.Forms.LinkBehavior]::HoverUnderline
+    $form.Controls.AddRange(@($ui.DetailsLink, $ui.PasswordLink, $ui.Log))
 
     # Everything above except the header belongs to the Upload view. The Route Map
     # view has its own controls and hides these.
     $ui.UploadControls = @($ui.CodeLabel, $ui.BuildTitle, $ui.BuildBox, $ui.BuildMeta, $ui.KeepLink, $ui.RenameLink, $ui.UnkeepLink, $ui.GetButton, $ui.Notice, $ui.MidLine,
         $ui.UploadLabel, $ui.UploadButton,
         $ui.TestsLine, $ui.TestsLabel, $ui.TestsHelper, $ui.TesterButton, $ui.RecordButton, $ui.ResultsStatus, $ui.SendButton, $ui.OpenFolderLink,
-        $ui.Dot, $ui.ConnLabel, $ui.Status, $ui.DetailsLink, $ui.Log)
+        $ui.Dot, $ui.ConnLabel, $ui.Status, $ui.DetailsLink, $ui.PasswordLink, $ui.Log)
     $ui.UploadControls = @($ui.UploadControls) + $ui.SlotCtls.ToArray()
     New-RouteMapControls $form
     Update-ViewButtons
@@ -3769,6 +3841,7 @@ function New-MainForm {
     $ui.RenameLink.Add_LinkClicked({ Invoke-Safe { Invoke-RenameBuild } })
     $ui.UnkeepLink.Add_LinkClicked({ Invoke-Safe { Remove-KeptBuild $script:SelectedTag } })
     $ui.DetailsLink.Add_LinkClicked({ Invoke-Safe { Set-DetailsVisible (-not $script:DetailsShown) } })
+    $ui.PasswordLink.Add_LinkClicked({ Invoke-Safe { Switch-TeamPassword } })
     $ui.SegUpload.Add_Click({ Invoke-Safe { Set-View 'upload' } })
     $ui.SegMap.Add_Click({ Invoke-Safe { Set-View 'map' } })
     $ui.MapWholeButton.Add_Click({ Invoke-Safe { Switch-MapWhole } })
@@ -3776,14 +3849,6 @@ function New-MainForm {
     $ui.MapRouteBox.Add_SelectedIndexChanged({ Invoke-Safe { Select-CloudRoute } })
     $ui.MapSideL.Add_Click({ Invoke-Safe { Set-CloudSide 'L' } })
     $ui.MapSideR.Add_Click({ Invoke-Safe { Set-CloudSide 'R' } })
-    $ui.MapCodeButton.Add_Click({ Invoke-Safe { Submit-TeamCode } })
-    $ui.MapCodeBox.Add_KeyDown({
-        param($s, $e)
-        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
-            $e.SuppressKeyPress = $true
-            Invoke-Safe { Submit-TeamCode }
-        }
-    })
     $ui.MapList.Add_SelectedIndexChanged({ Invoke-Safe { Select-MapSession } })
     # Proposed plan: a drag on the field draws a line, a click on a line opens the action menu.
     $ui.PlanOpenButton.Add_Click({ Invoke-Safe { Enter-PlanMode } })
@@ -3978,6 +4043,7 @@ function Update-Layout {
     # Details
     $y += Px 12
     $ui.DetailsLink.Location = New-Object System.Drawing.Point($M, $y)
+    $ui.PasswordLink.Location = New-Object System.Drawing.Point(($M + $inner - $ui.PasswordLink.PreferredSize.Width), $y)
     $y += $ui.DetailsLink.PreferredSize.Height
     $ui.Log.Visible = $script:DetailsShown
     if ($script:DetailsShown) {
@@ -4057,16 +4123,9 @@ function New-RouteMapControls {
     $ui.MapSideL.Tag = 'segment'
     $ui.MapSideR = New-FlatButton 'Right' 0 0 10 10 $false
     $ui.MapSideR.Tag = 'segment'
-    # One line about where the route data came from, plus the team code field (only until a code is saved).
+    # One line about where the route data came from, (the team password is asked for at startup).
     $ui.MapCloudNote = New-Label '' 0 0 10 10 $f.Small $c.Muted
     $ui.MapCloudNote.AutoEllipsis = $false
-    $ui.MapCodeBox = New-Object System.Windows.Forms.TextBox
-    $ui.MapCodeBox.AutoSize = $false
-    $ui.MapCodeBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-    $ui.MapCodeBox.MaxLength = 128
-    $ui.MapCodeBox.UseSystemPasswordChar = $true
-    $ui.MapCodeButton = New-FlatButton 'Use code' 0 0 10 10 $false
-    $ui.MapSessionsLabel = New-Label 'SESSIONS' 0 0 10 10 $f.Section $c.Muted
     $ui.MapRefresh = New-Object System.Windows.Forms.LinkLabel
     $ui.MapRefresh.Text = 'Refresh'
     $ui.MapRefresh.AutoSize = $true
@@ -4117,7 +4176,6 @@ function New-RouteMapControls {
     $ui.PlanDetailBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $ui.PlanDetailBox.MaxLength = 120
     $ui.PlanRemove = New-FlatButton 'Remove' 0 0 10 10 $false
-    $ui.PlanCodeNote = New-Label 'Enter the team code to send plans.' 0 0 10 10 $f.Small $c.Muted
     $ui.PlanMsg = New-Label '' 0 0 10 10 $f.Small $c.Muted
     $ui.PlanMsg.AutoEllipsis = $false
     $ui.PlanUndo = New-FlatButton 'Undo' 0 0 10 10 $false
@@ -4158,8 +4216,8 @@ function New-RouteMapControls {
     # Shown in the normal Route Map view, hidden while a plan is being drawn.
     $ui.MapNormalControls = @($ui.MapWholeButton, $ui.PlanOpenButton, $ui.MapSessionsLabel, $ui.MapRefresh, $ui.MapList, $ui.MapLine, $ui.MapRunLabel, $ui.MapRunSummary, $ui.MapTable, $ui.MapKeyGood, $ui.MapKeyWarn, $ui.MapKeyBad)
     $ui.PlanControls = @($ui.PlanLabel, $ui.PlanDone, $ui.PlanSub, $ui.PlanNameLabel, $ui.PlanNameBox, $ui.PlanNoteLabel, $ui.PlanNoteBox, $ui.PlanCount, $ui.PlanActLabel, $ui.PlanActList,
-        $ui.PlanDetailLabel, $ui.PlanDetailBox, $ui.PlanRemove, $ui.PlanCodeNote, $ui.PlanMsg, $ui.PlanUndo, $ui.PlanClear, $ui.PlanSend)
-    $ui.MapControls = @($ui.MapCanvas, $ui.MapWholeButton, $ui.PlanOpenButton, $ui.MapRouteBox, $ui.MapSideL, $ui.MapSideR, $ui.MapCloudNote, $ui.MapCodeBox, $ui.MapCodeButton, $ui.MapSessionsLabel, $ui.MapRefresh, $ui.MapList, $ui.MapRejected,
+        $ui.PlanDetailLabel, $ui.PlanDetailBox, $ui.PlanRemove, $ui.PlanMsg, $ui.PlanUndo, $ui.PlanClear, $ui.PlanSend)
+    $ui.MapControls = @($ui.MapCanvas, $ui.MapWholeButton, $ui.PlanOpenButton, $ui.MapRouteBox, $ui.MapSideL, $ui.MapSideR, $ui.MapCloudNote, $ui.MapSessionsLabel, $ui.MapRefresh, $ui.MapList, $ui.MapRejected,
         $ui.MapLine, $ui.MapRunLabel, $ui.MapRunSummary, $ui.MapTable, $ui.MapKeyGood, $ui.MapKeyWarn, $ui.MapKeyBad) + $ui.PlanControls
     foreach ($ctl in $ui.MapControls) { $ctl.Visible = $false }
     $Form.Controls.AddRange($ui.MapControls)
@@ -4299,16 +4357,6 @@ function Update-MapLayout {
         Set-WrappedLabel $ui.MapCloudNote $x $y $colW
         if ($ui.MapCloudNote.Height -gt (Px 48)) { $ui.MapCloudNote.Height = Px 48 }
         $y += $ui.MapCloudNote.Height + (Px 6)
-    }
-    # The team code is asked for once, here and nowhere else.
-    $showCode = -not [bool]$script:Cloud.Code
-    $ui.MapCodeBox.Visible = $showCode
-    $ui.MapCodeButton.Visible = $showCode
-    if ($showCode) {
-        $codeBtnW = Px 80
-        $ui.MapCodeBox.SetBounds($x, $y, ($colW - $codeBtnW - (Px 8)), (Px 26))
-        $ui.MapCodeButton.SetBounds(($x + $colW - $codeBtnW), $y, $codeBtnW, (Px 26))
-        $y += (Px 26) + (Px 6)
     }
     $y += Px 10
     $cloudExtra = $y - $cloudTop - (Px 4)
@@ -4672,13 +4720,13 @@ function Update-MapPanel {
 }
 
 # ---------------------------------------------------------------------------
-# Route Map from the team relay. The relay base comes from results_url in
-# uploader.json. Opening the tab, Refresh, and a good Send each fetch; the last good
+# Route Map from the team relay (the relay address is $script:RelayBase, and the team password
+# saved at startup goes with every request). Opening the tab, Refresh, and a good Send each fetch; the last good
 # answer is kept per build in Documents\Scourge Robot Data\map-cloud-<tag>.json and drawn when there is
 # no network. Nothing waits on the network: the cache and the fetch are background jobs.
 # ---------------------------------------------------------------------------
 
-# results_url ends in /results; the map lives next to it at /map.
+# The results address ends in /results; the map lives next to it at /map.
 function Get-MapCloudUrl {
     param([string]$ResultsUrl)
     if (-not $ResultsUrl) { return '' }
@@ -4696,13 +4744,13 @@ function Get-CloudCachePath {
     return (Join-Path (Get-ResultsFolder) 'map-cloud.json')
 }
 
-# The team code, kept encrypted for this Windows user (DPAPI) in %APPDATA%.
+# The relay session token (what login gives back, never the password), kept encrypted for this Windows user (DPAPI) in %APPDATA%.
 function Read-TeamCode {
     try {
         if (-not (Test-Path -LiteralPath $script:SettingsPath)) { return '' }
         $d = [System.IO.File]::ReadAllText($script:SettingsPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($null -eq $d.PSObject.Properties['team_code']) { return '' }
-        $enc = [string]$d.team_code
+        if ($null -eq $d.PSObject.Properties['session']) { return '' }
+        $enc = [string]$d.session
         if (-not $enc) { return '' }
         $sec = ConvertTo-SecureString -String $enc
         $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
@@ -4714,7 +4762,8 @@ function Save-TeamCode {
     param([string]$Code)
     New-Item -ItemType Directory -Path (Split-Path $script:SettingsPath -Parent) -Force | Out-Null
     $enc = ConvertTo-SecureString -String $Code -AsPlainText -Force | ConvertFrom-SecureString
-    $json = @{ team_code = $enc } | ConvertTo-Json
+    # Only the session token is kept (key session). Writing the whole file drops any old team_code value.
+    $json = @{ session = $enc } | ConvertTo-Json
     [System.IO.File]::WriteAllText($script:SettingsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -4728,6 +4777,176 @@ function Initialize-Cloud {
     if ($cl.Inited) { return }
     $cl.Inited = $true
     $cl.Code = Read-TeamCode
+}
+
+# ---------------------------------------------------------------------------
+# The team password. The relay refuses every request without it, so the app asks for it
+# before it checks or downloads anything, keeps it (encrypted, above), and asks again
+# whenever the relay says it was not accepted.
+# ---------------------------------------------------------------------------
+
+# True while the password window is open, so a second refusal does not open a second one.
+$script:AskingPassword = $false
+# When a refusal last turned out to be a stale answer for an older password, so the same request is
+# not retried again and again.
+$script:Last401Retry = [datetime]::MinValue
+
+# The password window. Built here and shown by Request-TeamPassword, so -SelfTest can build it without
+# a person. Its controls live in $script:Dlg so the event handlers can reach them. OK checks the
+# password with the relay (GET /session) before it closes; a wrong one stays open with a message.
+function New-PasswordDialog {
+    param([string]$Prompt = 'Enter the team password to use the uploader.', [string]$Note = '', [string]$Action = 'Continue')
+    $c = $script:Colors
+    $f = $script:Fonts
+    $W = Px 400
+    $M = Px 22
+    $inner = $W - 2 * $M
+    $dl = @{ Code = '' }
+    $script:Dlg = $dl
+    $form = New-AppDialog '40217S Scourge' $W 10
+    $dl.Form = $form
+    $y = Px 20
+    $dl.Prompt = New-Label $Prompt 0 0 10 10 $f.Base $c.Text
+    $dl.Prompt.AutoEllipsis = $false
+    Set-WrappedLabel $dl.Prompt $M $y $inner
+    $y += $dl.Prompt.Height + (Px 12)
+    $dl.Box = New-Object System.Windows.Forms.TextBox
+    $dl.Box.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $dl.Box.MaxLength = 128
+    $dl.Box.UseSystemPasswordChar = $true
+    $dl.Box.SetBounds($M, $y, $inner, $dl.Box.PreferredHeight)
+    $y += $dl.Box.Height + (Px 6)
+    $dl.Error = New-Label $Note $M $y $inner (Px 36) $f.Small $c.Bad
+    $dl.Error.AutoEllipsis = $false
+    $y += (Px 36) + (Px 6)
+    $bw = Px 104
+    $dl.Ok = New-FlatButton $Action ($M + $inner - $bw) $y $bw (Px 32) $false
+    Set-PrimaryLook $dl.Ok
+    $dl.Cancel = New-FlatButton 'Cancel' ($dl.Ok.Left - (Px 8) - $bw) $y $bw (Px 32) $false
+    $dl.Cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $y += (Px 32) + (Px 18)
+    $form.ClientSize = New-Object System.Drawing.Size($W, $y)
+    $form.Controls.AddRange(@($dl.Prompt, $dl.Box, $dl.Error, $dl.Ok, $dl.Cancel))
+    $form.AcceptButton = $dl.Ok
+    $form.CancelButton = $dl.Cancel
+    $dl.Ok.Add_Click({
+        Invoke-Safe {
+            $d = $script:Dlg
+            $text = $d.Box.Text.Trim()
+            if (-not $text) { return }
+            if ($text -notmatch '^[\x20-\x7e]{1,128}$') {
+                $d.Error.ForeColor = $script:Colors.Bad
+                $d.Error.Text = 'Type the password exactly as the programmer gave it.'
+                return
+            }
+            $d.Ok.Enabled = $false
+            $d.Cancel.Enabled = $false
+            $d.Box.Enabled = $false
+            $d.Error.ForeColor = $script:Colors.Muted
+            $d.Error.Text = 'Checking...'
+            $d.Error.Refresh()
+            $d.Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+            $check = $null
+            try { $check = Invoke-TeamLogin -RelayBase $script:RelayBase -Password $text } finally { $d.Form.Cursor = [System.Windows.Forms.Cursors]::Default }
+            $text = $null
+            $d.Ok.Enabled = $true
+            $d.Cancel.Enabled = $true
+            $d.Box.Enabled = $true
+            if ($check.Status -eq 'ok') {
+                $d.Code = [string]$check.Session
+                $d.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+                $d.Form.Close()
+                return
+            }
+            $d.Error.ForeColor = $script:Colors.Bad
+            if ($check.Status -eq 'unauthorized') {
+                $d.Error.Text = 'That password was not accepted.'
+                $d.Box.Clear()
+            } elseif ($check.Status -eq 'notsetup') {
+                $d.Error.Text = 'The team service isn''t switched on yet. Try again later.'
+            } elseif ($check.Status -eq 'ratelimited') {
+                $d.Error.Text = Get-RelayBusyText
+            } elseif ($check.Status -eq 'offline') {
+                $d.Error.Text = 'Could not reach the team service. Check the internet connection and try again.'
+            } else {
+                $d.Error.Text = 'The team service did not answer properly. Try again in a moment.'
+            }
+            [void]$d.Box.Focus()
+        }
+    })
+    $form.Add_Shown({ try { [void]$script:Dlg.Box.Focus() } catch { } })
+    return $form
+}
+
+# Asks for the team password. A password the relay accepts is saved (encrypted) and becomes the one the
+# app uses. Returns $true when one was saved, $false when the window was cancelled.
+function Request-TeamPassword {
+    param([string]$Prompt = 'Enter the team password to use the uploader.', [string]$Note = '', [string]$Action = 'Continue')
+    if ($script:AskingPassword) { return $false }
+    $script:AskingPassword = $true
+    $form = $null
+    try {
+        $form = New-PasswordDialog -Prompt $Prompt -Note $Note -Action $Action
+        $res = $form.ShowDialog($script:Ui.Form)
+        $code = [string]$script:Dlg.Code
+        if (($res -ne [System.Windows.Forms.DialogResult]::OK) -or (-not $code)) { return $false }
+    } finally {
+        $script:AskingPassword = $false
+        if ($null -ne $form) { $form.Dispose() }
+    }
+    Initialize-Cloud
+    $cl = $script:Cloud
+    $cl.Code = $code
+    $cl.Unauthorized = $false
+    try { Save-TeamCode $code } catch { Add-LogText 'The team password could not be saved on this computer, so it will be asked for again next time.' }
+    return $true
+}
+
+# The relay said 401 to something. When the saved password really is wrong (the relay says so again), it
+# is forgotten and the window asks for the new one; the app closes if that is cancelled. Returns $true when
+# the caller should try its request again (a new password was saved, or the refusal was for an older one),
+# $false when it should not.
+function Resolve-RelayUnauthorized {
+    if ($script:AskingPassword) { return $false }
+    Initialize-Cloud
+    $cur = [string]$script:Cloud.Code
+    if ($cur) {
+        # Quick check on the UI thread (8 s at most) with a wait cursor. Only a 401 from the relay forgets the password;
+        # no answer, a 429 or a 503 keep it, so the app keeps working offline with the builds on disk.
+        $t = $null
+        $oldCursor = [System.Windows.Forms.Cursor]::Current
+        try {
+            [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+            $t = Test-TeamSession -RelayBase $script:RelayBase -Code $cur -TimeoutSec 8
+        } finally { [System.Windows.Forms.Cursor]::Current = $oldCursor }
+        if ($t.Status -eq 'ok') {
+            if (((Get-Date) - $script:Last401Retry).TotalSeconds -lt 20) { return $false }
+            $script:Last401Retry = Get-Date
+            return $true
+        }
+        # Only a refusal from the relay forgets the password; no answer at all does not.
+        if ($t.Status -ne 'unauthorized') { return $false }
+    }
+    try { Clear-TeamCode } catch { }
+    $script:Cloud.Code = ''
+    if (Request-TeamPassword -Prompt 'The team password was not accepted. Enter it again to keep using the uploader.') { return $true }
+    try { $script:Ui.Form.Close() } catch { }
+    return $false
+}
+
+# The Change team password link: asks for a new password. Cancelling keeps the one in use.
+function Switch-TeamPassword {
+    if ($script:Busy) { Set-Status 'Wait for the current task to finish, then change the team password.' 'info'; return }
+    if (Request-TeamPassword -Prompt 'Enter the new team password.' -Action 'Save') {
+        Add-LogText 'The team password was changed.'
+        # A recording that went out without reaching the map can be sent again now.
+        if ($script:NeedsCodeFile -and (-not $script:SendPath) -and (Test-Path -LiteralPath $script:NeedsCodeFile)) {
+            $script:SendPath = $script:NeedsCodeFile
+            $script:NeedsCodeFile = ''
+            $script:Ui.SendButton.Enabled = (-not $script:Recording) -and (-not $script:Busy) -and (Test-HaveResults)
+        }
+        Start-CloudFetch
+    }
 }
 
 function Format-CloudWhen {
@@ -4916,8 +5135,8 @@ function Get-CloudNote {
     $cl = $script:Cloud
     $have = ($null -ne $cl.Data)
     if (-not $cl.Code) {
-        if ($cl.Unauthorized) { return 'That team code did not work. Enter it again.' }
-        return 'Enter the team code to load the predicted route.'
+        if ($cl.Unauthorized) { return 'The team password was not accepted.' }
+        return 'The team password is needed to load the predicted route.'
     }
     $lines = New-Object System.Collections.Generic.List[string]
     if ((-not $have) -and $cl.Pending) { $lines.Add('Looking for the route service...') }
@@ -4947,7 +5166,7 @@ function Get-CloudNote {
 # What the card on an empty field says.
 function Get-MapEmptyText {
     $cl = $script:Cloud
-    if (-not $cl.Code) { return 'Enter the team code on the right to load the predicted route.' }
+    if (-not $cl.Code) { return 'The team password is needed to load the predicted route.' }
     if (($null -eq $cl.Data) -and ($cl.Fetching -or $cl.Pending)) { return 'Loading the predicted route...' }
     if ($script:InstalledTag) { return ('No prediction for ' + (Get-BuildTagLabel ([string]$script:InstalledTag)) + ' yet.' + "`n" + 'Try Refresh, or pick another build.') }
     return ('No prediction for this build yet.' + "`n" + 'Get the latest build, then Refresh.')
@@ -5011,9 +5230,9 @@ function Set-CloudResult {
         if ($R.Build) { Remove-Item -LiteralPath (Get-CloudCachePath) -Force -ErrorAction SilentlyContinue }
         if ($R.CacheError) { Add-LogText ('Route Map: could not save the offline copy: ' + [string]$R.CacheError) }
     } elseif ($status -eq 'unauthorized') {
-        # A wrong code is forgotten, so the field comes back and asks again.
-        try { Clear-TeamCode } catch { }
-        $cl.Code = ''; $cl.Unauthorized = $true; $cl.Offline = $false; $cl.Error = ''
+        # A refused password is forgotten and asked for again (Resolve-RelayUnauthorized), then the map is asked for once more.
+        $cl.Unauthorized = $true; $cl.Offline = $false; $cl.Error = ''
+        if (Resolve-RelayUnauthorized) { $cl.Unauthorized = $false; $cl.Again = $false; Start-CloudFetch; return }
     } elseif ($status -eq 'offline') {
         $cl.Offline = $true; $cl.Error = ''
         Add-LogText 'Route Map: no network, showing the saved copy.'
@@ -5150,35 +5369,6 @@ function Set-CloudSide {
     $script:Ui.MapCanvas.Invalidate()
 }
 
-# The Use code button. The code is saved encrypted and is never written to the log.
-function Submit-TeamCode {
-    $ui = $script:Ui
-    $text = $ui.MapCodeBox.Text.Trim()
-    if (-not $text) { return }
-    if ($text -notmatch '^[\x21-\x7e]{1,128}$') {
-        $ui.MapCloudNote.Text = 'Type the code exactly as the programmer gave it, with no spaces.'
-        $ui.MapCloudNote.ForeColor = $script:Colors.Bad
-        # While a plan is open the note is hidden, so the plan's message line says it instead.
-        if ($script:Plan.On) { $script:Plan.Msg = $ui.MapCloudNote.Text; $script:Plan.MsgKind = 'warn'; Update-PlanPanel; return }
-        Update-MapLayout
-        return
-    }
-    Initialize-Cloud
-    $cl = $script:Cloud
-    $cl.Code = $text
-    $cl.Unauthorized = $false
-    try { Save-TeamCode $text } catch { Add-LogText 'Route Map: the team code could not be saved on this computer, so it will be asked for again next time.' }
-    $ui.MapCodeBox.Clear()
-    if ($script:Plan.On -and (-not $script:Plan.Sending)) { $script:Plan.Msg = ''; Update-PlanPanel }
-    # A recording that went out without a code can be sent again now.
-    if ($script:NeedsCodeFile -and (-not $script:SendPath) -and (Test-Path -LiteralPath $script:NeedsCodeFile)) {
-        $script:SendPath = $script:NeedsCodeFile
-        $script:NeedsCodeFile = ''
-        $ui.SendButton.Enabled = (-not $script:Recording) -and (-not $script:Busy) -and (Test-HaveResults)
-    }
-    Start-CloudFetch
-}
-
 # ---------------------------------------------------------------------------
 # Proposed plans on the Route Map. Draw a plan swaps the right column for the
 # plan's name, note, and actions, and the field for the whole field with the
@@ -5187,7 +5377,7 @@ function Submit-TeamCode {
 # code. The rules and wording follow the web map (web/map.html).
 # ---------------------------------------------------------------------------
 
-# results_url ends in /results; plans go next to it at /plans.
+# The results address ends in /results; plans go next to it at /plans.
 function Get-PlansUrl {
     param([string]$ResultsUrl)
     if (-not $ResultsUrl) { return '' }
@@ -5204,7 +5394,7 @@ function Get-PlanSendMessage {
         if ([long]$R.Issue -gt 0) { return @{ Ok = $true; Text = ('Sent as a proposed plan (issue #' + $R.Issue + '). No robot code changed.') } }
         return @{ Ok = $true; Text = 'Sent as a proposed plan. No robot code changed.' }
     }
-    if ($status -eq 'unauthorized') { return @{ Ok = $false; Text = 'The team code changed. Enter the new one, then send again.' } }
+    if ($status -eq 'unauthorized') { return @{ Ok = $false; Text = 'The team password was not accepted. Enter it when asked, then send again.' } }
     if ($status -eq 'offline') { return @{ Ok = $false; Text = "Couldn't reach the internet. Your drawing is still here, send it when you're online." } }
     $detail = [string]$R.Detail
     # A background job that failed outright (see Update-Jobs) gives Error instead of Detail.
@@ -5607,7 +5797,7 @@ function Update-PlanPanel {
 }
 
 # The plan column, from Top down to Bottom: heading and Done, name, note, the count,
-# the actions with their detail box, then the team code (only when none is saved),
+# the actions with their detail box, then
 # the message, and Undo, Clear, and Send plan along the bottom. On a short window it
 # gives up room in steps, so nothing ever overlaps: first the subtitle, then the note
 # box's second line, then the ACTIONS heading, then the count line, then the note box,
@@ -5633,18 +5823,6 @@ function Update-PlanLayout {
         $mh = [math]::Min($pref.Height, (Px 48))
         $ui.PlanMsg.SetBounds($X, ($low - $mh), $W, $mh)
         $low -= $mh + (Px 8)
-    }
-    $needCode = -not [bool]$script:Cloud.Code
-    $ui.MapCodeBox.Visible = $needCode
-    $ui.MapCodeButton.Visible = $needCode
-    $ui.PlanCodeNote.Visible = $needCode
-    if ($needCode) {
-        $codeBtnW = Px 80
-        $ui.MapCodeBox.SetBounds($X, ($low - (Px 26)), ($W - $codeBtnW - (Px 8)), (Px 26))
-        $ui.MapCodeButton.SetBounds(($X + $W - $codeBtnW), ($low - (Px 26)), $codeBtnW, (Px 26))
-        $low -= (Px 26) + (Px 4)
-        $ui.PlanCodeNote.SetBounds($X, ($low - (Px 16)), $W, (Px 16))
-        $low -= (Px 16) + (Px 10)
     }
     $hasActs = @($p.Actions).Count -gt 0
     $rowY = $low - (Px 26)
@@ -5746,7 +5924,7 @@ function Send-PlanFromMap {
     if ($bad) { $p.Msg = $bad; $p.MsgKind = 'warn'; Update-PlanPanel; return }
     Initialize-Cloud
     $code = [string]$script:Cloud.Code
-    if (-not $code) { Complete-PlanSend @{ Status = 'error'; Detail = 'enter the team code first' }; return }
+    if (-not $code) { Complete-PlanSend @{ Status = 'error'; Detail = 'the team password is needed first' }; return }
     $url = Get-PlansUrl $script:ResultsUrl
     if (-not $url) { Complete-PlanSend @{ Status = 'error'; Detail = 'no relay address yet, try again in a moment' }; return }
     # A late 401 clears the saved code only if it is still the code this send used.
@@ -5776,8 +5954,9 @@ function Complete-PlanSend {
     $m = Get-PlanSendMessage $R
     $cl = $script:Cloud
     if (([string]$R.Status -eq 'unauthorized') -and ((-not $cl.Code) -or ($cl.Code -ceq [string]$p.SentCode))) {
-        try { Clear-TeamCode } catch { }
-        $cl.Code = ''; $cl.Unauthorized = $true; $cl.Offline = $false; $cl.Error = ''
+        # The password is asked for again; the drawing stays, and Send plan works once a new one is saved.
+        $cl.Unauthorized = $true; $cl.Offline = $false; $cl.Error = ''
+        if (Resolve-RelayUnauthorized) { $cl.Unauthorized = $false }
         Update-CloudControls
     }
     $p.SentCode = ''
@@ -7272,8 +7451,7 @@ function New-OlderBuildDialog {
     $dl.Form = $form
     $y = Px 18
     $help = 'Every published build, newest first. The one you pick is downloaded, checked, and used. It stays until the next Get latest code unless you keep it.'
-    if ($Source -eq 'atom') { $help += ' GitHub''s full list did not answer, so only the newest few are here. Try again later for the rest.' }
-    elseif ($Partial) { $help += ' Not all of GitHub''s list could be read, so this list may be incomplete. Try again later for the rest.' }
+    if ($Partial) { $help += ' Not all of the list could be read, so this list may be incomplete. Try again later for the rest.' }
     $dl.Help = New-Label $help 0 0 10 10 $f.Base $c.Muted
     $dl.Help.AutoEllipsis = $false
     Set-WrappedLabel $dl.Help $M $y $inner
@@ -7332,21 +7510,25 @@ function Show-OlderBuildDialog {
     } finally { $form.Dispose() }
 }
 
-# Older build...: asks GitHub for every build, then offers the list.
+# Older build...: asks the team relay for every build, then offers the list.
 function Start-OlderBuildList {
     if ($script:Busy) { return }
+    Initialize-Cloud
     Set-Busy $true 'list' 'Getting the list of builds...'
-    Start-BgJob $OlderListBody @{ ApiUrl = $script:ReleasesApiUrl; ReleasesUrl = $script:ReleasesUrl } {
+    Start-BgJob $OlderListBody @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code } {
         param($r)
         Set-Busy $false
-        if ($r.Status -ne 'ok') {
-            if ($r.ApiError) { Add-LogText ('Build list (GitHub API): ' + [string]$r.ApiError) }
-            Add-LogText ('Build list (releases feed): ' + [string]$r.Error)
-            Set-Status 'Could not get the list of builds. Check the internet connection and try again.' 'error'
+        if ($r.Status -eq 'unauthorized') {
+            if (Resolve-RelayUnauthorized) { Start-OlderBuildList } else { Set-Status 'The team password was not accepted. Click Older build again after entering it.' 'error' }
             return
         }
-        if ($r.Source -eq 'atom') { Add-LogText ('Build list: the GitHub API did not answer (' + [string]$r.ApiError + '), so only the newest few builds are listed.') }
-        elseif ($r.Partial) { Add-LogText ('Build list: only ' + @($r.Builds).Count + ' builds could be read (' + [string]$r.ApiError + '), so the list may be incomplete.') }
+        if ($r.Status -ne 'ok') {
+            Add-LogText ('Build list: ' + [string]$r.Error)
+            if ([string]$r.Error -like 'Too many tries*') { Set-Status ([string]$r.Error) 'error' }
+            else { Set-Status 'Could not get the list of builds. Check the internet connection and try again.' 'error' }
+            return
+        }
+        if ($r.Partial) { Add-LogText ('Build list: only ' + @($r.Builds).Count + ' builds could be read (' + [string]$r.ApiError + '), so the list may be incomplete.') }
         Set-Status '' 'info'
         $tag = Show-OlderBuildDialog -Builds $r.Builds -Source ([string]$r.Source) -Partial ([bool]$r.Partial)
         if (-not $tag) { return }
@@ -7360,10 +7542,15 @@ function Start-OneBuildDownload {
     if ($script:Busy -or (-not $Tag)) { return }
     Set-Busy $true 'download' ('Downloading ' + (Get-BuildDisplayName $Tag) + '...')
     Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Downloading ' + $Tag)
-    Start-BgJob $OneBuildBody @{ ReleasesUrl = $script:ReleasesUrl; InstallDir = $InstallDir; AssetNames = $script:AssetNames; Tag = $Tag } {
+    Initialize-Cloud
+    Start-BgJob $OneBuildBody @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code; InstallDir = $InstallDir; AssetNames = $script:AssetNames; Tag = $Tag } {
         param($r)
         Set-Busy $false
         $t = [string]$r.Tag
+        if ([string]$r.Status -eq 'unauthorized') {
+            if (Resolve-RelayUnauthorized) { Start-OneBuildDownload $t } else { Set-Status 'The team password was not accepted. Try the download again after entering it.' 'error' }
+            return
+        }
         if (@('downloaded', 'current') -contains [string]$r.Status) {
             Use-Build $t
         } elseif ($r.Status -eq 'offline') {
@@ -7455,10 +7642,15 @@ function Start-ConnectionCheck {
     }
 }
 
-# Quietly asks GitHub whether newer code exists (on launch).
+# Quietly asks the team relay whether newer code exists (on launch).
 function Start-ReleaseCheck {
-    Start-BgJob $CheckBody @{ ReleasesUrl = $script:ReleasesUrl; FullBuildsUrl = $script:FullBuildsUrl; FullBuildsCache = (Get-FullBuildsCachePath) } {
+    Initialize-Cloud
+    Start-BgJob $CheckBody @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code; FullBuildsCache = (Get-FullBuildsCachePath) } {
         param($r)
+        if ([string]$r.Status -eq 'unauthorized') {
+            if (Resolve-RelayUnauthorized) { Start-ReleaseCheck }
+            return
+        }
         Set-FullBuilds $r
         if ($r.Status -eq 'ok') { $script:LatestTag = [string]$r.Release.Tag }
         Update-BuildPicker
@@ -7477,10 +7669,16 @@ function Set-FullBuilds {
 
 function Start-UploaderCheck {
     param([bool]$ForClick = $false)
-    Start-BgJob $UploaderCheckBody @{ ManifestUrl = $script:UploaderManifestUrl; ForClick = [bool]$ForClick } {
+    Initialize-Cloud
+    Start-BgJob $UploaderCheckBody @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code; ForClick = [bool]$ForClick } {
         param($r)
+        if ([string]$r.Status -eq 'unauthorized') {
+            # The password is asked for again; the check then runs once more (a click's check keeps the window busy meanwhile).
+            if (Resolve-RelayUnauthorized) { Start-UploaderCheck -ForClick ([bool]$r.ForClick) }
+            elseif ($r.ForClick) { Set-Busy $false; Start-Download -SkipUploaderUpdate }
+            return
+        }
         if ($r.Status -eq 'ok') {
-            $script:ResultsUrl = [string]$r.ResultsUrl
             Resume-CloudAfterManifest $true
             try { $newer = ([version]$r.Version -gt [version]$script:UploaderVersion) } catch { $newer = $false }
             $script:LatestUploaderVersion = [string]$r.Version
@@ -7488,7 +7686,7 @@ function Start-UploaderCheck {
             Update-Notice
             if ($r.ForClick -and $newer) {
                 Set-Busy $true 'update' 'Updating the uploader...'
-                Start-BgJob { Save-UploaderUpdate -ScriptPath $A.ScriptPath -ExpectedVersion $A.Version -ExpectedSha256 $A.Sha256 } @{ ScriptPath = $script:UploaderScriptPath; Version = $r.Version; Sha256 = $r.Sha256 } {
+                Start-BgJob { Save-UploaderUpdate -RelayBase $A.RelayBase -Code $A.Code -ScriptPath $A.ScriptPath -ExpectedVersion $A.Version -ExpectedSha256 $A.Sha256 } @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code; ScriptPath = $script:UploaderScriptPath; Version = $r.Version; Sha256 = $r.Sha256 } {
                     param($u)
                     if ($u.Status -eq 'updated') {
                         $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -7525,15 +7723,16 @@ function Start-Download {
         return
     }
     Set-Busy $true 'download' 'Downloading the latest robot code...'
-    Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Checking GitHub for the latest robot code')
+    Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Checking the team relay for the latest robot code')
+    Initialize-Cloud
     # What was on this computer before, so the done handler can tell whether the newest build was the one picked.
     $script:BuildsBeforeDownload = @(Get-StoredBuilds $InstallDir | ForEach-Object { [string]$_.Tag })
     $jobArgs = @{
-        ReleasesUrl     = $script:ReleasesUrl
+        RelayBase       = $script:RelayBase
+        Code            = [string]$script:Cloud.Code
         InstallDir      = $InstallDir
         AssetNames      = $script:AssetNames
         SelectedTag     = $script:SelectedTag
-        FullBuildsUrl   = $script:FullBuildsUrl
         FullBuildsCache = (Get-FullBuildsCachePath)
         KeptTags        = @($script:Kept.Keys | ForEach-Object { [string]$_ })
         KeptDamaged     = [bool]$script:KeptDamaged
@@ -7542,6 +7741,10 @@ function Start-Download {
     Start-BgJob $DownloadBody $jobArgs {
         param($r)
         Set-Busy $false
+        if ([string]$r.Status -eq 'unauthorized') {
+            if (Resolve-RelayUnauthorized) { Start-Download -SkipUploaderUpdate } else { Set-Status 'The team password was not accepted. Click Get latest code after entering it.' 'error' }
+            return
+        }
         Set-FullBuilds $r
         if ($r.Release) { $script:LatestTag = [string]$r.Release.Tag; $script:TesterBuildTag = [string]$r.Release.Tag }
         # Someone on the newest build moves up to the new newest; a build picked on purpose stays picked.
@@ -7865,7 +8068,7 @@ function Get-RecordOutcome {
 function Get-SendDoneMessage {
     param([string]$AutoState, $OnMap, [string]$Issues)
     if ($AutoState -eq 'complete') {
-        if ($OnMap -eq $false) { return @{ Text = "Sent, but it won't show on the Route Map without the team code. Enter it in Route Map, then send again."; Kind = 'error' } }
+        if ($OnMap -eq $false) { return @{ Text = "Sent, but it won't show on the Route Map. Click Change team password, enter it again, then send again."; Kind = 'error' } }
         return @{ Text = 'Sent. It shows on the Route Map in about a minute.'; Kind = 'success' }
     }
     if ($AutoState -eq 'cutoff') {
@@ -7912,8 +8115,8 @@ function Open-ResultsIssuePage {
     }
 }
 
-# Sends the results through the relay (results_url in uploader.json), which files them as an issue
-# with no GitHub login. Falls back to the browser page if there is no relay or it fails.
+# Sends the results through the team relay, which files them as an issue with no GitHub login.
+# Falls back to the browser page (Robot-Data issue form) if the relay cannot be reached or fails.
 function Send-Results {
     if ($script:Busy) { return }
     if ($script:Recording) { Set-Status 'Stop recording before sending results.' 'error'; return }
@@ -7948,12 +8151,19 @@ function Send-Results {
         # A good send uses the file up: Send stays off until there is a new recording.
         if ($r.Status -eq 'success') { $script:SendPath = '' }
         Set-Busy $false
+        if ($r.Status -eq 'unauthorized') {
+            # The password is asked for again. The file is kept, so Send works once it is saved.
+            Add-LogText 'Results were not sent: the team password was not accepted.'
+            if (Resolve-RelayUnauthorized) { Set-Status 'Password saved. Click Send results again.' 'info' }
+            else { Set-Status ('The team password was not accepted, so the results were not sent. They are saved at ' + $script:SendPath + '.') 'error' }
+            return
+        }
         if ($r.Status -eq 'success') {
             $issues = '#' + (@($r.Issues) -join ', #')
             Add-LogText ('Results sent as issue ' + $issues + '.')
             $done = Get-SendDoneMessage -AutoState ([string]$pending.AutoState) -OnMap $r.OnMap -Issues $issues
             Set-Status $done.Text $done.Kind
-            # Not on the map for want of a team code: remember the file so entering the code can offer it again.
+            # Not on the map for want of a team code: remember the file so Change team password can offer it again.
             if (($pending.AutoState -eq 'complete') -and ($r.OnMap -eq $false)) { $script:NeedsCodeFile = [string]$pending.Path }
             # Ask for the map now; the new recording appears once the service has filed it.
             Start-CloudFetch
@@ -7966,6 +8176,14 @@ function Send-Results {
 
 # Runs once, right after the window appears.
 function Start-App {
+    # The team password comes first: nothing is checked or downloaded without it. Cancelling closes the app.
+    Initialize-Cloud
+    if (-not $script:Cloud.Code) {
+        if (-not (Request-TeamPassword)) {
+            try { $script:Ui.Form.Close() } catch { }
+            return
+        }
+    }
     $script:ProsExe = Find-ProsExe
     Update-BuildInfo
     if ($script:KeptNote) { Add-LogText $script:KeptNote }
@@ -8339,6 +8557,9 @@ if ($SelfTest) {
             & $expectC ((Read-TeamCode) -eq '') 'team code: none saved should read as empty'
             Save-TeamCode 'sample-code-123'
             & $expectC ((Read-TeamCode) -eq 'sample-code-123') 'team code: did not read back'
+            [System.IO.File]::WriteAllText($codeFile, '{"team_code":"oldvalue","session":"x"}', (New-Object System.Text.UTF8Encoding($false)))
+            Save-TeamCode 'sample-code-123'
+            & $expectC ((-not ([System.IO.File]::ReadAllText($codeFile) -match 'team_code')) -and ((Read-TeamCode) -eq 'sample-code-123')) 'session token: saving must drop an old team_code value and keep the session'
             & $expectC ((Test-Path -LiteralPath $codeFile) -and -not ([System.IO.File]::ReadAllText($codeFile).Contains('sample-code-123'))) 'team code: the file must not hold the code in plain text'
             Clear-TeamCode
             & $expectC ((Read-TeamCode) -eq '') 'team code: clearing did not work'
@@ -8349,9 +8570,9 @@ if ($SelfTest) {
 
         # Notes under the picker, for each state.
         $script:Cloud.Code = ''; $script:Cloud.Unauthorized = $false; $script:Cloud.Data = $null
-        & $expectC ((Get-CloudNote) -like 'Enter the team code*') 'note: no code should ask for it'
+        & $expectC ((Get-CloudNote) -like 'The team password is needed*') 'note: no code should ask for it'
         $script:Cloud.Unauthorized = $true
-        & $expectC ((Get-CloudNote) -like 'That team code did not work*') 'note: a refused code should say so'
+        & $expectC ((Get-CloudNote) -like 'The team password was not accepted*') 'note: a refused code should say so'
         $script:Cloud.Unauthorized = $false; $script:Cloud.Code = 'x'; $script:Cloud.Offline = $true
         & $expectC ((Get-CloudNote) -like 'Offline. No saved route data*') 'note: offline with no copy'
         Set-CloudData $cp '2026-10-30T23:05:00Z'
@@ -8471,7 +8692,7 @@ if ($SelfTest) {
         & $expectC ((Get-SendDoneMessage 'complete' $true '#5').Text -eq 'Sent. It shows on the Route Map in about a minute.') 'send message: on the map'
         & $expectC ((Get-SendDoneMessage 'complete' $null '#5').Text -eq 'Sent. It shows on the Route Map in about a minute.') 'send message: an older service says nothing about the map'
         $noCode = Get-SendDoneMessage 'complete' $false '#5'
-        & $expectC ($noCode.Text -eq "Sent, but it won't show on the Route Map without the team code. Enter it in Route Map, then send again." -and $noCode.Kind -eq 'error') 'send message: a whole recording that is not on the map'
+        & $expectC ($noCode.Text -eq "Sent, but it won't show on the Route Map. Click Change team password, enter it again, then send again." -and $noCode.Kind -eq 'error') 'send message: a whole recording that is not on the map'
         & $expectC ((Get-SendDoneMessage 'none' $false '#5').Text -eq 'Results sent to the programmer (issue #5).') 'send message: tester results do not mention the map'
         & $expectC ((Get-SendDoneMessage 'cutoff' $false '#5').Text -like 'Sent, but that recording was cut off*') 'send message: a cut-off recording'
 
@@ -8580,7 +8801,7 @@ if ($SelfTest) {
                     if ($ar.AsyncWaitHandle.WaitOne(30000)) {
                         $ctx = $listener.EndGetContext($ar)
                         $seen.Got = $true
-                        $seen.Code = [string]$ctx.Request.Headers['X-Team-Code']
+                        $seen.Code = [string]$ctx.Request.Headers['X-Scourge-Session']
                         $seen.Query = [string]$ctx.Request.Url.Query
                         $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
                         $ctx.Response.StatusCode = $Status
@@ -8604,7 +8825,7 @@ if ($SelfTest) {
                 & $expectC ((Read-CloudCache -Path $cachePath).Status -eq 'ok') 'network: a refused code must not erase the saved copy'
                 $c3 = & $oneCall 'b' 'x' 500 '{"ok":false}'
                 & $expectC (($null -ne $c3.Result) -and $c3.Result.Status -eq 'error' -and $c3.Result.Error -like '*HTTP 500*') 'network: HTTP 500 should be an error'
-                # Send: the team code goes in X-Team-Code when there is one, and on_map comes back.
+                # Send: the session token goes in X-Scourge-Session when there is one, and on_map comes back.
                 $sendCall = {
                     param([string]$Code)
                     $ps = [powershell]::Create()
@@ -8615,7 +8836,7 @@ if ($SelfTest) {
                     if ($ar.AsyncWaitHandle.WaitOne(30000)) {
                         $ctx = $listener.EndGetContext($ar)
                         $seen.Got = $true
-                        $seen.Code = [string]$ctx.Request.Headers['X-Team-Code']
+                        $seen.Code = [string]$ctx.Request.Headers['X-Scourge-Session']
                         $bytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"issues":[7],"on_map":false}')
                         $ctx.Response.StatusCode = 201
                         $ctx.Response.ContentType = 'application/json'
@@ -8629,10 +8850,10 @@ if ($SelfTest) {
                     return @{ Result = $res; Seen = $seen }
                 }
                 $sw = & $sendCall 'sample-code-123'
-                & $expectC ($sw.Seen.Got -and $sw.Seen.Code -eq 'sample-code-123') 'send: the team code was not sent in X-Team-Code'
+                & $expectC ($sw.Seen.Got -and $sw.Seen.Code -eq 'sample-code-123') 'send: the session token was not sent in X-Scourge-Session'
                 & $expectC (($null -ne $sw.Result) -and $sw.Result.Status -eq 'success' -and $sw.Result.OnMap -eq $false -and $sw.Result.Issues[0] -eq '7') 'send: on_map false was not read from the answer'
                 $sn = & $sendCall ''
-                & $expectC ($sn.Seen.Got -and $sn.Seen.Code -eq '') 'send: with no code the header must be left out'
+                & $expectC ($sn.Seen.Got -and $sn.Seen.Code -eq '') 'send: with no code the header must be left out (the relay then answers 401)'
                 $listener.Stop()
                 $listener = $null
                 $off = Get-CloudMap -MapUrl ($prefix + 'map') -Build 'b' -Code 'x' -CachePath $cachePath
@@ -8795,12 +9016,12 @@ if ($SelfTest) {
         & $expectP ((ConvertFrom-PlanReply 502 '<html>bad gateway</html>').Detail -eq 'the relay answered 502') 'reply: a page that is not JSON should give the status'
         & $expectP ((ConvertFrom-PlanReply 201 'nope').Detail -eq 'the relay gave an unexpected answer') 'reply: a good status with a strange body is not a send'
         & $expectP ((Get-PlanSendMessage $a1).Text -eq 'Sent as a proposed plan (issue #12). No robot code changed.' -and (Get-PlanSendMessage $a1).Ok) 'message: sent'
-        & $expectP ((Get-PlanSendMessage @{ Status = 'unauthorized' }).Text -eq 'The team code changed. Enter the new one, then send again.') 'message: wrong code'
+        & $expectP ((Get-PlanSendMessage @{ Status = 'unauthorized' }).Text -eq 'The team password was not accepted. Enter it when asked, then send again.') 'message: wrong code'
         & $expectP ((Get-PlanSendMessage @{ Status = 'offline' }).Text -eq "Couldn't reach the internet. Your drawing is still here, send it when you're online.") 'message: offline'
         & $expectP ((Get-PlanSendMessage $a3).Text -eq "The plan didn't send (invalid plan). Your drawing is still here." -and (-not (Get-PlanSendMessage $a3).Ok)) 'message: refused'
         & $expectP (((Get-PlansUrl 'https://x.example.workers.dev/results') -eq 'https://x.example.workers.dev/plans') -and ((Get-PlansUrl 'https://x.example.workers.dev/results/') -eq 'https://x.example.workers.dev/plans') -and ((Get-PlansUrl '') -eq '')) 'plans address from results_url wrong'
         & $expectP ((Send-ProposedPlan -Url 'http://example.com/plans' -Code 'x' -Body '{}' -Client 'selftest').Status -eq 'error') 'send: a plain http address must be refused'
-        & $expectP ((Send-ProposedPlan -Url 'https://x.example/plans' -Code '' -Body '{}' -Client 'selftest').Detail -eq 'enter the team code first') 'send: no code should send nothing'
+        & $expectP ((Send-ProposedPlan -Url 'https://x.example/plans' -Code '' -Body '{}' -Client 'selftest').Detail -eq 'the team password is needed first') 'send: no code should send nothing'
 
         # The real send code against a listener on this computer.
         $listener = $null
@@ -8827,7 +9048,7 @@ if ($SelfTest) {
                         $seen.Got = $true
                         $seen.Method = $ctx.Request.HttpMethod
                         $seen.Path = $ctx.Request.Url.AbsolutePath
-                        $seen.Code = [string]$ctx.Request.Headers['X-Team-Code']
+                        $seen.Code = [string]$ctx.Request.Headers['X-Scourge-Session']
                         $seen.Client = [string]$ctx.Request.Headers['X-Scourge-Client']
                         $seen.Type = [string]$ctx.Request.ContentType
                         $rd = New-Object System.IO.StreamReader($ctx.Request.InputStream, [System.Text.Encoding]::UTF8)
@@ -8943,13 +9164,6 @@ if ($SelfTest) {
             return $dir
         }
 
-        # The feed: five entries, one of them not a build and one repeated. Each tag appears in an id and a link, as GitHub writes it.
-        $atomEntry = { param([string]$Tag) '<entry><id>tag:github.com,2008:Repository/1430563935/' + $Tag + '</id><link rel="alternate" type="text/html" href="https://github.com/Whyater/40217S-Uploader/releases/tag/' + $Tag + '"/><title>x</title></entry>' }
-        $atomText = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><id>tag:github.com,2008:https://github.com/Whyater/40217S-Uploader/releases</id>' +
-            (& $atomEntry 'build-313-3c15a66') + (& $atomEntry 'mac-uploader-1.8.1') + (& $atomEntry 'build-308-2808722') + (& $atomEntry 'build-308-2808722') + (& $atomEntry 'build-304-497d4f7') + '</feed>'
-        $feedTags = @(Read-ReleasesAtom $atomText)
-        & $expectB (($feedTags.Count -eq 3) -and ($feedTags[0] -eq 'build-313-3c15a66') -and ($feedTags[1] -eq 'build-308-2808722') -and ($feedTags[2] -eq 'build-304-497d4f7')) ('atom: expected 313, 308, 304 once each, got ' + ($feedTags -join ','))
-        & $expectB (@(Read-ReleasesAtom '<html>not a feed</html>').Count -eq 0) 'atom: text that is not a feed should give no tags'
         & $expectB ((Get-BuildNumber 'build-313-3c15a66') -eq 313 -and (Get-BuildNumber 'mac-uploader-1.8.1') -eq -1 -and (Get-BuildNumber 'build-9-zzz') -eq -1) 'build number: only build-N-hex tags have one'
 
         # Order and eviction. What stays is exactly the protected set (newest, full builds shown, kept,
@@ -9214,7 +9428,9 @@ if ($SelfTest) {
             & $expectB ((Test-HaveTester) -and ((Get-ReleaseAssetPath -Root $script:ProjectDir -AssetName 'tester-hot.package.bin') -eq (Join-Path $d308 'tester\bin\hot.package.bin'))) 'pick: the tester files should come from the picked build'
         } finally { $InstallDir = $savedInstallDir; $script:SelectedFile = $savedSelectedFile }
 
-        # A stand-in for GitHub on this computer, served from a background thread. It keeps a list of every address asked for.
+        # A stand-in for the team relay on this computer, served from a background thread. It keeps a list of every address asked for.
+        # The relay's build routes answer 401 unless the request carries the session token 'selftest-session'.
+        # POST /login answers with that token for the password 'selftest-code' and 401 for any other.
         $port = Get-Random -Minimum 49200 -Maximum 64900
         $base = 'http://127.0.0.1:' + $port
         try {
@@ -9234,10 +9450,29 @@ if ($SelfTest) {
                     while (-not $ar.AsyncWaitHandle.WaitOne(100)) { if ($S.Stop) { return } }
                     $ctx = $L.EndGetContext($ar)
                     [void]$S.Hits.Add($ctx.Request.Url.AbsolutePath + $ctx.Request.Url.Query)
-                    # A route with its query (one page of a list) wins over the plain path.
+                    $gated = (@('/asset', '/builds', '/manifest', '/download', '/session') -contains $ctx.Request.Url.AbsolutePath)
+                    $codeSent = [string]$ctx.Request.Headers['X-Scourge-Session']
+                    if (($ctx.Request.Url.AbsolutePath -eq '/login') -and ($ctx.Request.HttpMethod -eq 'POST')) {
+                        $sr = New-Object System.IO.StreamReader($ctx.Request.InputStream, [System.Text.Encoding]::UTF8)
+                        $loginBody = $sr.ReadToEnd()
+                        $sr.Dispose()
+                        if ($loginBody -like '*"selftest-code"*') {
+                            $loginBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"session":"selftest-session","expires":1900000000}')
+                            $ctx.Response.StatusCode = 200
+                            $ctx.Response.ContentLength64 = $loginBytes.Length
+                            $ctx.Response.OutputStream.Write($loginBytes, 0, $loginBytes.Length)
+                        } else {
+                            $ctx.Response.StatusCode = 401
+                        }
+                        $ctx.Response.Close()
+                        continue
+                    }
+                    # A route with its query wins over the plain path.
                     $bytes = $S.Routes[$ctx.Request.Url.AbsolutePath + $ctx.Request.Url.Query]
                     if ($null -eq $bytes) { $bytes = $S.Routes[$ctx.Request.Url.AbsolutePath] }
-                    if ($null -eq $bytes) {
+                    if ($gated -and ($codeSent -ne 'selftest-session')) {
+                        $ctx.Response.StatusCode = 401
+                    } elseif ($null -eq $bytes) {
                         $ctx.Response.StatusCode = 404
                     } else {
                         $ctx.Response.StatusCode = 200
@@ -9250,9 +9485,18 @@ if ($SelfTest) {
             $hostHandle = $hostPs.BeginInvoke()
 
             $utf8 = New-Object System.Text.UTF8Encoding($false)
-            $relUrl = $base + '/releases'
+            $relUrl = $base
             $allFiles = @($script:AssetNames + $script:TesterAssetNames + @('auton-test-hot.package.bin', 'drive-test-hot.package.bin', 'autopath-hot.package.bin'))
             $sha256Of = { param([byte[]]$b) $h = [System.Security.Cryptography.SHA256]::Create(); try { ([BitConverter]::ToString($h.ComputeHash($b))).Replace('-', '').ToLowerInvariant() } finally { $h.Dispose() } }
+            # The relay's /builds answer: the published builds, the one marked Latest, and full-builds.json as full_builds.
+            $bState = @{ Tags = (New-Object System.Collections.ArrayList); When = @{}; Latest = ''; Full = $null }
+            $pushBuilds = {
+                $rels = @($bState.Tags | ForEach-Object { @{ tag = [string]$_; name = [string]$_; published_at = [string]$bState.When[[string]$_] } })
+                $lat = $null
+                if ($bState.Latest) { $lat = [string]$bState.Latest }
+                $doc = @{ ok = $true; latest = $lat; releases = $rels; full_builds = $bState.Full }
+                $hostState.Routes['/builds'] = $utf8.GetBytes(($doc | ConvertTo-Json -Depth 8 -Compress))
+            }
             # Puts one build on the stand-in. Damage names a file whose served bytes differ from its fingerprint.
             $publish = {
                 param([string]$Tag, [string]$BuiltAt, [string]$Damage = '')
@@ -9262,34 +9506,35 @@ if ($SelfTest) {
                     $fp[$f] = & $sha256Of $good
                     $served = $good
                     if ($f -eq $Damage) { $served = $utf8.GetBytes('damaged ' + $Tag + '|' + $f) }
-                    $hostState.Routes['/releases/download/' + $Tag + '/' + $f] = $served
+                    $hostState.Routes['/asset?tag=' + $Tag + '&name=' + $f] = $served
                 }
                 $json = @{ tag = $Tag; title = ('Build ' + $Tag); notes = 'Built from abc1234: Build 1'; built_at = $BuiltAt; sha256 = $fp } | ConvertTo-Json -Depth 4
-                $hostState.Routes['/releases/download/' + $Tag + '/release.json'] = $utf8.GetBytes($json)
+                $hostState.Routes['/asset?tag=' + $Tag + '&name=release.json'] = $utf8.GetBytes($json)
+                if (-not $bState.When.ContainsKey($Tag)) { [void]$bState.Tags.Add($Tag) }
+                $bState.When[$Tag] = $BuiltAt
+                & $pushBuilds
                 return $json
             }
-            $setLatest = { param([string]$Json) $hostState.Routes['/releases/latest/download/release.json'] = $utf8.GetBytes($Json) }
-            $setAtom = {
-                param([string[]]$Tags)
-                $text = '<feed>' + (($Tags | ForEach-Object { & $atomEntry $_ }) -join '') + '</feed>'
-                $hostState.Routes['/releases.atom'] = $utf8.GetBytes($text)
+            $setLatest = {
+                param([string]$Json)
+                $hostState.Routes['/asset?tag=latest&name=release.json'] = $utf8.GetBytes($Json)
+                $bState.Latest = [string](($Json | ConvertFrom-Json).tag)
+                & $pushBuilds
             }
-            $fileHits = { @($hostState.Hits | Where-Object { $_ -match '/download/build-.*\.(bin|pros)$' }).Count }
+            $fileHits = { @($hostState.Hits | Where-Object { $_ -match '^/asset\?tag=build-.*&name=.*\.(bin|pros)$' }).Count }
             $newSync = { @{ Log = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]') } }
             $syncLines = { param($S) $o = New-Object System.Collections.Generic.List[string]; $l = $null; while ($S.Log.TryDequeue([ref]$l)) { $o.Add($l) }; ($o.ToArray() -join "`n") }
-            # full-builds.json on the stand-in: the tags given, each with a note. $null takes the file away.
-            $fbUrl = $base + '/full-builds.json'
+            # full-builds.json on the stand-in (full_builds in /builds): the tags given, each with a note. $null takes the file away.
             $setFull = {
                 param($Tags)
-                if ($null -eq $Tags) { $hostState.Routes.Remove('/full-builds.json'); return }
-                $json = '{"version":1,"builds":[' + ((@($Tags) | ForEach-Object { '{"tag":"' + $_ + '","note":"note ' + $_ + '"}' }) -join ',') + ']}'
-                $hostState.Routes['/full-builds.json'] = $utf8.GetBytes($json)
+                if ($null -eq $Tags) { $bState.Full = $null } else { $bState.Full = @{ version = 1; builds = @(@($Tags) | ForEach-Object { @{ tag = [string]$_; note = ('note ' + $_) } }) } }
+                & $pushBuilds
             }
             # Get latest code the way the window runs it, with this install's own saved full-builds list.
             $getLatest = {
                 param([string]$Inst, [string]$Selected = '', [string[]]$KeptTags = @(), $SyncObj = $null)
                 New-Item -ItemType Directory -Path $Inst -Force | Out-Null
-                Save-LatestRelease -ReleasesUrl $relUrl -InstallDir $Inst -AssetNames $script:AssetNames -SelectedTag $Selected -FullBuildsUrl $fbUrl -FullBuildsCache (Join-Path $Inst 'full-builds.json') -KeptTags $KeptTags -FullCount 3 -Sync $SyncObj
+                Save-LatestRelease -RelayBase $relUrl -Code 'selftest-session' -InstallDir $Inst -AssetNames $script:AssetNames -SelectedTag $Selected -FullBuildsCache (Join-Path $Inst 'full-builds.json') -KeptTags $KeptTags -FullCount 3 -Sync $SyncObj
             }
             $storedTags = { param([string]$Inst) (@(Get-StoredBuilds $Inst | ForEach-Object { $_.Tag }) -join ',') }
 
@@ -9300,13 +9545,13 @@ if ($SelfTest) {
             $t309 = 'build-309-0909090'; $t310 = 'build-310-1010101'
             foreach ($pt in @(@($t301, '2026-11-07T07:19:00Z'), @($t304, '2026-11-07T08:48:00Z'), @($t308, '2026-11-07T11:01:00Z'), @($t309, '2026-11-07T11:10:00Z'), @($t310, '2026-11-07T11:20:00Z'))) { [void](& $publish $pt[0] $pt[1]) }
             & $setLatest (& $publish $t313 '2026-11-07T11:36:00Z')
-            & $setAtom @($t313, 'mac-uploader-1.8.1', $t310, $t309, $t308, $t304, $t301)
             & $setFull @($t308, $t304, $t301)
             $s1 = & $newSync
             $r1 = & $getLatest $inst1 '' @() $s1
             & $expectB (($r1.Status -eq 'downloaded') -and (@($r1.Downloaded).Count -eq 4) -and ((& $storedTags $inst1) -eq ($t313 + ',' + $t308 + ',' + $t304 + ',' + $t301)) -and ($r1.FullStatus -eq 'ok')) ('download: first run should store the newest 313 and full builds 308, 304, 301, got ' + $r1.Status + ' ' + (& $storedTags $inst1) + ' ' + $r1.Error + ' ' + (& $syncLines $s1))
             & $expectB ((-not (Test-Path (Join-Path $inst1 ('builds\' + $t310)))) -and (-not (Test-Path (Join-Path $inst1 ('builds\' + $t309))))) 'download: test builds between full builds are not downloaded'
-            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -like '/full-builds.json?t=*' }).Count -ge 1) 'download: full-builds.json is asked for with a cache-busting query'
+            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -eq '/builds' }).Count -ge 1) 'download: the full-builds list is asked for from the relay''s /builds'
+            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -like '*github*' }).Count -eq 0) 'download: nothing is asked of GitHub'
             & $expectB (((Read-FullBuildsCache (Join-Path $inst1 'full-builds.json')).Builds | ForEach-Object { $_.Tag }) -join ',' -eq ($t308 + ',' + $t304 + ',' + $t301)) 'download: the full-builds list is saved next to selected.json'
             & $expectB ((Test-Path (Join-Path $inst1 ('builds\' + $t313 + '\tester\bin\hot.package.bin'))) -and (Test-Path (Get-ReleaseAssetPath -Root (Join-Path $inst1 ('builds\' + $t308)) -AssetName 'autopath-hot.package.bin')) -and (Test-Path (Get-ReleaseAssetPath -Root (Join-Path $inst1 ('builds\' + $t308)) -AssetName 'drive-test-hot.package.bin'))) 'download: tester and mode files should be stored per build'
             & $expectB (-not (@(Get-ChildItem (Join-Path $inst1 'builds') -Directory | Where-Object { $_.Name -match '\.(download|old)$' }).Count)) 'download: no .download folder should be left behind'
@@ -9329,11 +9574,11 @@ if ($SelfTest) {
                 $fpS = @{}
                 foreach ($f in @($script:AssetNames + @('auton-test-hot.package.bin', 'drive-test-hot.package.bin', 'cascade-hot.package.bin', 'autopath-hot.package.bin'))) {
                     $good = $utf8.GetBytes($tg + '|' + $f)
-                    $hostState.Routes['/releases/download/' + $tg + '/' + $f] = $good
+                    $hostState.Routes['/asset?tag=' + $tg + '&name=' + $f] = $good
                     if (($script:AssetNames -contains $f) -or ($f -like '*-test-hot.package.bin') -or ($case.Lists -contains $f)) { $fpS[$f] = & $sha256Of $good }
                 }
                 $relS = @{ Tag = $tg; Name = $tg; Notes = 'Built from abc1234: Build 1'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fpS }
-                $gotRes = Save-ReleaseBuild -Release $relS -ReleasesUrl $relUrl -InstallDir $instSlot4 -AssetNames $script:AssetNames
+                $gotRes = Save-ReleaseBuild -Release $relS -RelayBase $relUrl -Code 'selftest-session' -InstallDir $instSlot4 -AssetNames $script:AssetNames
                 $dirS = Join-Path $instSlot4 ('builds\' + $tg)
                 $hasC = Test-Path (Get-ReleaseAssetPath -Root $dirS -AssetName 'cascade-hot.package.bin')
                 $hasA = Test-Path (Get-ReleaseAssetPath -Root $dirS -AssetName 'autopath-hot.package.bin')
@@ -9349,7 +9594,7 @@ if ($SelfTest) {
                 & $expectB (($hasC -eq $wantC) -and ($hasA -eq $wantA)) ('slot 4 ' + $tg + ': cascade stored ' + $hasC + ' (want ' + $wantC + '), autopath stored ' + $hasA + ' (want ' + $wantA + ')')
                 if ($wantC) { & $expectB ((Test-Path (Join-Path $dirS 'modes\cascade-hot.package.bin')) -and (-not (Test-Path (Join-Path $dirS 'bin\cascade-hot.package.bin')))) ('slot 4 ' + $tg + ': the Cascade Only file belongs in modes, not bin') }
             }
-            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -like '*build-331-3131313/autopath-hot.package.bin*' }).Count -eq 0) 'slot 4: a release that lists Cascade Only should not download the Auto Pathing file'
+            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -like '*tag=build-331-3131313&name=autopath-hot.package.bin*' }).Count -eq 0) 'slot 4: a release that lists Cascade Only should not download the Auto Pathing file'
             & $expectB (($null -eq (Resolve-SlotFour)) -and ($null -eq (Resolve-SlotFour -Names @() -Tag 'build-500-5050505'))) 'slot 4: a release with no slot 4 file has none'
             # Build 437 onward ships the Cascade Only program under the old autopath file name.
             $r436 = Resolve-SlotFour -Names @('autopath-hot.package.bin') -Tag 'build-436-4364364'
@@ -9365,11 +9610,11 @@ if ($SelfTest) {
             $fp437 = @{}
             foreach ($f in @($script:AssetNames + @('auton-test-hot.package.bin', 'drive-test-hot.package.bin', 'autopath-hot.package.bin'))) {
                 $good = $utf8.GetBytes($t437 + '|' + $f)
-                $hostState.Routes['/releases/download/' + $t437 + '/' + $f] = $good
+                $hostState.Routes['/asset?tag=' + $t437 + '&name=' + $f] = $good
                 $fp437[$f] = & $sha256Of $good
             }
             $rel437 = @{ Tag = $t437; Name = $t437; Notes = 'Built from abc1234: Build 1'; BuiltAt = '2026-11-12T00:00:00Z'; Sha256 = $fp437 }
-            $got437 = Save-ReleaseBuild -Release $rel437 -ReleasesUrl $relUrl -InstallDir $instSlot4 -AssetNames $script:AssetNames
+            $got437 = Save-ReleaseBuild -Release $rel437 -RelayBase $relUrl -Code 'selftest-session' -InstallDir $instSlot4 -AssetNames $script:AssetNames
             $slots437 = @(Get-BuildSlots -Root (Join-Path $instSlot4 ('builds\' + $t437)))
             & $expectB (($got437.Status -eq 'downloaded') -and $slots437[3].Present -and ($slots437[3].Mode.Label -ceq 'Cascade Only') -and ($slots437[3].Mode.Asset -ceq 'autopath-hot.package.bin')) ('slot 4: build 437 should download the autopath file as Cascade Only, got ' + $got437.Status + ' / ' + $slots437[3].Mode.Label)
 
@@ -9401,7 +9646,8 @@ if ($SelfTest) {
 
             # The published list cannot be read: the saved copy is used. A damaged published copy is not saved over it.
             [System.IO.File]::WriteAllText((Join-Path $inst1 'full-builds.json'), ('{"version":1,"builds":[{"tag":"' + $t323 + '","note":"a"},{"tag":"' + $t308 + '","note":"b"},{"tag":"' + $t310 + '","note":"c"}]}'), $utf8)
-            $hostState.Routes['/full-builds.json'] = $utf8.GetBytes('{ "builds": [ broken')
+            $bState.Full = @{ builds = 'broken' }
+            & $pushBuilds
             $s5 = & $newSync
             $r8 = & $getLatest $inst1 $t323 @() $s5
             & $expectB (($r8.Status -eq 'current') -and ($r8.FullStatus -eq 'cache') -and ((& $storedTags $inst1) -eq ($t323 + ',' + $t310 + ',' + $t308)) -and ((& $syncLines $s5) -like '*saved list*')) ('download: a damaged published list should fall back to the saved copy, got ' + $r8.FullStatus + ' ' + (& $storedTags $inst1))
@@ -9412,7 +9658,8 @@ if ($SelfTest) {
             # A published list that is readable JSON but names no full builds (emptied, or a version this app does
             # not know) is damaged too: the saved copy stays, and the full builds it names stay on disk.
             foreach ($emptyish in @('{"version":1,"builds":[]}', ('{"version":2,"builds":[{"tag":"' + $t323 + '","note":"a"}]}'))) {
-                $hostState.Routes['/full-builds.json'] = $utf8.GetBytes($emptyish)
+                $bState.Full = ($emptyish | ConvertFrom-Json)
+                & $pushBuilds
                 $rE = & $getLatest $inst1 $t323
                 & $expectB (($rE.FullStatus -eq 'cache') -and (@($rE.Evicted).Count -eq 0) -and ((& $storedTags $inst1) -eq ($t323 + ',' + $t310 + ',' + $t308)) -and ((Read-FullBuildsCache (Join-Path $inst1 'full-builds.json')).Builds.Count -eq 3)) ('download: the published list ' + $emptyish + ' must not replace the saved copy or remove full builds, got ' + $rE.FullStatus + ' ' + (& $storedTags $inst1))
             }
@@ -9433,7 +9680,7 @@ if ($SelfTest) {
             $k6 = Read-KeptBuilds (Join-Path $inst6 'kept.json')
             $s6 = & $newSync
             $runDownload = { param($JobArgs, $SyncObj) $A = $JobArgs; $Sync = $SyncObj; & $DownloadBody }
-            $r16 = & $runDownload @{ ReleasesUrl = $relUrl; InstallDir = $inst6; AssetNames = $script:AssetNames; SelectedTag = ''; FullBuildsUrl = $fbUrl
+            $r16 = & $runDownload @{ RelayBase = $relUrl; Code = 'selftest-session'; InstallDir = $inst6; AssetNames = $script:AssetNames; SelectedTag = ''
                 FullBuildsCache = (Join-Path $inst6 'full-builds.json'); KeptTags = @($k6.Kept.Keys); KeptDamaged = [bool]$k6.Damaged; FullCount = 3 } $s6
             $log6 = & $syncLines $s6
             & $expectB (($r16.Status -eq 'downloaded') -and (@($r16.Evicted).Count -eq 0) -and ((& $storedTags $inst6) -eq ($t323 + ',' + $t308 + ',' + $t299)) -and ($log6 -like '*No old builds were removed*kept.json*')) ('download: with a damaged kept.json nothing should be removed and Details should say why, got ' + (& $storedTags $inst6) + ' / ' + $log6)
@@ -9467,66 +9714,65 @@ if ($SelfTest) {
             & $setLatest (& $publish $t340 '2026-11-09T03:00:00Z')
             # A full build whose release.json is missing is skipped, not fatal.
             $inst5 = Join-Path $buildRoot 'dl5'
-            $hostState.Routes.Remove('/releases/download/' + $t335 + '/release.json')
+            $hostState.Routes.Remove('/asset?tag=' + $t335 + '&name=release.json')
             $r14 = & $getLatest $inst5
             & $expectB (($r14.Status -eq 'downloaded') -and ((& $storedTags $inst5) -eq ($t340 + ',' + $t330)) -and $r14.Failed.ContainsKey($t335)) 'download: a full build with no release.json should be skipped'
 
             # One build by tag (Older build..., or a listed build not here yet): checked against its own release.json, nothing removed.
-            $one = Save-OneBuild -ReleasesUrl $relUrl -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t309
+            $one = Save-OneBuild -RelayBase $relUrl -Code 'selftest-session' -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t309
             & $expectB ((@('downloaded') -contains $one.Status) -and ($one.Tag -eq $t309) -and ((& $storedTags $inst5) -eq ($t340 + ',' + $t330 + ',' + $t309)) -and ((& $sha (Join-Path $inst5 ('builds\' + $t309 + '\bin\cold.package.bin'))) -eq (& $sha256Of ($utf8.GetBytes($t309 + '|cold.package.bin'))))) ('one build: 309 should be stored and checked, got ' + $one.Status + ' ' + $one.Error + ' ' + (& $storedTags $inst5))
             [void](& $publish $t321 '2026-11-08T09:10:00Z' 'project.pros')
-            $one = Save-OneBuild -ReleasesUrl $relUrl -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t321
+            $one = Save-OneBuild -RelayBase $relUrl -Code 'selftest-session' -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t321
             & $expectB (($one.Status -eq 'error') -and ($one.Error -like '*SHA-256*') -and (-not (Test-Path (Join-Path $inst5 ('builds\' + $t321 + '*'))))) 'one build: a damaged older build is refused and leaves no folder'
-            $one = Save-OneBuild -ReleasesUrl $relUrl -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t335
+            $one = Save-OneBuild -RelayBase $relUrl -Code 'selftest-session' -InstallDir $inst5 -AssetNames $script:AssetNames -Tag $t335
             & $expectB (($one.Status -eq 'error') -and ($one.Tag -eq $t335) -and ($one.Error -like '*no release information*')) 'one build: a build with no release.json cannot be checked, so it is refused'
-            $one = Save-OneBuild -ReleasesUrl $relUrl -InstallDir $inst5 -AssetNames $script:AssetNames -Tag '..\x'
+            $one = Save-OneBuild -RelayBase $relUrl -Code 'selftest-session' -InstallDir $inst5 -AssetNames $script:AssetNames -Tag '..\x'
             & $expectB ($one.Status -eq 'error') 'one build: a tag that is a path is refused'
             # A picked older build stays until the next Get latest code, which removes it unless it is picked or kept.
             $r15 = & $getLatest $inst5
             & $expectB ((& $storedTags $inst5) -eq ($t340 + ',' + $t330)) ('one build: the next Get latest code removes an older build nobody picked or kept, got ' + (& $storedTags $inst5))
 
-            # The Older build list: the GitHub API first, the releases feed when the API fails.
-            $apiUrl = $base + '/api/releases?per_page=100'
-            $apiJson = '[{"tag_name":"build-313-3c15a66","published_at":"2026-11-07T17:36:00Z","draft":false},{"tag_name":"mac-uploader-1.8.1","published_at":"2026-11-07T10:00:00Z","draft":false},' +
-                '{"tag_name":"build-320-2020202","published_at":"2026-11-08T09:00:00Z","draft":false},{"tag_name":"build-399-3999999","published_at":null,"draft":true},' +
-                '{"tag_name":"build-308-2808722","published_at":"2026-11-07T17:01:00Z","draft":false},{"tag_name":"build-313-3c15a66","published_at":"2026-11-07T17:36:00Z","draft":false}]'
-            $hostState.Routes['/api/releases'] = $utf8.GetBytes($apiJson)
-            $atomU = { param([string]$Tag, [string]$When) '<entry><id>tag:github.com,2008:Repository/1430563935/' + $Tag + '</id><updated>' + $When + '</updated><link rel="alternate" type="text/html" href="https://github.com/Whyater/40217S-Uploader/releases/tag/' + $Tag + '"/><title>x</title></entry>' }
-            $hostState.Routes['/releases.atom'] = $utf8.GetBytes('<feed>' + (& $atomU $t323 '2026-11-08T09:30:00Z') + (& $atomU 'mac-uploader-1.8.1' '2026-11-07T10:00:00Z') + (& $atomU $t322 '2026-11-08T09:20:00Z') + '</feed>')
-            $lst = Get-ReleaseBuildList -ApiUrl $apiUrl -ReleasesUrl $relUrl
-            & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'api') -and ((@($lst.Builds | ForEach-Object { $_.Tag }) -join ',') -eq 'build-320-2020202,build-313-3c15a66,build-308-2808722') -and ($lst.Builds[1].BuiltAt -like '2026-11-07*')) ('older list: the API list should give 320, 313, 308 with dates, no drafts or Mac releases, got ' + $lst.Source + ' ' + (@($lst.Builds | ForEach-Object { $_.Tag }) -join ','))
-            $hostState.Routes.Remove('/api/releases')
-            $lst = Get-ReleaseBuildList -ApiUrl $apiUrl -ReleasesUrl $relUrl
-            & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'atom') -and $lst.ApiError -and ((@($lst.Builds | ForEach-Object { $_.Tag }) -join ',') -eq ($t323 + ',' + $t322)) -and ($lst.Builds[0].BuiltAt -eq '2026-11-08T09:30:00Z')) ('older list: a failed API should fall back to the feed with its dates, got ' + $lst.Source + ' ' + (@($lst.Builds | ForEach-Object { $_.Tag + '@' + $_.BuiltAt }) -join ','))
-            $hostState.Routes['/api/releases'] = $utf8.GetBytes('{"message":"API rate limit exceeded for 1.2.3.4."}')
-            $lst = Get-ReleaseBuildList -ApiUrl $apiUrl -ReleasesUrl $relUrl
-            & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'atom')) 'older list: an API answer that is not a list (a rate-limit message) should fall back to the feed'
-            $hostState.Routes['/api/releases'] = $utf8.GetBytes('[]')
-            $lst = Get-ReleaseBuildList -ApiUrl $apiUrl -ReleasesUrl $relUrl
-            & $expectB ($lst.Source -eq 'atom') 'older list: an API list with no builds should fall back to the feed'
-            $hostState.Routes.Remove('/releases.atom')
-            $lst = Get-ReleaseBuildList -ApiUrl $apiUrl -ReleasesUrl $relUrl
-            & $expectB (($lst.Status -eq 'error') -and $lst.Error) 'older list: no API and no feed is an error'
-            $hostState.Routes.Remove('/api/releases')
-            # The API gives one page at a time: every page is read until a short one, so old builds do not drop off.
-            $pageJson = { param([string[]]$Tags) '[' + ((@($Tags) | ForEach-Object { '{"tag_name":"' + $_ + '","published_at":"2026-11-07T10:00:00Z","draft":false}' }) -join ',') + ']' }
-            $pagedUrl = $base + '/api/paged?per_page=2'
-            $hostState.Routes['/api/paged?per_page=2&page=1'] = $utf8.GetBytes((& $pageJson @($t323, $t322)))
-            $hostState.Routes['/api/paged?per_page=2&page=2'] = $utf8.GetBytes((& $pageJson @($t308)))
-            $lst = Get-ReleaseBuildList -ApiUrl $pagedUrl -ReleasesUrl $relUrl
-            & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'api') -and (-not $lst.Partial) -and ((@($lst.Builds | ForEach-Object { $_.Tag }) -join ',') -eq ($t323 + ',' + $t322 + ',' + $t308))) ('older list: both pages should be read, got ' + $lst.Source + ' ' + (@($lst.Builds | ForEach-Object { $_.Tag }) -join ','))
-            # A later page that fails (gone, or a rate-limit message): the pages read so far, marked incomplete.
-            foreach ($page2 in @($null, '{"message":"API rate limit exceeded for 1.2.3.4."}')) {
-                if ($null -eq $page2) { $hostState.Routes.Remove('/api/paged?per_page=2&page=2') } else { $hostState.Routes['/api/paged?per_page=2&page=2'] = $utf8.GetBytes($page2) }
-                $lst = Get-ReleaseBuildList -ApiUrl $pagedUrl -ReleasesUrl $relUrl
-                & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'api') -and $lst.Partial -and $lst.ApiError -and ((@($lst.Builds | ForEach-Object { $_.Tag }) -join ',') -eq ($t323 + ',' + $t322))) ('older list: a failed second page should keep the first and say the list may be incomplete, got ' + $lst.Source + ' partial=' + $lst.Partial + ' ' + (@($lst.Builds | ForEach-Object { $_.Tag }) -join ','))
-            }
-            # At most 10 pages, like the Mac app; a full tenth page means there may be more.
-            for ($pn = 1; $pn -le 11; $pn++) { $hostState.Routes['/api/cap?per_page=1&page=' + $pn] = $utf8.GetBytes((& $pageJson @('build-' + (600 - $pn) + '-abcdef0'))) }
-            $hitsBefore = $hostState.Hits.Count
-            $lst = Get-ReleaseBuildList -ApiUrl ($base + '/api/cap?per_page=1') -ReleasesUrl $relUrl
-            $capHits = @($hostState.Hits | Select-Object -Skip $hitsBefore | Where-Object { $_ -like '/api/cap*' })
-            & $expectB (($lst.Source -eq 'api') -and (@($lst.Builds).Count -eq 10) -and $lst.Partial -and ($capHits.Count -eq 10) -and (@($capHits | Where-Object { $_ -like '*page=11' }).Count -eq 0)) ('older list: reading should stop after 10 pages and say there may be more, got ' + @($lst.Builds).Count + ' builds from ' + $capHits.Count + ' requests')
+            # The Older build list: the relay's /builds answer, builds only, newest first.
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($lst.Status -eq 'ok') -and ($lst.Source -eq 'relay') -and ($lst.Builds[0].Tag -eq $t340) -and (@($lst.Builds | Where-Object { $_.Tag -eq $t308 })[0].BuiltAt -eq '2026-11-07T11:01:00Z')) ('older list: the published builds should come newest first with their dates, got ' + $lst.Status + ' ' + $lst.Error + ' ' + (@($lst.Builds | ForEach-Object { $_.Tag }) -join ','))
+            $hostState.Routes['/builds'] = $utf8.GetBytes('{"ok":true,"latest":null,"releases":[{"tag":"build-313-3c15a66","name":"x","published_at":"2026-11-07T17:36:00Z"},{"tag":"mac-uploader-1.8.1","name":"x","published_at":"2026-11-07T10:00:00Z"},{"tag":"build-320-2020202","name":"x","published_at":"2026-11-08T09:00:00Z"},{"tag":"build-308-2808722","name":"x","published_at":"2026-11-07T17:01:00Z"},{"tag":"build-313-3c15a66","name":"x","published_at":"2026-11-07T17:36:00Z"}],"full_builds":null}')
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($lst.Status -eq 'ok') -and ((@($lst.Builds | ForEach-Object { $_.Tag }) -join ',') -eq 'build-320-2020202,build-313-3c15a66,build-308-2808722') -and ($lst.Builds[1].BuiltAt -like '2026-11-07*')) ('older list: 320, 313, 308 with dates, no Mac release and no repeat, got ' + (@($lst.Builds | ForEach-Object { $_.Tag }) -join ','))
+            $hostState.Routes['/builds'] = $utf8.GetBytes('{"ok":false,"error":"nope"}')
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($lst.Status -eq 'error') -and $lst.Error) 'older list: an answer that is not a list of builds is an error'
+            $hostState.Routes['/builds'] = $utf8.GetBytes('{"ok":true,"latest":null,"releases":[],"full_builds":null}')
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($lst.Status -eq 'error') -and $lst.Error) 'older list: a list with no builds is an error'
+            $hostState.Routes.Remove('/builds')
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($lst.Status -eq 'error') -and $lst.Error) 'older list: no /builds answer at all is an error'
+            & $pushBuilds
+            # The team password: a wrong one is refused with 401 by every gated route, and the answers say so.
+            $lst = Get-ReleaseBuildList -RelayBase $relUrl -Code 'wrong'
+            & $expectB ($lst.Status -eq 'unauthorized') 'password: the build list with a wrong password should be unauthorized'
+            & $expectB ((Get-LatestRelease -RelayBase $relUrl -Code 'wrong').Status -eq 'unauthorized') 'password: release.json with a wrong password should be unauthorized'
+            & $expectB ((Get-LatestRelease -RelayBase $relUrl -Code '').Status -eq 'unauthorized') 'password: release.json with no password should be unauthorized'
+            $noPass = Save-OneBuild -RelayBase $relUrl -Code 'wrong' -InstallDir (Join-Path $buildRoot 'dl-nopass') -AssetNames $script:AssetNames -Tag $t340
+            & $expectB (($noPass.Status -eq 'unauthorized') -and (-not (Test-Path (Join-Path $buildRoot 'dl-nopass\builds')))) 'password: a build download with a wrong password should be unauthorized and store nothing'
+            $hostState.Routes['/session'] = $utf8.GetBytes('{"ok":true}')
+            & $expectB (((Test-TeamSession -RelayBase $relUrl -Code 'selftest-session').Status -eq 'ok') -and ((Test-TeamSession -RelayBase $relUrl -Code 'wrong').Status -eq 'unauthorized')) 'password: /session should accept the session token and refuse a wrong one'
+            $lg = Invoke-TeamLogin -RelayBase $relUrl -Password 'selftest-code'
+            & $expectB (($lg.Status -eq 'ok') -and ($lg.Session -eq 'selftest-session') -and ($lg.Expires -gt 0) -and ((Invoke-TeamLogin -RelayBase $relUrl -Password 'wrong').Status -eq 'unauthorized')) 'password: POST /login should give back the session token for the right password and refuse a wrong one'
+            & $expectB (@(@($hostState.Hits) | Where-Object { $_ -eq '/login' }).Count -ge 2) 'password: the password goes only to /login'
+            & $expectB ((Invoke-TeamLogin -RelayBase 'http://relay.example.invalid' -Password 'x').Status -eq 'error') 'password: a relay address that is not https is never used'
+            $hostState.Routes['/manifest?app=windows'] = $utf8.GetBytes('{"ok":true,"version":"9.9.9","sha256":"' + ('ab' * 32) + '","download":"/download?app=windows"}')
+            $mf = Get-RemoteUploaderManifest -RelayBase $relUrl -Code 'selftest-session'
+            & $expectB (($mf.Status -eq 'ok') -and ($mf.Version -eq '9.9.9') -and ($mf.Sha256 -eq ('ab' * 32)) -and ((Get-RemoteUploaderManifest -RelayBase $relUrl -Code 'wrong').Status -eq 'unauthorized')) 'password: the uploader manifest should come from /manifest and need the password'
+            $selfBytes = $utf8.GetBytes("# stand-in uploader script`n")
+            $hostState.Routes['/download?app=windows'] = $selfBytes
+            $selfCopy = Join-Path $buildRoot 'self-update.ps1'
+            [System.IO.File]::WriteAllText($selfCopy, 'old', $utf8)
+            $up = Save-UploaderUpdate -RelayBase $relUrl -Code 'selftest-session' -ScriptPath $selfCopy -ExpectedVersion '9.9.9' -ExpectedSha256 (& $sha256Of $selfBytes)
+            & $expectB (($up.Status -eq 'updated') -and ((& $sha $selfCopy) -eq (& $sha256Of $selfBytes)) -and (Test-Path ($selfCopy + '.bak'))) ('self-update: the script should be replaced and the old one kept as .bak, got ' + $up.Status + ' ' + $up.Error)
+            $up = Save-UploaderUpdate -RelayBase $relUrl -Code 'selftest-session' -ScriptPath $selfCopy -ExpectedVersion '9.9.9' -ExpectedSha256 ('cd' * 32)
+            & $expectB (($up.Status -eq 'error') -and ($up.Error -like '*SHA-256*')) 'self-update: a download that does not match the manifest fingerprint should be refused'
+            & $expectB ((Save-UploaderUpdate -RelayBase $relUrl -Code 'wrong' -ScriptPath $selfCopy -ExpectedVersion '9.9.9' -ExpectedSha256 (& $sha256Of $selfBytes)).Status -eq 'unauthorized') 'self-update: a wrong password should be unauthorized'
 
             # The Route Map asks for the picked build's prediction and keeps a copy per build.
             $mapFolder = Join-Path $buildRoot 'docs'
@@ -9804,9 +10050,14 @@ if ($SelfTest) {
                 & $expectP ($script:Dlg.Ok.Enabled -and (-not $script:Dlg.Error.Text)) 'the name dialog should accept a good name'
                 & $expectP (($script:Dlg.Ok.Right -le $nd.ClientSize.Width) -and ($script:Dlg.Cancel.Right -lt $script:Dlg.Ok.Left) -and ($script:Dlg.Ok.Bottom -lt $nd.ClientSize.Height)) 'the name dialog buttons should sit inside it, Cancel left of the main button'
             } finally { $nd.Dispose() }
-            $od = New-OlderBuildDialog -Builds @(@{ Tag = 'build-320-2020202'; BuiltAt = '2026-11-08T16:00:00Z' }, @{ Tag = 'build-310-1010101'; BuiltAt = '' }, @{ Tag = 'build-308-2808722'; BuiltAt = '2026-11-07T17:01:00Z' }) -Source 'atom'
+            # The password window: titled 40217S Scourge, what is typed is masked, and the buttons sit inside it.
+            $pd = New-PasswordDialog
             try {
-                & $expectP (($script:Dlg.List.Items.Count -eq 3) -and ($script:Dlg.List.Items[0].SubItems[2].Text -eq 'On this computer') -and ($script:Dlg.List.Items[2].SubItems[2].Text -eq 'Practice auton (on this computer)') -and ($script:Dlg.List.Items[1].SubItems[2].Text -eq '') -and ($script:Dlg.Help.Text -like '*only the newest few*') -and (-not $script:Dlg.Ok.Enabled)) 'the older list should mark builds here and kept, say when it is only the newest few, and wait for a pick'
+                & $expectP (($pd.Text -eq '40217S Scourge') -and $script:Dlg.Box.UseSystemPasswordChar -and ($script:Dlg.Prompt.Text -eq 'Enter the team password to use the uploader.') -and ($script:Dlg.Ok.Right -le $pd.ClientSize.Width) -and ($script:Dlg.Cancel.Right -lt $script:Dlg.Ok.Left) -and ($script:Dlg.Ok.Bottom -lt $pd.ClientSize.Height)) 'the password dialog should be titled 40217S Scourge, mask what is typed, and keep its buttons inside'
+            } finally { $pd.Dispose() }
+            $od = New-OlderBuildDialog -Builds @(@{ Tag = 'build-320-2020202'; BuiltAt = '2026-11-08T16:00:00Z' }, @{ Tag = 'build-310-1010101'; BuiltAt = '' }, @{ Tag = 'build-308-2808722'; BuiltAt = '2026-11-07T17:01:00Z' }) -Source 'relay' -Partial $true
+            try {
+                & $expectP (($script:Dlg.List.Items.Count -eq 3) -and ($script:Dlg.List.Items[0].SubItems[2].Text -eq 'On this computer') -and ($script:Dlg.List.Items[2].SubItems[2].Text -eq 'Practice auton (on this computer)') -and ($script:Dlg.List.Items[1].SubItems[2].Text -eq '') -and ($script:Dlg.Help.Text -like '*may be incomplete*') -and (-not $script:Dlg.Ok.Enabled)) 'the older list should mark builds here and kept, say when it may be incomplete, and wait for a pick'
                 # Selection events need the list's window, which a dialog not yet shown does not have.
                 [void]$od.Handle
                 [void]$script:Dlg.List.Handle
@@ -9814,7 +10065,7 @@ if ($SelfTest) {
                 & $expectP (($script:Dlg.Ok.Enabled) -and ($script:Dlg.Tags[$script:Dlg.List.SelectedIndices[0]] -eq 'build-310-1010101')) 'picking a row in the older list should allow Use this build for that tag'
             } finally { $od.Dispose() }
             $od = New-OlderBuildDialog -Builds @(@{ Tag = 'build-320-2020202'; BuiltAt = '2026-11-08T16:00:00Z' }) -Source 'api' -Partial $true
-            try { & $expectP ($script:Dlg.Help.Text -like '*may be incomplete*') 'the older list should say when only some of GitHub''s pages came back' } finally { $od.Dispose() }
+            try { & $expectP ($script:Dlg.Help.Text -like '*may be incomplete*') 'the older list should say when only some of the list came back' } finally { $od.Dispose() }
 
             # Older build... and a listed build that is not here: neither switches at once; the list or the download starts.
             $script:OlderCalls = 0
@@ -10049,9 +10300,9 @@ if ($SelfTest) {
             $script:BgArgs = $null
             ${function:Start-BgJob} = { param([scriptblock]$Body, [hashtable]$JobArgs, [scriptblock]$OnDone) $script:BgArgs = $JobArgs }
             $savedRelFn = ${function:Get-LatestRelease}; $savedFullFn = ${function:Get-FullBuilds}; $savedSaveFn = ${function:Save-ReleaseBuild}
-            ${function:Get-LatestRelease} = { param([string]$ReleasesUrl, [string]$Tag = '') $t = 'build-320-2020202'; if ($Tag) { $t = $Tag }; @{ Status = 'ok'; Release = @{ Tag = $t } } }
-            ${function:Get-FullBuilds} = { param([string]$Url, [string]$CachePath) $c = Read-FullBuildsCache $CachePath; @{ Status = 'cache'; Builds = $c.Builds; Skipped = @(); Error = 'offline' } }
-            ${function:Save-ReleaseBuild} = { param($Release, [string]$ReleasesUrl, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null) @{ Status = 'current' } }
+            ${function:Get-LatestRelease} = { param([string]$RelayBase, [string]$Code = '', [string]$Tag = '') $t = 'build-320-2020202'; if ($Tag) { $t = $Tag }; @{ Status = 'ok'; Release = @{ Tag = $t } } }
+            ${function:Get-FullBuilds} = { param([string]$RelayBase, [string]$Code = '', [string]$CachePath) $c = Read-FullBuildsCache $CachePath; @{ Status = 'cache'; Builds = $c.Builds; Skipped = @(); Error = 'offline' } }
+            ${function:Save-ReleaseBuild} = { param($Release, [string]$RelayBase, [string]$Code, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null) @{ Status = 'current' } }
             try {
                 Start-Download -SkipUploaderUpdate
                 $rKeep = & { param($JobArgs) $A = $JobArgs; $Sync = $null; & $DownloadBody } $script:BgArgs
@@ -10084,9 +10335,9 @@ if ($SelfTest) {
             $runStubbed = {
                 $script:BgArgs = $null
                 ${function:Start-BgJob} = { param([scriptblock]$Body, [hashtable]$JobArgs, [scriptblock]$OnDone) $script:BgArgs = $JobArgs }
-                ${function:Get-LatestRelease} = { param([string]$ReleasesUrl, [string]$Tag = '') $t = 'build-320-2020202'; if ($Tag) { $t = $Tag }; @{ Status = 'ok'; Release = @{ Tag = $t } } }
-                ${function:Get-FullBuilds} = { param([string]$Url, [string]$CachePath) $c = Read-FullBuildsCache $CachePath; @{ Status = 'cache'; Builds = $c.Builds; Skipped = @(); Error = 'offline' } }
-                ${function:Save-ReleaseBuild} = { param($Release, [string]$ReleasesUrl, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null) @{ Status = 'current' } }
+                ${function:Get-LatestRelease} = { param([string]$RelayBase, [string]$Code = '', [string]$Tag = '') $t = 'build-320-2020202'; if ($Tag) { $t = $Tag }; @{ Status = 'ok'; Release = @{ Tag = $t } } }
+                ${function:Get-FullBuilds} = { param([string]$RelayBase, [string]$Code = '', [string]$CachePath) $c = Read-FullBuildsCache $CachePath; @{ Status = 'cache'; Builds = $c.Builds; Skipped = @(); Error = 'offline' } }
+                ${function:Save-ReleaseBuild} = { param($Release, [string]$RelayBase, [string]$Code, [string]$InstallDir, [string[]]$AssetNames, $Sync = $null) @{ Status = 'current' } }
                 try {
                     Start-Download -SkipUploaderUpdate | Out-Null
                     & { param($JobArgs) $A = $JobArgs; $Sync = $null; & $DownloadBody } $script:BgArgs
@@ -10226,7 +10477,7 @@ if ($SelfTest) {
             if ($script:Ui.MapRouteBox.Items.Count -ne 2) { $failures.Add('Route Map cloud: route picker has ' + $script:Ui.MapRouteBox.Items.Count + ' entries, expected 2 (AWP and Taught A)') }
             if ($script:Ui.MapList.Items.Count -ne 0) { $failures.Add('Route Map cloud: with no recordings the session list should be empty') }
             if ($null -ne (Get-CloudClean)) { $failures.Add('Route Map cloud: a clean line appeared with no recording') }
-            if ($script:Ui.MapCloudNote.Text -notlike 'Enter the team code*') { $failures.Add('Route Map cloud: no code should ask for it, got: ' + $script:Ui.MapCloudNote.Text) }
+            if ($script:Ui.MapCloudNote.Text -notlike 'The team password is needed*') { $failures.Add('Route Map cloud: no code should ask for it, got: ' + $script:Ui.MapCloudNote.Text) }
             & $paintCanvas 'uploader-route-map-predicted.png'
             Set-CloudSide 'R'
             $predR = Get-CloudPredicted
@@ -10700,9 +10951,8 @@ OBJ_MID_LEFT,stack,-23.6,0.0,blue,0.0
                 # No code: nothing goes out and the drawing stays. Then the relay's answers.
                 $script:Cloud.Code = ''
                 Send-PlanFromMap
-                if ($script:Plan.Sending -or ($ui.PlanMsg.Text -ne "The plan didn't send (enter the team code first). Your drawing is still here.") -or (@($script:Plan.Lines).Count -ne 2)) { $planUi.Add('with no code the plan should stay and say why, got: ' + $ui.PlanMsg.Text) }
-                if ($ui.MapCodeBox.Bottom -gt $ui.PlanUndo.Top) { $planUi.Add('the team code box overlaps the plan buttons') }
-                # Short screens, with an action, the code box, and a two-line message all showing: the
+                if ($script:Plan.Sending -or ($ui.PlanMsg.Text -ne "The plan didn't send (the team password is needed first). Your drawing is still here.") -or (@($script:Plan.Lines).Count -ne 2)) { $planUi.Add('with no code the plan should stay and say why, got: ' + $ui.PlanMsg.Text) }
+                # Short screens, with an action and a two-line message all showing: the
                 # column gives up room instead of overlapping. Shown, so Visible means what it says.
                 $testForm.Show()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -10710,7 +10960,7 @@ OBJ_MID_LEFT,stack,-23.6,0.0,blue,0.0
                     $script:MapMaxHeight = Px $short
                     Update-MapLayout
                     [System.Windows.Forms.Application]::DoEvents()
-                    $col = @(@($ui.PlanControls) + @($ui.MapCodeBox, $ui.MapCodeButton, $ui.MapRouteBox) | Where-Object { $_.Visible })
+                    $col = @(@($ui.PlanControls) + @($ui.MapRouteBox) | Where-Object { $_.Visible })
                     for ($i = 0; $i -lt $col.Count; $i++) {
                         if ($col[$i].Bottom -gt $testForm.ClientSize.Height) { $planUi.Add('at ' + $short + ' px ' + $col[$i].Text + ' is below the window') }
                         for ($j = $i + 1; $j -lt $col.Count; $j++) {
@@ -10741,9 +10991,12 @@ OBJ_MID_LEFT,stack,-23.6,0.0,blue,0.0
                 $jobFail = Get-PlanSendMessage @{ Status = 'error'; Error = "The pipeline was stopped.`r`n" }
                 if ($jobFail.Text -ne "The plan didn't send (The pipeline was stopped.). Your drawing is still here.") { $planUi.Add('a failed job should say why, got: ' + $jobFail.Text) }
                 $script:Plan.SentCode = 'sample'
-                Complete-PlanSend @{ Status = 'unauthorized' }
+                # The real Resolve-RelayUnauthorized asks the relay and opens the password window; here it only forgets the code, as it does for a wrong one.
+                $savedResolveFn = ${function:Resolve-RelayUnauthorized}
+                ${function:Resolve-RelayUnauthorized} = { try { Clear-TeamCode } catch { }; $script:Cloud.Code = ''; return $false }
+                try { Complete-PlanSend @{ Status = 'unauthorized' } } finally { ${function:Resolve-RelayUnauthorized} = $savedResolveFn }
                 if ($script:Cloud.Code -or (-not $script:Cloud.Unauthorized) -or ((Read-TeamCode) -ne '') -or (@($script:Plan.Lines).Count -ne 2)) { $planUi.Add('a refused code should be forgotten and the drawing kept') }
-                if ($ui.PlanMsg.Text -ne 'The team code changed. Enter the new one, then send again.') { $planUi.Add('wrong-code text was: ' + $ui.PlanMsg.Text) }
+                if ($ui.PlanMsg.Text -ne 'The team password was not accepted. Enter it when asked, then send again.') { $planUi.Add('wrong-code text was: ' + $ui.PlanMsg.Text) }
                 $script:Cloud.Code = 'sample'; $script:Cloud.Unauthorized = $false
                 Complete-PlanSend @{ Status = 'sent'; Issue = 42 }
                 if ((@($script:Plan.Lines).Count -ne 0) -or (@($script:Plan.Actions).Count -ne 0) -or $ui.PlanNameBox.Text -or $ui.PlanNoteBox.Text) { $planUi.Add('a good send should clear the drawing, name, and note') }
@@ -10823,9 +11076,12 @@ OBJ_MID_LEFT,stack,-23.6,0.0,blue,0.0
         $ls = Invoke-Pros -ProsExe $exe -Arguments 'lsusb --target v5 --no-analytics --no-sentry' -WorkDir $InstallDir -TimeoutSec 120
         Write-Host ('  pros lsusb: exit ' + $ls.ExitCode + ', brain state = ' + (Get-BrainState $ls.Output))
 
-        # 3b. CI only: download the latest release the same way a first launch does.
+        # 3b. CI only: download the latest release the same way a first launch does (needs SCOURGE_SELFTEST_CODE, the team password).
         if ($env:SCOURGE_SELFTEST_DOWNLOAD -eq '1') {
-            $dl = Save-LatestRelease -ReleasesUrl $script:ReleasesUrl -InstallDir $InstallDir -AssetNames $script:AssetNames -SelectedTag $script:SelectedTag -FullBuildsUrl $script:FullBuildsUrl -FullBuildsCache (Join-Path $InstallDir 'full-builds.json') -FullCount $script:FullBuildsToShow
+            # Log in with the team password (the CI secret) and use the session token it gives back, like the app does.
+            $ciLogin = Invoke-TeamLogin -RelayBase $script:RelayBase -Password ([string]$env:SCOURGE_SELFTEST_CODE)
+            if ($ciLogin.Status -ne 'ok') { $failures.Add('download: login failed (' + $ciLogin.Status + ': ' + $ciLogin.Error + ')') }
+            $dl = Save-LatestRelease -RelayBase $script:RelayBase -Code ([string]$ciLogin.Session) -InstallDir $InstallDir -AssetNames $script:AssetNames -SelectedTag $script:SelectedTag -FullBuildsCache (Join-Path $InstallDir 'full-builds.json') -FullCount $script:FullBuildsToShow
             if (@('downloaded', 'current') -contains [string]$dl.Status) {
                 # The window does this when a download finishes: the newest build becomes the picked one.
                 Set-SelectedBuild (Get-NewestTag @(Get-StoredBuilds $InstallDir | ForEach-Object { [string]$_.Tag })) -Save

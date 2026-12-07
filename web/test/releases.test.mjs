@@ -34,15 +34,26 @@ function makeRelease(tag, files) {
   return { tag, title: tag, notes: '', built_at: '2026-10-28T00:00:00Z', sha256 };
 }
 
-// Serves ./build/<name> from a map. `tamper` swaps a file's bytes after the hash was computed.
-function stubFetch(release, files, { offline = false } = {}) {
-  globalThis.fetch = async (url) => {
-    if (offline) throw new TypeError('Failed to fetch');
-    const name = String(url).replace('./build/', '');
+// The team's server: /builds lists the release, /asset?tag=..&name=.. serves its files. `tamper` swaps a
+// file's bytes after the hash was computed. Every call must be a relative URL with the session cookie.
+function serverFetch(release, files, { fullBuilds = null } = {}) {
+  return async (url, init = {}) => {
+    url = String(url);
+    assert.ok(url.startsWith('/'), `relative URL only: ${url}`);
+    assert.equal(init.credentials, 'same-origin', url);
+    if (url === '/builds') return new Response(JSON.stringify({ ok: true, latest: release.tag, releases: [{ tag: release.tag, name: release.tag, published_at: '2026-10-28T00:00:00Z' }], full_builds: fullBuilds }));
+    const m = /^\/asset\?tag=([^&]*)&name=(.*)$/.exec(url);
+    if (!m) return new Response('nope', { status: 404 });
+    const name = decodeURIComponent(m[2]);
     if (name === 'release.json') return new Response(JSON.stringify(release));
     if (files[name]) return new Response(files[name]);
     return new Response('nope', { status: 404 });
   };
+}
+function stubFetch(release, files, { offline = false, fullBuilds = null } = {}) {
+  globalThis.fetch = offline
+    ? async () => { throw new TypeError('Failed to fetch'); }
+    : serverFetch(release, files, { fullBuilds });
 }
 
 const baseFiles = (tag) => ({
@@ -259,13 +270,7 @@ test('an old-layout phone (A/B caches and pointer) loads offline, then migrates 
   const newTag = 'build-437-bbbbbbb';
   const f2 = baseFiles(newTag);
   const rel2 = makeRelease(newTag, f2);
-  globalThis.fetch = async (url) => {
-    url = String(url);
-    if (url.includes('full-builds.json')) return new Response(JSON.stringify({ version: 1, builds: [] }));
-    const name = url.replace('./build/', '');
-    if (name === 'release.json') return new Response(JSON.stringify(rel2));
-    return f2[name] ? new Response(f2[name]) : new Response('no', { status: 404 });
-  };
+  stubFetch(rel2, f2, { fullBuilds: { version: 1, builds: [] } });
   assert.equal((await loadFullBuilds()).builds, null);
   await downloadLatest();
   assert.equal(await getPicked(), newTag);

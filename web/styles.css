@@ -229,6 +229,12 @@ input:focus-visible { outline-offset: 0; }
   touch-action: manipulation;
 }
 
+/* Sign out, at the very end of the page */
+.foot { display: flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 4px; }
+.foot .link { color: var(--text-2); }
+.foot .link:hover { color: var(--accent); }
+.foot .link:disabled { opacity: .5; cursor: default; }
+
 /* Status block */
 .status-block { display: flex; flex-direction: column; gap: 8px; }
 .conn { display: flex; align-items: center; gap: 8px; font-size: var(--callout); color: var(--text-2); }
@@ -432,6 +438,12 @@ input:focus-visible { outline-offset: 0; }
 .share-form .btn-row { justify-content: flex-end; }
 .share-form .btn.prominent { width: auto; margin-top: 0; padding: 0 18px; }
 .share-empty { color: var(--text-2); }
+.routes { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.routes[hidden] { display: none; }
+.check { display: inline-flex; align-items: center; gap: 7px; min-height: var(--hit); font-size: var(--callout); cursor: pointer; }
+.check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
+.check span { min-width: 0; overflow-wrap: anywhere; }
+.routes-wrap { margin: 2px 0 8px; }
 @media (max-width: 420px) {
   .share-form .form { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
   .share-form .form label { text-align: left; }

@@ -4,7 +4,6 @@ import {
   cobsDecode, UserStreamDecoder, TextLines, scourgeLine, ResultsTally, tallyLines, buildCsv, dataLines,
   sendable, canSendFile, buildSubmission, sendResults, TEXT, RESULTS_HEADER,
 } from '../record.js';
-import { MANIFEST_URL } from '../mapcloud.js';
 
 const bytes = (s) => new TextEncoder().encode(s);
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -468,7 +467,7 @@ test('sent lines match the laptops', () => {
   assert.equal(cutFile.tally.sentLine(), 'Sent, but that recording was cut off. Press X on the controller and record again.');
   assert.ok(file('x', [begin4, ap(0), begin4, ap(0), ap(1), ap(2), ap(3), end4]).tally.sentLine().startsWith('Sent. It shows'));
   assert.equal(testerFile.tally.sentLine(), null);
-  assert.equal(good.tally.sentLine(false), "Sent, but it won't show on the Route Map without the team code. Enter it in Route Map, then send again.");
+  assert.equal(good.tally.sentLine(false), "Sent, but it isn't on the Route Map.");
   assert.equal(good.tally.sentLine(true), TEXT.sentMap);
   assert.ok(cutFile.tally.sentLine(false).startsWith('Sent, but that recording was cut off'));
   assert.equal(testerFile.tally.sentLine(false), null);
@@ -489,14 +488,12 @@ test('CSV: header, then one SCOURGE line each, and it reads back the same', () =
 
 /* ---------- sending ---------- */
 
-const RELAY = 'https://relay.example.workers.dev';
 const NOW = () => Date.UTC(2026, 10, 18, 20, 0, 0);
 
-function fakeFetch({ results = () => new Response('{"ok":true,"issues":[7]}', { status: 201 }), manifest = () => new Response(JSON.stringify({ results_url: `${RELAY}/results` })) } = {}) {
+function fakeFetch({ results = () => new Response('{"ok":true,"issues":[7]}', { status: 201 }) } = {}) {
   const calls = [];
   const fn = async (url, init = {}) => {
     calls.push({ url: String(url), init });
-    if (String(url).startsWith(MANIFEST_URL)) return manifest();
     return results(url, init);
   };
   fn.calls = calls;
@@ -510,33 +507,34 @@ test('submission: title and body match the laptops, with "Uploader web"', () => 
   assert.match(buildSubmission({ lines: ['x'], version: '1', now: NOW }).body, /tester build unknown,/);
 });
 
-test('send: one POST of the whole file with the client header and the team code', async () => {
+test('send: one POST of the whole file to /results with the cookie and the client header', async () => {
   const rows = 3200;
   const lines = fakeAutopath(rows, rows, true, rows);
   const big = file('results-big', lines);
   const fetchFn = fakeFetch({ results: () => new Response('{"ok":true,"issues":[8],"on_map":true}', { status: 201 }) });
-  const r = await sendResults({ file: big, version: '1.2.0', testerBuild: 'build-1', code: 'check-code-not-real', fetchFn, now: NOW });
+  const r = await sendResults({ file: big, version: '1.2.0', testerBuild: 'build-1', fetchFn, now: NOW });
   assert.equal(r.ok, true);
   assert.equal(r.text, TEXT.sentMap);
   assert.equal(r.kind, 'success');
   const posts = fetchFn.calls.filter((c) => c.init.method === 'POST');
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].url, `${RELAY}/results`);
+  assert.equal(posts[0].url, '/results');
+  assert.equal(posts[0].init.credentials, 'same-origin');
   assert.equal(posts[0].init.headers['X-Scourge-Client'], 'web-uploader 1.2.0');
-  assert.equal(posts[0].init.headers['X-Team-Code'], 'check-code-not-real');
+  assert.equal('X-Team-Code' in posts[0].init.headers, false);
   assert.equal(posts[0].init.headers['Content-Type'], 'application/json');
   const sent = JSON.parse(posts[0].init.body);
   const body = sent.body.split('\r\n');
   assert.equal(body.length, 2 + rows + 2);
   assert.equal(body.at(-1), `SCOURGE,END,autopath,${rows},`);
-  assert.ok(!JSON.stringify(r).includes('check-code-not-real'), 'the code never reaches the message');
+  assert.equal(fetchFn.calls.length, 1, 'no manifest lookup first');
 });
 
-test('send: no team code means no X-Team-Code header', async () => {
-  const fetchFn = fakeFetch();
-  await sendResults({ file: good, version: '1', fetchFn, now: NOW });
-  const post = fetchFn.calls.find((c) => c.init.method === 'POST');
-  assert.equal('X-Team-Code' in post.init.headers, false);
+test('send: a 401 says so and asks to sign in again', async () => {
+  const r = await sendResults({ file: good, version: '1', fetchFn: fakeFetch({ results: () => new Response('{"ok":false}', { status: 401 }) }), now: NOW });
+  assert.equal(r.ok, false);
+  assert.equal(r.unauthorized, true);
+  assert.equal(r.text, TEXT.signedOut);
 });
 
 test('send: on_map false, absent, and a tester file', async () => {
@@ -558,10 +556,10 @@ test('send: refusals and failures say why and that the results are kept', async 
   const tail = ' They are saved in this browser. Check the connection, then click Send Results again.';
   const cases = [
     [() => new Response('{"ok":false,"error":"body too large"}', { status: 413 }), 'Could not send the results. body too large.'],
-    [() => new Response('nope', { status: 413 }), 'Could not send the results. The results file is too big for the relay.'],
-    [() => new Response('<html>', { status: 502 }), 'Could not send the results. The relay returned HTTP 502.'],
-    [() => new Response('{"ok":false,"issues":[]}', { status: 201 }), 'Could not send the results. The relay did not accept the results.'],
-    [() => { throw new TypeError('Failed to fetch'); }, "Could not send the results. Couldn't reach the relay."],
+    [() => new Response('nope', { status: 413 }), 'Could not send the results. The results file is too big for the server.'],
+    [() => new Response('<html>', { status: 502 }), 'Could not send the results. The server returned HTTP 502.'],
+    [() => new Response('{"ok":false,"issues":[]}', { status: 201 }), 'Could not send the results. The server did not accept the results.'],
+    [() => { throw new TypeError('Failed to fetch'); }, "Could not send the results. Couldn't reach the server."],
   ];
   for (const [results, text] of cases) {
     const r = await sendResults({ file: good, version: '1', fetchFn: fakeFetch({ results }), now: NOW });
@@ -571,18 +569,7 @@ test('send: refusals and failures say why and that the results are kept', async 
   }
 });
 
-test('send: the saved relay address is used when the manifest is out of reach, and none at all is a clear failure', async () => {
-  const offline = () => { throw new TypeError('Failed to fetch'); };
-  const fetchFn = fakeFetch({ manifest: offline });
-  const r = await sendResults({ file: good, version: '1', fetchFn, relay: RELAY, now: NOW });
-  assert.equal(r.ok, true);
-  assert.equal(fetchFn.calls.at(-1).url, `${RELAY}/results`);
-  const none = await sendResults({ file: good, version: '1', fetchFn: fakeFetch({ manifest: offline }), now: NOW });
-  assert.equal(none.ok, false);
-  assert.match(none.text, /^Could not reach the results service\./);
-});
-
-test('send: a file over the relay limit is never cut or sent', async () => {
+test('send: a file over the server limit is never cut or sent', async () => {
   const fetchFn = fakeFetch();
   const huge = file('results-huge', Array.from({ length: 12000 }, (_, i) => `SCOURGE,drive,v${i},${'1'.repeat(40)},m`));
   const r = await sendResults({ file: huge, version: '1', fetchFn, now: NOW });

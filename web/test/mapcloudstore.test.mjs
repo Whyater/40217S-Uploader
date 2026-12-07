@@ -35,14 +35,14 @@ function fakeIdb() {
   };
 }
 
-const rec = { code: 'abc 123', relay: 'https://relay.example', tag: 'build-70-abc1234', fetched: 1000, response: { sim: { tag: 'build-70-abc1234' }, recorded: null } };
+const rec = { tag: 'build-70-abc1234', fetched: 1000, response: { sim: { tag: 'build-70-abc1234' }, recorded: null } };
 
 test('nothing is stored at first', async () => {
   const s = createStore(() => fakeIdb());
   assert.equal(await s.loadCloud(), null);
 });
 
-test('the code and the download are stored together and read back', async () => {
+test('the download is stored and read back', async () => {
   const idb = fakeIdb();
   const s = createStore(() => idb);
   await s.saveCloud(rec);
@@ -54,7 +54,7 @@ test('the code and the download are stored together and read back', async () => 
   assert.equal((await s.loadCloud()).fetched, 2000);
 });
 
-test('clearCloud removes the code and the data, and leaves hand-added files alone', async () => {
+test('clearCloud removes the data, and leaves hand-added files alone', async () => {
   const s = createStore(() => fakeIdb());
   await s.putFiles([{ name: 'a.csv', kind: 'csv', size: 3, text: 'SCOURGE,x' }]);
   await s.saveCloud(rec);
@@ -70,4 +70,14 @@ test('without IndexedDB the download lives in memory', async () => {
   assert.equal(s.state.persistent, false);
   await s.clearCloud();
   assert.equal(await s.loadCloud(), null);
+});
+
+test('a record saved by an older version with a team code in it is read without the code, and rewritten without it', async () => {
+  const idb = fakeIdb();
+  const s = createStore(() => idb);
+  await s.saveCloud({ ...rec, code: 'abc 123', relay: 'https://relay.example' });
+  assert.deepEqual(await s.loadCloud(), rec, 'no code, no relay address');
+  const [stored] = [...idb.stores.cloud.values()];
+  assert.equal('code' in stored, false, 'the code is gone from the stored record too');
+  assert.equal('relay' in stored, false);
 });

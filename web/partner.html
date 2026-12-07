@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Match Auton | 40217S Scourge</title>
-  <meta name="description" content="40217S Scourge's match autonomous route, for alliance partners.">
+  <title>Routes | 40217S Scourge</title>
+  <meta name="description" content="Routes 40217S Scourge shares with alliance partners.">
   <meta name="robots" content="noindex">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
@@ -27,7 +27,7 @@
     <header class="pbar" id="bar" hidden>
       <div class="pbar-text">
         <h1 class="headline">40217S Scourge</h1>
-        <p class="callout secondary" id="bar-detail">Match autonomous</p>
+        <p class="callout secondary" id="bar-detail">Shared routes</p>
       </div>
       <button type="button" class="link" id="sign-out">Sign Out</button>
     </header>
@@ -54,6 +54,10 @@
         </div>
         <button type="button" class="btn bordered accent-text" id="refresh">Refresh</button>
       </div>
+      <div class="pick-row" id="pick-row" hidden>
+        <label class="sr-only" for="route-pick">Route</label>
+        <select id="route-pick" name="route"></select>
+      </div>
       <p class="line note">
         <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
         <span>A simulation from our code, not a recording. The robot may not follow this line exactly.</span>
@@ -72,7 +76,7 @@
     </section>
 
     <div class="map-card" id="card" hidden>
-      <iframe id="frame" title="Match auton route on the field" scrolling="no"></iframe>
+      <iframe id="frame" title="Route on the field" scrolling="no"></iframe>
     </div>
   </div>
   <script type="module" src="partner.js"></script>

@@ -12,24 +12,27 @@ Put the latest robot program on the V5 brain from a Windows laptop. You only nee
 2. Paste this line and press Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/install.ps1 | iex
+irm https://scourge-results.scourge.workers.dev/install.ps1 | iex
 ```
 
-The installer downloads the official PROS uploader and the Scourge Uploader app. It then adds a **Scourge Uploader** shortcut to your Desktop and Start menu and opens the app.
+3. The installer asks for the **team password**. Type it (nothing shows as you type) and press Enter. Ask the programmer if you do not have it.
+
+The installer checks the password, downloads the official PROS uploader and the Scourge Uploader app, and saves the password for your Windows account so the app does not ask again. It then adds a **Scourge Uploader** shortcut to your Desktop and Start menu and opens the app.
 
 ## Update the uploader
 
-Uploader version 2.0.0 can update itself. To get it, run the install line above one more time. That is the last time you have to do it by hand.
+The uploader can update itself. If your copy is an old one that cannot, run the install line above one more time. That is the last time you have to do it by hand.
 
-After that, clicking **Get latest code** also updates the uploader whenever a newer one is published. It downloads the new version, checks its fingerprint, restarts, and then gets the code. If the update check fails, the code download still works.
+Clicking **Get latest code** also updates the uploader whenever a newer one is published. It downloads the new version, checks its fingerprint, restarts, and then gets the code. If the update check fails, the code download still works.
 
 ## On a Mac
 
 There is a Mac version with the same features (uploading, Robot tests, and self-update). It needs an Apple silicon Mac on macOS 26 or later, and the PROS extension installed in VS Code.
 
-1. Download `ScourgeUploader-mac.zip` from the [Mac uploader release](https://github.com/Whyater/40217S-Uploader/releases/tag/mac-uploader-1.1.0) and double-click it.
+1. Ask the programmer for `ScourgeUploader-mac.zip` and double-click it.
 2. Drag **Scourge Uploader** into your Applications folder and open it.
 3. The first time, macOS may say it can't check the app. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
+4. The app asks for the **team password** when it opens. Type it once and the app keeps it. If the password changes, the app asks again. To forget it, choose **Robot > Sign Out**.
 
 After that, clicking **Get Latest** also updates the Mac app when a newer one is published. On a Mac, buttons use title case (**Get Latest**, **Upload to Robot**, **Put Tester on Robot**), and **Robot Tests** is a section you open below the status line.
 
@@ -39,28 +42,30 @@ There is also a web version for when the laptop has no internet. It runs in Chro
 
 You need a USB-C OTG adapter (or a USB-C to micro-USB data cable) between the phone and the brain.
 
-1. While you have internet, open [whyater.github.io/40217S-Uploader](https://whyater.github.io/40217S-Uploader/) in Chrome. It downloads the latest code and checks every file's SHA-256 hash.
+1. While you have internet, open [scourge-results.scourge.workers.dev](https://scourge-results.scourge.workers.dev/) in Chrome. It asks for the **team password**. Once you are in, it downloads the latest code and checks every file's SHA-256 hash.
 2. Open Chrome's menu and tap **Add to Home screen** (or **Install app**). The uploader then opens like an app and works offline.
 3. At the robot, plug the phone into the brain (not the controller) and turn the brain on.
 4. Open the uploader, check the build in the drop-down, and tap **Upload to Robot**. It puts all four programs on slots 1 to 4 (see [Modes](#modes)). The first time, Chrome and Android ask you to allow the brain. Keep the cable in until it says it's done.
 
 The web version uploads the same files the same way PROS does, including the same compressed library, so switching between the phone and a laptop doesn't make the brain erase the other modes. It has the same build drop-down as the laptop apps (see [Pick a build](#pick-a-build)), with builds kept in the browser's storage on that phone, and the same **Robot Tests** section: **Record Results** reads the robot over the same USB cable, and **Send Results** sends them like the laptop. Recording and sending on the phone have not been tried on a robot yet.
 
+The web version stays signed in for 30 days. **Sign Out** at the bottom of the page makes the phone forget everything it stored (the password session, downloaded builds, route files and the saved map), so downloaded builds are gone until you sign in and download again.
+
 The web version also has a **Route Map** tab beside **Upload**. It shows the robot's field map, its taught and recorded runs, and where a run missed. Pick results `.csv` files and `map-data.json` files with **Add Files**. The laptop app records results to the `Scourge Robot Data` folder in Documents, and you can move them to the phone with AirDrop, a cloud drive, or a cable. The files are kept on that device only (in the browser's own storage, up to 20 MB) and are never uploaded. The tab works offline once the uploader has been opened online. Unlike uploading, it works on iPhones and iPads too.
 
 ### Share the match auton with an alliance partner
 
-Once the team code is in, the Route Map tab has a **Share with an Alliance Partner** panel. Add a team by name. Its password starts as the team name in lower case with no spaces, and you can change it. Pick which build they see: the one on the map, or **Always the newest build**. Then tap **Copy Message** and send it to them. It reads like this:
+Once you are signed in, the Route Map tab has a **Share with an Alliance Partner** panel. Add a team by name and give it its own password, at least 8 characters. Each partner team gets a different one. Pick which build they see: the one on the map, or **Always the newest build**. Then tick which route maps that team may see (new teams start with the match auton from both starts), and tap **Copy Message** and send it to them. It reads like this:
 
 ```text
 40217S Scourge match auton
-https://whyater.github.io/40217S-Uploader/partner.html
+https://scourge-results.scourge.workers.dev/partner.html
 Password: archive
 ```
 
-The partner opens the link on a phone or laptop and types the password. They see only the predicted path of our 15 second match autonomous, from the left and right starts, in the same field map, with play and scrub. They can't see the Skills or RECF routes, taught routes, recorded runs, plans, other builds, or the team code, and the page has no uploader. The relay sends only the match auton, so none of the rest ever reaches their phone.
+The partner opens the link on a phone or laptop and types the password. They see only the predicted paths of the routes you ticked for their team, in the same field map, with play and scrub. If you ticked more than one, a drop-down lets them switch. They can't see recorded runs, plans, other routes, other builds, or the team password, and the page has no uploader. The server sends only the ticked routes, so none of the rest ever reaches their phone.
 
-A password like a team name is easy to guess, and the panel says so, but it is allowed. **Remove** takes a team's access away within a minute. Passwords are not case sensitive. Any change, including a removal, can take up to a minute to reach every Cloudflare location.
+A password like a team name is easy to guess, and the panel says so, but it is allowed if it has 8 characters. **Remove** takes a team's access away within a minute. Passwords are not case sensitive. Any change, including a removal, can take up to a minute to reach every Cloudflare location.
 
 ## Upload (every time)
 
@@ -181,7 +186,7 @@ The **Route Map** tab at the top right of the window shows the path recordings t
 - Marks on a path have their own shapes: Drop, Pin, Stack, Toggle, and Push. The small box is the robot at its last position. A recording made on the right side is shown mirrored onto the left side, and its list row ends in (R).
 - **Last run** lists how far each step ended from where it aimed. Green is under 1 in, amber is under 3 in, and red is 3 in or more.
 - A recording with missing rows is left out, and the tab says which rows are missing. If the same recording was sent twice, it shows once.
-- **Draw a plan** sketches a proposed autonomous route on the whole field, over the predicted route. Drag to draw a line (each runs from its dot to its arrow). Click a line to add what the robot does there, like Score on Goal or Grab stack, and give it a detail if you like. Name the plan, then click **Send plan**. It goes to the programmer as an issue, using the team code saved for the Route Map. A plan is only a proposal: it never changes a route or the robot code. The drawing is kept until you close the app, and a plan that fails to send stays on the field.
+- **Draw a plan** sketches a proposed autonomous route on the whole field, over the predicted route. Drag to draw a line (each runs from its dot to its arrow). Click a line to add what the robot does there, like Score on Goal or Grab stack, and give it a detail if you like. Name the plan, then click **Send plan**. It goes to the programmer as an issue, using the team password you already signed in with. A plan is only a proposal: it never changes a route or the robot code. The drawing is kept until you close the app, and a plan that fails to send stays on the field.
 
 The tab reads the files when you open it, when you click **Refresh**, and when **Stop recording** finishes.
 
@@ -217,7 +222,7 @@ The robot source code is private. Each time the programmer pushes to the main br
 
 **Get latest code** first checks for a newer uploader (see [Update the uploader](#update-the-uploader)). Then it downloads the newest release, plus the last three full builds, and, when a release lists SHA-256 hashes, checks each file before using it. The full builds come from `full-builds.json` on this repository's main branch. If it cannot be read, the app uses the copy it saved last time; if there is none, it fetches only the newest build and removes nothing. To mark a full build, add its tag and a short note to `full-builds.json` on main; the order of the entries does not matter. Nothing is built on your laptop. **Upload to robot** hands those files to the official PROS command line tool, pros-cli 3.5.6.
 
-The web version is in `web/` and is published with GitHub Pages. `scripts/publish-web.sh` copies the latest release's files onto the site (the `gh-pages` branch) and checks their hashes, along with the last three full builds (in `build/<tag>/`), so those load from the site itself. A GitHub workflow runs it after each new release, after each change to `web/` on main, and when `full-builds.json` changes. Browsers can't download release files from GitHub directly, so **Older Build...** fetches other builds through the team's relay (`/asset`). Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the match auton and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
+The web version is in `web/`. The relay Worker (`relay/`) serves it behind the team password, and `.github/workflows/deploy-relay.yml` deploys it, so the web app and the server it talks to share one address. GitHub Pages is no longer used. Every call goes to that same server (`/builds`, `/asset`, `/map`, `/plans`, `/results`, `/partners`), signed in by a session cookie, and **Older Build...** lists builds from `/builds` and downloads them through `/asset`. A separate workflow (`.github/workflows/publish-web.yml`) only runs the web tests. Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the match auton and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
 
 The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `selected.json` remembers the pick, `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
 

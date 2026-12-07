@@ -1,8 +1,13 @@
-// App shell cache. scripts/publish-web.sh replaces VERSION when it publishes,
-// so every deploy gets a fresh cache and phones pick up the new app.
+// App shell cache, so the page opens with no connection (the robot is often uploaded to away from Wi-Fi).
+// Only the app's own files are kept, and only after a check that they are the app and not the sign-in page.
+// Nothing from the server's API is ever cached here: builds, assets, the map, the session, partners,
+// results and plans always go to the network (or to releases.js's own build storage). Signing out deletes
+// this cache (net.js). Files come network first, so a deploy shows up on the next load whatever VERSION says.
 const VERSION = 'dev';
 const CACHE_PREFIX = 'scourge-shell-';
 const CACHE = CACHE_PREFIX + VERSION;
+// Paths that carry session data or team data: never cached, never answered from the shell.
+const NEVER = ['/builds', '/asset', '/map', '/session', '/login', '/logout', '/partners', '/partner/map', '/results', '/plans', '/manifest', '/download', '/install.ps1'];
 const SHELL = [
   './',
   './index.html',
@@ -17,6 +22,7 @@ const SHELL = [
   './mapstore.js',
   './maptab.js',
   './mapcloud.js',
+  './net.js',
   './mapshare.js',
   './partnerdata.js',
   './manifest.webmanifest',
@@ -36,16 +42,21 @@ const SHELL = [
   './icons/icon-512.png',
 ];
 
+// A page of the app, not the sign-in page the server sends to a visitor with no session.
+async function looksLikeApp(url, res) {
+  if (!res.ok || res.redirected) return false;
+  if (!/\/(index\.html)?$/.test(new URL(url, self.location.href).pathname)) return true; // only the main page can be swapped for the sign-in page
+  try { return /src="app\.js"/.test(await res.clone().text()); } catch { return false; }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    // All or nothing: if any file fails, install fails and the previous worker
-    // (with its complete cache) keeps serving. activate only runs after a full install.
-    // The query gets past the CDN, which can still hold the last deploy's copy of a file
-    // for minutes after this worker went live, and a stale file would stay until the next deploy.
+    // All or nothing: if any file fails (or comes back as the sign-in page), install fails and the
+    // previous worker (with its complete cache) keeps serving.
     const files = await Promise.all(SHELL.map(async (u) => {
-      const res = await fetch(new Request(`${u}?v=${VERSION}`, { cache: 'reload' }));
-      if (!res.ok) throw new Error(`${u} answered ${res.status}`);
+      const res = await fetch(new Request(u, { cache: 'reload', credentials: 'same-origin' }));
+      if (!(await looksLikeApp(u, res))) throw new Error(`${u} did not come back as the app (${res.status})`);
       return [u, res];
     }));
     await Promise.all(files.map(([u, res]) => cache.put(u, res)));
@@ -67,12 +78,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Release data belongs to releases.js; let the network (or its own cache) answer.
-  if (url.pathname.includes('/build/')) return;
-  // The map download is team data fetched from another origin, so it already
-  // bypasses this worker. This keeps it that way if the relay is ever proxied
-  // under this origin: it is never cached here.
-  if (url.pathname.endsWith('/map')) return;
+  if (NEVER.some((p) => url.pathname === p || url.pathname.startsWith(p + '/'))) return;
   // The alliance partner page never uses this cache. It is not part of the offline app, and a
   // map.html cached from an older deploy may not have partner mode. Its map frame asks with
   // ?partner=1; its own files and the styles and modules it loads go to the network below.
@@ -83,11 +89,15 @@ self.addEventListener('fetch', (event) => {
       if (client && new URL(client.url).pathname.endsWith('/partner.html')) return fetch(req);
     }
     const shell = await caches.open(CACHE);
-    const hit = await shell.match(req, { ignoreSearch: true });
-    if (hit) return hit;
     try {
-      return await fetch(req);
+      const res = await fetch(req);
+      // Keep a fresh copy of the app's own files for the next time there is no connection.
+      const path = url.pathname === '/' ? './' : '.' + url.pathname;
+      if (SHELL.includes(path) && await looksLikeApp(req.url, res)) await shell.put(path, res.clone());
+      return res;
     } catch (e) {
+      const hit = await shell.match(req, { ignoreSearch: true });
+      if (hit) return hit;
       if (req.mode === 'navigate') {
         const page = await shell.match('./index.html') || await shell.match('./');
         if (page) return page;

@@ -195,13 +195,10 @@ test('cleanup deletes nothing while any list is unknown', () => {
 
 /* ----- storage and downloads ----- */
 
-const RELAY = 'https://relay.example';
-const MANIFEST = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json';
-
-// builds: [{release, files}] published newest first. newest is served at ./build/, the
-// tags in bundled at ./build/<tag>/ (listed in ./build/builds.json), and every build
-// through the relay's /asset route. calls records each URL asked for.
-function serveRelease(builds, { rate = false, bundled = [], newest = null, relay = true, fullBody = null } = {}) {
+// builds: [{release, files}] published newest first. The team's server answers /builds (the list, the
+// newest, the full-builds list) and /asset?tag=..&name=.. (every file of every build). calls records each URL.
+// Every call has to be a relative URL carrying the session cookie.
+function serveRelease(builds, { status = 200, down = false, fullBuilds = undefined, body = null, assetDown = false } = {}) {
   const calls = [];
   const byTag = (t) => builds.find((x) => x.release.tag === t);
   const fileOf = (b, name) => {
@@ -209,84 +206,85 @@ function serveRelease(builds, { rate = false, bundled = [], newest = null, relay
     if (name === 'release.json') return new Response(JSON.stringify(b.release));
     return b.files[name] ? new Response(b.files[name]) : new Response('no', { status: 404 });
   };
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init = {}) => {
     url = String(url);
     calls.push(url);
-    if (url.includes('/releases?per_page=100')) {
-      if (rate) return new Response('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
-      return new Response(JSON.stringify(builds.map((b, i) => ({
-        tag_name: b.release.tag, published_at: `2026-11-${String(20 - i).padStart(2, '0')}T00:00:00Z`,
-        assets: [...Object.keys(b.files), 'release.json'].map((n) => ({ name: n, id: `${b.release.tag}~${n}` })),
-      }))));
+    assert.ok(url.startsWith('/'), `relative URL only: ${url}`);
+    assert.equal(init.credentials, 'same-origin', url);
+    if (down) throw new TypeError('Failed to fetch');
+    if (url === '/builds') {
+      if (status !== 200) return new Response('{}', { status });
+      if (body !== null) return new Response(body);
+      return new Response(JSON.stringify({
+        ok: true, latest: builds.length ? builds[0].release.tag : null,
+        releases: builds.map((b, i) => ({ tag: b.release.tag, name: b.release.tag, published_at: `2026-11-${String(20 - i).padStart(2, '0')}T00:00:00Z` })),
+        full_builds: fullBuilds === undefined ? { version: 1, builds: full } : fullBuilds,
+      }));
     }
-    if (url.includes('full-builds.json')) return new Response(fullBody != null ? fullBody : JSON.stringify({ version: 1, builds: full }));
-    if (url.startsWith(MANIFEST)) return new Response(JSON.stringify({ version: '2.9.0', results_url: `${RELAY}/results` }));
-    if (url.startsWith(`${RELAY}/asset?`)) {
-      if (!relay) throw new TypeError('Failed to fetch');
-      const q = new URL(url).searchParams;
+    if (url.startsWith('/asset?')) {
+      if (assetDown) throw new TypeError('Failed to fetch');
+      const q = new URL(url, 'https://x.example').searchParams;
       return fileOf(byTag(q.get('tag')), q.get('name'));
     }
-    if (url === './build/builds.json') return new Response(JSON.stringify({ version: 1, newest, builds: bundled }));
-    const m = /^\.\/build\/(build-[^/]+)\/(.+)$/.exec(url);
-    if (m) return bundled.includes(m[1]) ? fileOf(byTag(m[1]), m[2]) : new Response('no', { status: 404 });
-    if (url.startsWith('./build/') && newest) return fileOf(byTag(newest), url.slice('./build/'.length));
     return new Response('no', { status: 404 });
   };
   return calls;
 }
 
-test('the newest comes from build/, a bundled full build from build/<tag>/, anything else from the relay', async () => {
+test('every build, the newest included, comes through /asset with the cookie and nothing else', async () => {
   const newest = makeBuild('build-437-1111111');
-  const fullB = makeBuild('build-435-eeeeeee', ['cascade-hot.package.bin']);
   const older = makeBuild('build-300-aaaaaaa', ['autopath-hot.package.bin']);
-  const opts = { newest: 'build-437-1111111', bundled: ['build-435-eeeeeee'] };
-  const src = [];
-  const onSource = (s) => src.push(s);
 
-  let calls = serveRelease([newest, fullB, older], opts);
-  await downloadByTag('build-437-1111111', { newestTag: 'build-437-1111111', onSource });
-  assert.ok(calls.includes('./build/hot.package.bin'));
-  assert.ok(!calls.some((u) => u.startsWith('http')), 'the newest never leaves this site');
+  let calls = serveRelease([newest, older]);
+  await downloadByTag('build-437-1111111');
+  assert.ok(calls.includes('/asset?tag=build-437-1111111&name=hot.package.bin'));
 
-  calls = serveRelease([newest, fullB, older], opts);
+  calls = serveRelease([newest, older]);
   const seen = [];
-  await downloadByTag('build-435-eeeeeee', { newestTag: 'build-437-1111111', onSource, onProgress: (p) => seen.push(p.done) });
+  await downloadByTag('build-300-aaaaaaa', { onProgress: (p) => seen.push(p.done) });
   assert.deepEqual(seen, [1, 2, 3, 4]);
-  assert.ok(calls.includes('./build/build-435-eeeeeee/release.json'));
-  assert.ok(calls.includes('./build/build-435-eeeeeee/cascade-hot.package.bin'));
-  assert.ok(!calls.some((u) => u.startsWith('http')), 'a bundled build never leaves this site');
-  assert.equal(await getPicked(), 'build-435-eeeeeee');
-  assert.deepEqual((await loadBuild()).files['cascade-hot.package.bin'], fullB.files['cascade-hot.package.bin']);
-
-  calls = serveRelease([newest, fullB, older], opts);
-  await downloadByTag('build-300-aaaaaaa', { newestTag: 'build-437-1111111', onSource });
-  const relayCalls = calls.filter((u) => u.startsWith(`${RELAY}/asset?`));
-  assert.deepEqual(relayCalls.map((u) => new URL(u).searchParams.get('name')).sort(),
-    ['autopath-hot.package.bin', 'cold.package.bin', 'hot.package.bin', 'project.pros', 'release.json']);
-  assert.ok(relayCalls.every((u) => new URL(u).searchParams.get('tag') === 'build-300-aaaaaaa'));
-  assert.ok(!calls.some((u) => /api\.github\.com|releases\/assets|releases\/download/.test(u)), 'never asks GitHub for the files');
+  const names = calls.filter((u) => u.startsWith('/asset?')).map((u) => new URL(u, 'https://x.example').searchParams.get('name')).sort();
+  assert.deepEqual(names, ['autopath-hot.package.bin', 'cold.package.bin', 'hot.package.bin', 'project.pros', 'release.json']);
+  assert.ok(calls.every((u) => u.startsWith('/')), 'no outside address');
   assert.equal(await getPicked(), 'build-300-aaaaaaa');
-
-  assert.deepEqual(src, ['newest', 'bundled', 'relay']);
-  assert.deepEqual((await listStored()).sort(), ['build-300-aaaaaaa', 'build-435-eeeeeee', 'build-437-1111111']);
+  assert.deepEqual((await listStored()).sort(), ['build-300-aaaaaaa', 'build-437-1111111']);
 });
 
-test('a relay that does not answer gives the plain message and changes nothing', async () => {
+test('downloadLatest takes the build /builds names as latest and checks each file against its release.json', async () => {
+  const newest = makeBuild('build-437-1111111');
+  const calls = serveRelease([newest, makeBuild('build-300-aaaaaaa')]);
+  await downloadLatest();
+  assert.equal(calls[0], '/builds');
+  assert.ok(calls.includes('/asset?tag=build-437-1111111&name=release.json'));
+  assert.equal(await getPicked(), 'build-437-1111111');
+  // No build named as latest: nothing downloads.
+  serveRelease([]);
+  await assert.rejects(downloadLatest(), /No robot build is published yet/);
+});
+
+test('a server that does not answer gives the plain message and changes nothing', async () => {
   const good = makeBuild('build-430-ddddddd');
-  serveRelease([good], { bundled: ['build-430-ddddddd'] });
+  serveRelease([good]);
   await downloadByTag('build-430-ddddddd');
-  serveRelease([makeBuild('build-300-aaaaaaa')], { relay: false });
-  await assert.rejects(downloadByTag('build-300-aaaaaaa'),
-    { message: "Older builds need the team's relay, which didn't answer. Full builds still work." });
+  serveRelease([makeBuild('build-300-aaaaaaa')], { assetDown: true });
+  await assert.rejects(downloadByTag('build-300-aaaaaaa'), /Couldn't finish the download \(release\.json\)/);
   assert.equal(await getPicked(), 'build-430-ddddddd');
   assert.deepEqual(await listStored(), ['build-430-ddddddd']);
 });
 
-test('a build not bundled on this site goes to the relay even if it is a full build', async () => {
-  const b = makeBuild('build-420-bbbbbbb');
-  const calls = serveRelease([b], { bundled: [] });
-  await downloadByTag('build-420-bbbbbbb', { newestTag: 'build-437-1111111' });
-  assert.ok(calls.some((u) => u.startsWith(`${RELAY}/asset?tag=build-420-bbbbbbb&name=release.json`)));
+test('a 401 from any call sends the page to sign in, with a plain message', async () => {
+  const { setLoginHandler } = await import('../net.js');
+  const sent = [];
+  setLoginHandler((u) => sent.push(u));
+  try {
+    globalThis.fetch = async () => new Response('{}', { status: 401 });
+    await assert.rejects(loadPublished(), /signed out/);
+    await assert.rejects(downloadByTag('build-1-aaaaaaa'), /signed out/);
+    await assert.rejects(downloadLatest(), /signed out/);
+    assert.equal((await loadFullBuilds()).builds, null);
+    assert.equal(sent.length, 4);
+    assert.ok(sent.every((u) => u.startsWith('/login?next=')));
+  } finally { setLoginHandler(null); }
 });
 
 test('a corrupted file is rejected and the picked build is unchanged', async () => {
@@ -320,11 +318,19 @@ test('a missing file on the relay says which', async () => {
   await assert.rejects(downloadByTag('build-430-ddddddd'), /project\.pros is missing from the release/);
 });
 
-test('rate limit gives a plain message', async () => {
-  serveRelease([], { rate: true });
-  await assert.rejects(loadPublished(), /limiting requests/);
-  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
-  await assert.rejects(loadPublished(), /Couldn't reach GitHub/);
+test('the build list comes from /builds, robot builds only, newest first, and says when the server is out of reach', async () => {
+  serveRelease([makeBuild('build-437-1111111'), makeBuild('build-300-aaaaaaa')]);
+  const list = await loadPublished();
+  assert.deepEqual(list.map((r) => r.tag), ['build-437-1111111', 'build-300-aaaaaaa']);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['date', 'tag']);
+  serveRelease([], { body: JSON.stringify({ ok: true, releases: [{ tag: 'mac-uploader-2.9.0' }, { tag: 'build-5-abcdef0', published_at: '2026-11-01T00:00:00Z' }], full_builds: null }) });
+  assert.deepEqual((await loadPublished()).map((r) => r.tag), ['build-5-abcdef0']);
+  serveRelease([], { status: 500 });
+  await assert.rejects(loadPublished(), /error 500/);
+  serveRelease([], { down: true });
+  await assert.rejects(loadPublished(), /Couldn't reach the team's server/);
+  serveRelease([], { body: '<html>Sign in to Wi-Fi</html>' });
+  await assert.rejects(loadPublished(), /public Wi-Fi/);
 });
 
 test('full-builds list is kept for offline use', async () => {
@@ -349,9 +355,10 @@ test('full-builds lists the app cannot trust are refused and the saved copy stay
     JSON.stringify({ version: 2, builds: full }),
     JSON.stringify({ version: 1, builds: [{ tag: 'latest' }, { tag: 'build-1-ABCDEFG' }, { tag: 'v2' }, { note: 'x' }] }),
     JSON.stringify({ version: 1 }),
+    'null',
     '<html>sign in</html>',
   ]) {
-    serveRelease([], { fullBody: body });
+    serveRelease([], { fullBuilds: body === null ? null : (() => { try { return JSON.parse(body); } catch { return body; } })() });
     const r = await loadFullBuilds();
     assert.equal(r.stale, true, body);
     assert.equal(r.builds.length, 5, body);
@@ -362,10 +369,10 @@ test('full-builds lists the app cannot trust are refused and the saved copy stay
 });
 
 test('full-builds entries: bad tags skipped, each tag once (first wins), highest first', async () => {
-  serveRelease([], { fullBody: JSON.stringify({ version: 1, builds: [
+  serveRelease([], { fullBuilds: { version: 1, builds: [
     { tag: 'build-300-aaaaaaa', note: ' first ' }, { tag: 'build-12-abcdef' }, { tag: 'build-420-bbbbbbb' },
     { tag: 'build-300-aaaaaaa', note: 'second' }, { tag: 'build-1234567890-aaaaaaa' },
-  ] }) });
+  ] } });
   const r = await loadFullBuilds();
   assert.deepEqual(r.builds, [{ tag: 'build-420-bbbbbbb', note: '' }, { tag: 'build-300-aaaaaaa', note: 'first' }]);
 });
@@ -431,17 +438,6 @@ test('cleanupStored with an unreadable kept list deletes nothing', async () => {
   await c.put('kept', new Response('???'));
   assert.deepEqual(await cleanupStored({ newestTag: 'build-437-1111111' }), []);
   assert.equal((await listStored()).length, 2);
-});
-
-test('downloadLatest keeps the bundled build alongside others', async () => {
-  const b = makeBuild('build-440-9999999');
-  globalThis.fetch = async (url) => {
-    const name = String(url).replace('./build/', '');
-    if (name === 'release.json') return new Response(JSON.stringify(b.release));
-    return b.files[name] ? new Response(b.files[name]) : new Response('no', { status: 404 });
-  };
-  await downloadLatest();
-  assert.equal(await getPicked(), 'build-440-9999999');
 });
 
 /* ----- multi-slot sequencing ----- */

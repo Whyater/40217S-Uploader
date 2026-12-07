@@ -57,9 +57,13 @@ function simBlob() {
   });
 }
 
+// A rate limit binding that always lets the request through.
+const openLimiter = () => ({ limit: async () => ({ success: true }) });
+
 function lockedEnv(extra = {}) {
   return {
     UPLOADER_PASSWORD: PASSWORD, TEAM_CODE, INGEST_TOKEN: "ingest-1234", GITHUB_TOKEN: "gh-token",
+    LIMITER: openLimiter(), LIMITER_READ: openLimiter(), LIMITER_LOGIN: openLimiter(),
     MAP: fakeKv({ "sim/latest": simBlob(), recorded: '{"sessions":[{"id":"run-1"}]}' }), ASSETS: fakeAssets(), ...extra,
   };
 }
@@ -206,14 +210,31 @@ test("every /login attempt counts before the compare: right ones too, and the 11
   assert.equal((await loginFrom(env, PASSWORD, "203.0.113.10")).status, 200, "another address is not affected");
 });
 
-test("an over-limit login never reads the body or compares the password", async () => {
-  const env = lockedEnv({ LIMITER_LOGIN: { limit: async () => ({ success: false }) } });
-  const req = call("/login", { method: "POST", body: JSON.stringify({ code: PASSWORD }) });
-  req.arrayBuffer = () => { throw new Error("body read after the limit"); };
+test("an over-limit login never touches the body, not even through a clone", async () => {
+  const events = [];
+  // Records every way the worker could read the body: the body stream, the read methods, and clone().
+  class Watched extends Request {
+    get body() { events.push("body"); return super.body; }
+    arrayBuffer() { events.push("arrayBuffer"); return super.arrayBuffer(); }
+    text() { events.push("text"); return super.text(); }
+    json() { events.push("json"); return super.json(); }
+    blob() { events.push("blob"); return super.blob(); }
+    formData() { events.push("formData"); return super.formData(); }
+    bytes() { events.push("bytes"); return super.bytes(); }
+    clone() { events.push("clone"); return super.clone(); }
+  }
+  const req = new Watched(`${ORIGIN}/login`, { method: "POST", body: JSON.stringify({ code: PASSWORD }) });
+  const env = lockedEnv({ LIMITER_LOGIN: { limit: async () => { events.push("limit"); return { success: false }; } } });
   const response = await worker.fetch(req, env);
   assert.equal(response.status, 429);
+  assert.deepEqual(events, ["limit"]);
+  // The same watcher sees a read when the limit allows it, so it would catch one before the limit too.
+  events.length = 0;
+  const allowed = lockedEnv({ LIMITER_LOGIN: { limit: async () => { events.push("limit"); return { success: true }; } } });
+  await worker.fetch(new Watched(`${ORIGIN}/login`, { method: "POST", body: JSON.stringify({ code: PASSWORD }) }), allowed);
+  assert.equal(events[0], "limit");
+  assert.ok(events.length > 1, "a read after the limit is recorded");
 });
-
 test("a session token is never rate limited, however many requests", async () => {
   const calls = [];
   const limiter = { limit: async ({ key }) => { calls.push(key); return { success: false }; } };
@@ -266,11 +287,7 @@ test("changing UPLOADER_PASSWORD or INGEST_TOKEN signs everyone out", async () =
   const ingestChanged = { ...env, INGEST_TOKEN: "ingest-5678" };
   assert.equal((await worker.fetch(call("/session", { headers: { Cookie: cookie } }), ingestChanged)).status, 401,
     "the key also comes from INGEST_TOKEN");
-  const noIngest = { ...env, INGEST_TOKEN: undefined };
-  assert.equal((await worker.fetch(call("/session", { headers: { Cookie: cookie } }), noIngest)).status, 401);
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  assert.equal((await worker.fetch(call("/session", { headers: { Cookie: await contractCookie(PASSWORD, exp, null) } }), noIngest)).status, 200,
-    "without INGEST_TOKEN the key is the password alone");
   assert.equal((await worker.fetch(call("/session", { headers: { Cookie: await contractCookie(PASSWORD, exp, null) } }), env)).status, 401,
     "a cookie keyed by the password alone is refused while INGEST_TOKEN is set");
   const teamCodeChanged = { ...env, TEAM_CODE: "something-else" };
@@ -307,6 +324,100 @@ test("the X-Scourge-Session token works on its own; X-Team-Code is refused every
   }
   const changed = { ...env, UPLOADER_PASSWORD: "a-new-password" };
   assert.equal((await worker.fetch(call("/session", { headers: { "X-Scourge-Session": session } }), changed)).status, 401);
+});
+
+/* ---------- configuration, IPv6, partner oracle ---------- */
+
+test("lockdown with anything missing, or a password under 12 characters, answers 500 everywhere and never opens", async () => {
+  const broken = [
+    { INGEST_TOKEN: undefined }, { INGEST_TOKEN: "" }, { LIMITER_LOGIN: undefined }, { LIMITER_READ: undefined },
+    { LIMITER: undefined }, { UPLOADER_PASSWORD: "elevenchars" },
+  ];
+  const paths = [
+    ["POST", "/login"], ["GET", "/login"], ["GET", "/session"], ["GET", "/builds"], ["GET", "/manifest?app=mac"], ["GET", "/download?app=mac"],
+    ["GET", "/install.ps1"], ["GET", "/"], ["GET", "/app.js"], ["GET", "/partner.html"], ["GET", "/map"], ["GET", "/partners"],
+    ["POST", "/partners"], ["GET", "/partner/map"], ["POST", "/results"], ["POST", "/plans"], ["GET", "/asset?tag=latest&name=release.json"],
+  ];
+  for (const change of broken) {
+    const env = { ...lockedEnv(), ...change };
+    const password = env.UPLOADER_PASSWORD;
+    const token = (await contractCookie(password, Math.floor(Date.now() / 1000) + 3600, env.INGEST_TOKEN || "ingest-1234")).split("=")[1];
+    let github = 0;
+    await withFetch(async () => { github += 1; return new Response("{}"); }, async () => {
+      for (const [method, path] of paths) {
+        const response = await worker.fetch(call(path, {
+          method, body: method === "POST" ? JSON.stringify({ code: password }) : undefined,
+          headers: { "X-Scourge-Session": token, "X-Scourge-Client": "x", "X-Partner-Code": "archive-pass", "X-Team-Code": password },
+        }), env);
+        assert.equal(response.status, 500, `${JSON.stringify(change)} ${method} ${path}`);
+        assert.deepEqual(await response.json(), { ok: false, error: "not configured" });
+        assert.equal(response.headers.get("Set-Cookie"), null);
+      }
+    });
+    assert.equal(github, 0);
+    assert.deepEqual(env.ASSETS.calls, []);
+  }
+  const ingestOnly = { ...lockedEnv(), LIMITER_LOGIN: undefined };
+  const put = await worker.fetch(call("/map/sim/build-1-aaaaaaa", { method: "PUT", headers: { Authorization: "Bearer ingest-1234" }, body: "{}" }), ingestOnly);
+  assert.equal(put.status, 200, "CI's ingest routes keep working");
+  const twelve = await worker.fetch(call("/login"), { ...lockedEnv(), UPLOADER_PASSWORD: "twelve-chars" });
+  assert.equal(twelve.status, 200, "12 characters is enough");
+});
+
+function keyRecorder() {
+  const keys = [];
+  return { keys, limit: async ({ key }) => { keys.push(key); return { success: true }; } };
+}
+
+test("rate limit keys use the /64 for IPv6 and the whole address for IPv4", async () => {
+  const cases = [
+    ["2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"],
+    ["2001:0DB8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"],
+    ["2001:db8:1:2::9", "2001:db8:1:2::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["::ffff:192.0.2.1", "0:0:0:0::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["203.0.113.9", "203.0.113.9"],
+  ];
+  for (const [ip, key] of cases) {
+    const env = lockedEnv({ LIMITER_LOGIN: keyRecorder(), LIMITER_READ: keyRecorder(), LIMITER: keyRecorder() });
+    await worker.fetch(call("/login", { method: "POST", headers: { "CF-Connecting-IP": ip }, body: "{}" }), env);
+    await worker.fetch(call("/partner/map", { headers: { "CF-Connecting-IP": ip, "X-Partner-Code": "x" } }), env);
+    await worker.fetch(call("/partners", { method: "POST", headers: { ...authed, "CF-Connecting-IP": ip }, body: "{}" }), env);
+    assert.deepEqual(env.LIMITER_LOGIN.keys, [`login:${key}`], ip);
+    assert.deepEqual(env.LIMITER_READ.keys, [`partner:${key}`], ip);
+    assert.deepEqual(env.LIMITER.keys, [`partners:${key}`], ip);
+  }
+  const a = lockedEnv({ LIMITER_LOGIN: failLimiter() });
+  for (let i = 0; i < 10; i += 1) await loginFrom(a, "nope", `2001:db8:1:2::${i + 1}`);
+  assert.equal((await loginFrom(a, PASSWORD, "2001:db8:1:2:ffff::1")).status, 429, "another address in the same /64 shares the count");
+  assert.equal((await loginFrom(a, PASSWORD, "2001:db8:1:3::1")).status, 200, "the next /64 does not");
+});
+
+test("a partner password equal to any secret gets one generic answer, and changes are limited before any compare", async () => {
+  const env = lockedEnv();
+  const post = (code, ip = "198.51.100.4") => worker.fetch(call("/partners", {
+    method: "POST", headers: { ...authed, "CF-Connecting-IP": ip }, body: JSON.stringify({ name: "B", code, build: "latest" }),
+  }), env);
+  const answers = new Set();
+  for (const code of [PASSWORD, ` ${PASSWORD.toUpperCase()} `, TEAM_CODE, "ingest-1234"]) {
+    const response = await post(code);
+    assert.equal(response.status, 400, code);
+    answers.add(await response.text());
+  }
+  assert.deepEqual([...answers], ['{"ok":false,"error":"choose a different password"}']);
+  const text = await (await post("uploader-pass-78")).text();
+  assert.ok(!text.includes("team code") && !text.includes("different"), "a near miss saves, with no hint");
+  const limited = lockedEnv({ LIMITER: { limit: async () => ({ success: false }) } });
+  limited.MAP.get = async () => { throw new Error("read before the limit"); };
+  limited.MAP.put = async () => { throw new Error("write before the limit"); };
+  for (const method of ["POST", "DELETE"]) {
+    const response = await worker.fetch(call("/partners?name=B", { method, headers: authed, body: method === "POST" ? JSON.stringify({ name: "B", code: PASSWORD, build: "latest" }) : undefined }), limited);
+    assert.equal(response.status, 429, method);
+  }
+  const reads = lockedEnv({ LIMITER: { limit: async () => ({ success: false }) }, LIMITER_READ: { limit: async () => ({ success: false }) } });
+  assert.equal((await worker.fetch(call("/partners", { headers: authed }), reads)).status, 200, "reading the list needs only the token");
 });
 
 /* ---------- CSRF ---------- */
@@ -686,14 +797,14 @@ test("CORS names the Worker's own origin when the page calls from it, and the Pa
 
 /* ---------- partners ---------- */
 
-const archive = { name: "Archive", code: "archive", build: "latest", added: "2026-11-09T00:00:00.000Z" };
+const archive = { name: "Archive", code: "archive-pass", build: "latest", added: "2026-11-09T00:00:00.000Z" };
 
 function partnerEnv(teams) {
   const env = lockedEnv();
   env.MAP.store.set("partners", JSON.stringify({ version: 1, teams }));
   return env;
 }
-const partnerMap = (env, code = "archive") => worker.fetch(call("/partner/map", { headers: { "X-Partner-Code": code } }), env);
+const partnerMap = (env, code = "archive-pass") => worker.fetch(call("/partner/map", { headers: { "X-Partner-Code": code } }), env);
 
 test("an old team with no route list sees only the match autonomous", async () => {
   const text = await (await partnerMap(partnerEnv([archive]))).text();
@@ -705,7 +816,7 @@ test("an old team with no route list sees only the match autonomous", async () =
 });
 
 test("a team allowed Skills gets it rebuilt; a team not allowed never sees it", async () => {
-  const env = partnerEnv([{ ...archive, routes: ["awp-L", "skills"] }, { name: "Other", code: "other", build: "latest", added: archive.added, routes: ["awp-R"] }]);
+  const env = partnerEnv([{ ...archive, routes: ["awp-L", "skills"] }, { name: "Other", code: "other-pass", build: "latest", added: archive.added, routes: ["awp-R"] }]);
   const text = await (await partnerMap(env)).text();
   const body = JSON.parse(text);
   assert.deepEqual(body.routes.map((r) => r.id), ["awp-L", "skills"]);
@@ -716,7 +827,7 @@ test("a team allowed Skills gets it rebuilt; a team not allowed never sees it", 
   for (const leak of ["assumptions", "calibrated", "commit", "run-1", "label", "plans", "slot", "field", "pinnacle", "recf"]) {
     assert.ok(!text.includes(leak), leak);
   }
-  const other = await (await partnerMap(env, "other")).json();
+  const other = await (await partnerMap(env, "other-pass")).json();
   assert.deepEqual(other.routes.map((r) => r.id), ["awp-R"]);
   const none = partnerEnv([{ ...archive, routes: [] }]);
   assert.deepEqual((await (await partnerMap(none)).json()).routes, []);
@@ -739,28 +850,32 @@ test("/partner/map counts every attempt before the compare, under its own key", 
   env.LIMITER_READ = failLimiter(30);
   env.LIMITER_LOGIN = failLimiter();
   const from = (code) => worker.fetch(call("/partner/map", { headers: { "X-Partner-Code": code, "CF-Connecting-IP": "192.0.2.7" } }), env);
-  for (let i = 0; i < 15; i += 1) assert.equal((await from("archive")).status, 200);
+  for (let i = 0; i < 15; i += 1) assert.equal((await from("archive-pass")).status, 200);
   for (let i = 0; i < 15; i += 1) assert.equal((await from(`nope-${i}`)).status, 401);
   assert.equal(env.LIMITER_READ.counts.get("partner:192.0.2.7"), 30);
-  assert.equal((await from("archive")).status, 429, "the 31st is refused even with the right code");
+  assert.equal((await from("archive-pass")).status, 429, "the 31st is refused even with the right code");
   assert.equal((await loginFrom(env, PASSWORD, "192.0.2.7")).status, 200, "the team login is a separate count");
   const env2 = partnerEnv([archive]);
   env2.LIMITER_READ = { limit: async () => ({ success: false }) };
   env2.MAP.get = async () => { throw new Error("read before the limit"); };
-  assert.equal((await worker.fetch(call("/partner/map", { headers: { "X-Partner-Code": "archive" } }), env2)).status, 429);
+  assert.equal((await worker.fetch(call("/partner/map", { headers: { "X-Partner-Code": "archive-pass" } }), env2)).status, 429);
 });
 
-test("a new or changed partner password needs 8 characters; an old short one keeps working", async () => {
-  const env = partnerEnv([archive]); // "archive" is 7 characters, saved before the minimum
+test("in lockdown a partner password needs 8 characters, and a stored short one opens nothing until replaced", async () => {
+  const short = { name: "Short", code: "seven77", build: "latest", added: archive.added }; // saved before the minimum
+  const env = partnerEnv([archive, short]);
   const post = (body) => worker.fetch(call("/partners", { method: "POST", headers: authed, body: JSON.stringify(body) }), env);
-  const short = await post({ name: "New", code: "seven77", build: "latest" });
-  assert.equal(short.status, 400);
-  assert.match((await short.json()).error, /8 to 64 characters/);
-  assert.equal((await post({ name: "New", code: "eight888", build: "latest" })).status, 201);
-  assert.equal((await post({ name: "Archive", code: "arch", build: "latest" })).status, 400, "changing to a short one is refused");
-  assert.equal((await post({ name: "Archive", code: "Archive", build: "latest", routes: ["skills"] })).status, 200, "unchanged is fine");
-  assert.equal((await partnerMap(env)).status, 200);
-  assert.equal((await post({ name: "Other", code: "archive", build: "latest" })).status, 400, "another team's short code is still refused");
+  assert.equal((await partnerMap(env, "seven77")).status, 401, "a stored short password no longer opens the map");
+  const list = await (await worker.fetch(call("/partners", { headers: authed }), env)).json();
+  assert.equal(list.teams.find((t) => t.name === "Short").needs_new_password, true);
+  assert.equal("needs_new_password" in list.teams.find((t) => t.name === "Archive"), false);
+  const tooShort = await post({ name: "New", code: "seven66", build: "latest" });
+  assert.equal(tooShort.status, 400);
+  assert.match((await tooShort.json()).error, /8 to 64 characters/);
+  assert.equal((await post({ name: "Short", code: "Seven77", build: "latest" })).status, 400, "re-saving the same short one is refused");
+  assert.equal((await post({ name: "Short", code: "eight888", build: "latest" })).status, 200);
+  assert.equal((await partnerMap(env, "eight888")).status, 200);
+  assert.equal((await partnerMap(env)).status, 200, "a long stored password keeps working");
 });
 
 test("the owner sets routes per team; an update without routes keeps them; choices come from the latest build", async () => {
@@ -797,9 +912,9 @@ test("the uploader password never opens /partner/map, and a partner code opens n
   const { cookie } = await login(env);
   assert.equal((await worker.fetch(call("/partner/map", { headers: { Cookie: cookie } }), env)).status, 401);
   for (const path of ["/session", "/map", "/builds", "/app.js", "/partners"]) {
-    assert.equal((await worker.fetch(call(path, { headers: { "X-Team-Code": "archive" } }), env)).status, 401, path);
-    assert.equal((await worker.fetch(call(path, { headers: { "X-Partner-Code": "archive" } }), env)).status, 401, path);
+    assert.equal((await worker.fetch(call(path, { headers: { "X-Team-Code": "archive-pass" } }), env)).status, 401, path);
+    assert.equal((await worker.fetch(call(path, { headers: { "X-Partner-Code": "archive-pass" } }), env)).status, 401, path);
   }
-  const login2 = await login(env, "archive");
+  const login2 = await login(env, "archive-pass");
   assert.equal(login2.response.status, 401);
 });

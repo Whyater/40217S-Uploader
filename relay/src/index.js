@@ -133,6 +133,24 @@ function sameSecret(given, secret) {
 
 const clientIp = (request) => request.headers.get("CF-Connecting-IP") || "unknown";
 
+// The rate limit key for an address. One IPv6 user usually holds a whole /64, so an IPv6 address counts as its
+// /64 (the first four groups); an IPv4 address counts as itself.
+function ipKey(request) {
+  const ip = clientIp(request);
+  if (!ip.includes(":")) return ip;
+  const bare = ip.split("%")[0].toLowerCase();
+  const halves = bare.split("::");
+  if (halves.length > 2) return bare;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  // An IPv4 tail (::ffff:1.2.3.4) takes two groups.
+  const width = tail.length && tail[tail.length - 1].includes(".") ? tail.length + 1 : tail.length;
+  const groups = halves.length === 2 ? [...head, ...Array(Math.max(0, 8 - head.length - width)).fill("0"), ...tail] : head;
+  const prefix = groups.slice(0, 4).map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? g.replace(/^0+(?=.)/, "") : "x"));
+  while (prefix.length < 4) prefix.push("0");
+  return `${prefix.join(":")}::/64`;
+}
+
 /* ---------- team auth: the X-Team-Code header or the session cookie ---------- */
 
 const SESSION_COOKIE = "scourge_session";
@@ -147,11 +165,10 @@ function base64url(buffer) {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-// The key comes from UPLOADER_PASSWORD, so changing it signs everyone out. INGEST_TOKEN (a long random secret
-// nobody types) goes into it too when set, so a stolen cookie can't be used to test password guesses offline.
-const sessionKeyText = (env) => (env.INGEST_TOKEN
-  ? `scourge-session-v1:${env.INGEST_TOKEN}:${env.UPLOADER_PASSWORD}`
-  : `scourge-session-v1:${env.UPLOADER_PASSWORD}`);
+// The key comes from UPLOADER_PASSWORD and INGEST_TOKEN, so changing either signs everyone out. INGEST_TOKEN is a
+// long random secret nobody types, so a stolen token can't be used to test password guesses offline. Lockdown
+// refuses to run without it (lockdownConfigured), so there is no weaker key without it.
+const sessionKeyText = (env) => `scourge-session-v1:${env.INGEST_TOKEN}:${env.UPLOADER_PASSWORD}`;
 
 async function sessionSignature(env, exp) {
   const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionKeyText(env)));
@@ -192,6 +209,12 @@ async function validSession(value, env) {
 // The lockdown switch. Unset (or empty): every route that existed before behaves exactly as it did, and the new
 // ones answer 503. Set: one password, UPLOADER_PASSWORD, gates the whole uploader and TEAM_CODE stops working.
 const lockdownOn = (env) => typeof env?.UPLOADER_PASSWORD === "string" && env.UPLOADER_PASSWORD.length > 0;
+// Lockdown only runs when everything it leans on is there; otherwise every lockdown surface answers 500 and
+// nothing opens up or falls back to a weaker key. UPLOADER_PASSWORD must be at least 12 characters.
+const MIN_UPLOADER_PASSWORD = 12;
+const lockdownConfigured = (env) => env.UPLOADER_PASSWORD.length >= MIN_UPLOADER_PASSWORD &&
+  Boolean(env.INGEST_TOKEN) && Boolean(env.LIMITER_LOGIN) && Boolean(env.LIMITER_READ) && Boolean(env.LIMITER);
+
 // The password team auth compares against in the current mode.
 const teamSecret = (env) => (lockdownOn(env) ? env.UPLOADER_PASSWORD : env?.TEAM_CODE);
 
@@ -251,7 +274,7 @@ function noStoreJson(payload, status, extra = {}) {
 async function handleLogin(request, env) {
   if (!lockdownOn(env)) return notSetUp();
   if (env?.LIMITER_LOGIN) {
-    const { success } = await env.LIMITER_LOGIN.limit({ key: `login:${clientIp(request)}` });
+    const { success } = await env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` });
     if (!success) return noStoreJson({ ok: false, error: "too many tries" }, 429);
   }
   const bodyRead = await readRequestBody(request, MAX_LOGIN_BODY);
@@ -1250,16 +1273,18 @@ async function cleanPartner(payload, env, teams) {
   if (!name || charCount(name) > PARTNER_NAME_MAX) return { error: `team name must be 1 to ${PARTNER_NAME_MAX} characters` };
   const code = normalCode(payload.code);
   const same = (t) => t.name.toLowerCase() === name.toLowerCase();
-  // Resending a team's unchanged password is fine even when it is shorter than today's minimum.
-  const unchanged = teams.some((t) => same(t) && t.code === code);
+  // Before lockdown, resending a team's unchanged password is fine even when it is shorter than today's minimum.
+  // In lockdown a short one no longer opens anything, so it has to be replaced.
+  const unchanged = !lockdownOn(env) && teams.some((t) => same(t) && t.code === code);
   if ((charCount(code) < PARTNER_CODE_MIN && !unchanged) || charCount(code) > PARTNER_CODE_MAX) {
     return { error: `password must be ${PARTNER_CODE_MIN} to ${PARTNER_CODE_MAX} characters` };
   }
   // It travels in a header, which only carries plain characters.
   if (!/^[\x20-\x7e]+$/.test(code)) return { error: "password can only use plain letters, numbers and symbols" };
-  // A partner password can never be one that opens anything else.
-  if ([env.TEAM_CODE, env.INGEST_TOKEN, env.UPLOADER_PASSWORD].some((secret) => secret && code === normalCode(secret))) {
-    return { error: "password can't be the team code" };
+  // A partner password can never be one that opens anything else. Every secret is compared, on hashes and with
+  // no early exit, and the answer never says which one matched, so this can't be used to test password guesses.
+  if (await matchesSecret(code, [env.TEAM_CODE, env.INGEST_TOKEN, env.UPLOADER_PASSWORD])) {
+    return { error: "choose a different password" };
   }
   if (teams.some((t) => !same(t) && t.code === code)) return { error: "another team already has that password" };
   const build = payload.build;
@@ -1281,10 +1306,13 @@ async function handlePartners(request, env, url) {
     return partnersResponse({ ok: false, error: "method not allowed" }, 405);
   }
   // Before the code check, so this also slows guessing the team code. Changes get the stricter limit.
-  // In lockdown no password is checked here (only the session token), so the limit is left to /login.
-  const limiter = lockdownOn(env) ? null : request.method === "GET" ? env?.LIMITER_READ : env?.LIMITER;
+  // In lockdown reads need only the session token; changes still get the send limit, before anything is
+  // compared, so a stolen token can't try passwords against the secrets at server speed.
+  const locked = lockdownOn(env);
+  const limiter = locked ? (request.method === "GET" ? null : env?.LIMITER) : request.method === "GET" ? env?.LIMITER_READ : env?.LIMITER;
   if (limiter) {
-    const { success } = await limiter.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const key = locked ? `partners:${ipKey(request)}` : request.headers.get("CF-Connecting-IP") || "unknown";
+    const { success } = await limiter.limit({ key });
     if (!success) return partnersResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!teamSecret(env) || !env?.MAP) {
@@ -1294,7 +1322,11 @@ async function handlePartners(request, env, url) {
   if (!auth.ok) return partnersResponse({ ok: false, error: auth.error }, auth.status);
 
   const teams = await loadPartners(env);
-  if (request.method === "GET") return partnersResponse({ ok: true, teams, route_choices: await routeChoices(env) }, 200);
+  if (request.method === "GET") {
+    // In lockdown a password shorter than today's minimum no longer opens /partner/map: flag it for the owner.
+    const listed = locked ? teams.map((t) => (charCount(t.code) < PARTNER_CODE_MIN ? { ...t, needs_new_password: true } : t)) : teams;
+    return partnersResponse({ ok: true, teams: listed, route_choices: await routeChoices(env) }, 200);
+  }
 
   if (request.method === "DELETE") {
     const name = cleanTeamName(url.searchParams.get("name"));
@@ -1333,6 +1365,18 @@ async function digest(text) {
 
 // Which team this code belongs to, or null. Every stored code is checked, with no early exit, and hashes are
 // compared so every comparison takes the same time whatever the codes' lengths.
+async function matchesSecret(code, secrets) {
+  const mine = await digest(code);
+  let difference = 1;
+  for (const secret of secrets) {
+    const theirs = await digest(typeof secret === "string" && secret ? normalCode(secret) : "\u0000unset");
+    let diff = 0;
+    for (let i = 0; i < mine.length; i += 1) diff |= mine[i] ^ theirs[i];
+    difference &= diff === 0 ? 0 : 1;
+  }
+  return difference === 0;
+}
+
 async function matchPartner(given, teams) {
   const mine = await digest(normalCode(given));
   let found = null;
@@ -1423,14 +1467,17 @@ async function handlePartnerMap(request, env) {
   // partner:<ip>, so it never shares a count with anything else.
   if (env?.LIMITER_READ) {
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-    const { success } = await env.LIMITER_READ.limit({ key: lockdownOn(env) ? `partner:${ip}` : ip });
+    const { success } = await env.LIMITER_READ.limit({ key: lockdownOn(env) ? `partner:${ipKey(request)}` : ip });
     if (!success) return partnerResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!env?.MAP) {
     return partnerResponse({ ok: false, error: "relay not configured" }, 500);
   }
   const team = await matchPartner(request.headers.get("X-Partner-Code") ?? "", await loadPartners(env));
-  if (!team) return partnerResponse({ ok: false, error: "wrong password" }, 401);
+  // In lockdown a stored password shorter than today's minimum opens nothing until the owner replaces it.
+  if (!team || (lockdownOn(env) && charCount(team.code) < PARTNER_CODE_MIN)) {
+    return partnerResponse({ ok: false, error: "wrong password" }, 401);
+  }
 
   const pinned = team.build !== "latest" && RELEASE_TAG.test(team.build) ? team.build : null;
   if (team.build !== "latest" && !pinned) return partnerResponse({ ok: true, team: team.name, ...partnerView(null, null) }, 200);
@@ -1566,6 +1613,10 @@ const LOCKDOWN_ROUTES = new Set(["/login", "/logout", "/session", "/builds", "/m
 
 async function route(request, env, url) {
   const path = url.pathname;
+  // CI's ingest routes keep working; everything else waits until lockdown is fully set up.
+  if (lockdownOn(env) && !lockdownConfigured(env) && path !== "/map/recorded" && !path.startsWith("/map/sim/")) {
+    return noStoreJson({ ok: false, error: "not configured" }, 500);
+  }
   if (path === "/map") return handleMap(request, env, url);
   if (path === "/partners") return handlePartners(request, env, url);
   if (path === "/partner/map") return handlePartnerMap(request, env);

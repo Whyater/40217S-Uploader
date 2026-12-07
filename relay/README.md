@@ -26,6 +26,13 @@ The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
   uploader, and it is checked in one place only: `POST /login`. `TEAM_CODE` and
   the `X-Team-Code` header are not accepted anywhere.
 
+`UPLOADER_PASSWORD` must be at least 12 characters; a random passphrase of
+several words is best. Lockdown also needs `INGEST_TOKEN` and the `LIMITER`,
+`LIMITER_READ` and `LIMITER_LOGIN` bindings. If the password is shorter or any
+of those is missing, every route except CI's two ingest routes answers
+`500 {"ok":false,"error":"not configured"}`, so a half-finished setup never
+opens anything or falls back to a weaker key.
+
 In lockdown, "team auth" means a valid session token, sent either as the
 cookie `scourge_session` (the web app) or in the header
 `X-Scourge-Session: <token>` (the desktop apps and the installer).
@@ -43,12 +50,13 @@ again.
 The token is `v1.<expiry>.<signature>`, valid for 30 days. The signature is an
 HMAC-SHA256 of
 `v1.<expiry>`, keyed by the SHA-256 of
-`scourge-session-v1:<INGEST_TOKEN>:<UPLOADER_PASSWORD>` (or
-`scourge-session-v1:<UPLOADER_PASSWORD>` when `INGEST_TOKEN` is not set).
-Changing either secret signs everyone out, and there is no extra secret to
-manage. Because the key includes the long random ingest token, a stolen cookie
-can't be used to test password guesses offline. Expired, altered or malformed
-tokens are refused.
+`scourge-session-v1:<INGEST_TOKEN>:<UPLOADER_PASSWORD>`. Because the key
+includes the long random ingest token, a stolen token can't be used to test
+password guesses offline. Expired, altered or malformed tokens are refused.
+
+Tokens can't be revoked one by one. To sign everyone out (a lost laptop, a
+teammate who left), change `UPLOADER_PASSWORD` (or `INGEST_TOKEN`): every token
+stops working at once, and everyone signs in again with the new password.
 
 A request signed in by the cookie that changes something (`POST`, `PUT`,
 `DELETE`) must also carry an `X-Scourge-Client` header with any value, or it
@@ -56,7 +64,8 @@ gets a `403`. Other sites can make a browser send the cookie, but not a custom
 header. A request using the `X-Scourge-Session` header needs no such check.
 
 Every `POST /login` attempt, right or wrong, counts against `LIMITER_LOGIN`
-(about 10 per minute per address, key `login:<ip>`) before the body is read or
+(about 10 per minute per address, key `login:<address>`) before the body is
+read or
 the password compared. Over the limit the answer is
 `429 {"ok":false,"error":"too many tries"}`, even for the right password, so a
 guesser learns nothing more until the minute is up. Nothing else checks the
@@ -206,19 +215,29 @@ partner can't pick a build: they get the one set for their team.
 Every stored partner password is checked, with no early exit and on SHA-256
 hashes so each check takes the same time. A wrong or missing password gets
 `401 {"ok":false,"error":"wrong password"}` either way. A new or changed
-password must be 8 to 64 plain characters; shorter ones saved before that rule
-keep working, and resending a team's unchanged password is accepted. Passwords
-are stored in lower case and compared trimmed and in lower case.
-A partner password can't be `UPLOADER_PASSWORD`, `TEAM_CODE` or
-`INGEST_TOKEN`, and two teams can't share one. Partner passwords are not
+password must be 8 to 64 plain characters. Before lockdown, shorter ones saved
+before that rule keep working and can be resent unchanged. In lockdown they
+stop opening `/partner/map`, `GET /partners` marks those teams
+`needs_new_password: true`, and the owner must give each of them a new
+password of at least 8 characters (resending the short one is refused).
+Passwords are stored in lower case and compared trimmed and in lower case.
+A partner password can't equal `UPLOADER_PASSWORD`, `TEAM_CODE` or
+`INGEST_TOKEN`: those are compared on hashes with no early exit, and a match
+gets the same `choose a different password` answer whichever one matched. Two
+teams can't share one. Partner passwords are not
 accepted by any other route, and neither the team password nor the session
 cookie is accepted by `/partner/map`.
 
 Before lockdown, reading the list and `/partner/map` share the read limit (about
 30 per minute from one address), and adding and removing share the send limit
 (about 10 per minute). In lockdown, `/partner/map` counts every attempt before
-the compare (about 30 per minute per address, key `partner:<ip>`, right or
-wrong), and the list routes need a session token, so they need no limit.
+the compare (about 30 per minute per address, key `partner:<address>`, right or
+wrong). Reading the list needs only a session token. Adding and removing keep
+the send limit (about 10 per minute, key `partners:<address>`), checked before
+anything is compared, so a stolen token can't test passwords at server speed.
+
+In every lockdown limit, `<address>` is the IPv4 address, or for IPv6 its /64
+(the first four groups), since one IPv6 user usually holds a whole /64.
 KV can take up to a minute to show a change everywhere, so a removed partner
 may get in for up to a minute after.
 
@@ -263,7 +282,9 @@ can also be written with
    `CLOUDFLARE_ACCOUNT_ID` (shown on the Workers overview page).
 9. Deploy: push to `main`, or run `npx wrangler deploy`.
 10. When the apps are ready for it, turn the lockdown on:
-    `npx wrangler secret put UPLOADER_PASSWORD`.
+    `npx wrangler secret put UPLOADER_PASSWORD` (at least 12 characters,
+    ideally a random passphrase). Then give any partner team marked
+    `needs_new_password` a new password of at least 8 characters.
 
 ## Known limits
 

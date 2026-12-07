@@ -57,3 +57,8 @@ namespace_id = "1004"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Go-live (after UPLOADER_PASSWORD is set): lockdown is mandatory. A missing or weak password answers 500
+# on every route instead of reopening the old open mode.
+[vars]
+LOCKDOWN = "required"

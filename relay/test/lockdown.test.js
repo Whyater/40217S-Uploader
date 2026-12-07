@@ -60,12 +60,30 @@ function simBlob() {
 // A rate limit binding that always lets the request through.
 const openLimiter = () => ({ limit: async () => ({ success: true }) });
 
-function lockedEnv(extra = {}) {
+// A stand-in RATE_DO namespace that hands each hit to the fake limiter named in the object's name
+// ("LIMITER_LOGIN|login:1.2.3.4" goes to env.LIMITER_LOGIN with key "login:1.2.3.4"), looked up at call time.
+// So the tests below see exactly the names and keys the Durable Object path uses. The RateLimiter class
+// itself is tested in ratelimit.test.js.
+function viaFakeLimiters(env) {
   return {
+    idFromName: (name) => name,
+    get: (id) => ({
+      hit: async () => {
+        const bar = id.indexOf("|");
+        return env[id.slice(0, bar)].limit({ key: id.slice(bar + 1) });
+      },
+    }),
+  };
+}
+
+function lockedEnv(extra = {}) {
+  const env = {
     UPLOADER_PASSWORD: PASSWORD, TEAM_CODE, INGEST_TOKEN: "ingest-1234", GITHUB_TOKEN: "gh-token",
     LIMITER: openLimiter(), LIMITER_READ: openLimiter(), LIMITER_LOGIN: openLimiter(), LIMITER_LOGIN_ALL: openLimiter(),
-    MAP: fakeKv({ "sim/latest": simBlob(), recorded: '{"sessions":[{"id":"run-1"}]}' }), ASSETS: fakeAssets(), ...extra,
+    MAP: fakeKv({ "sim/latest": simBlob(), recorded: '{"sessions":[{"id":"run-1"}]}' }), ASSETS: fakeAssets(),
   };
+  env.RATE_DO = viaFakeLimiters(env);
+  return Object.assign(env, extra);
 }
 
 function call(path, { method = "GET", headers = {}, body } = {}) {
@@ -248,7 +266,7 @@ test("a session token is never rate limited, however many requests", async () =>
 });
 
 test("before lockdown the login limiter is never used and the old limits stay", async () => {
-  const env = { ...lockedEnv({ LIMITER_LOGIN: failLimiter(0) }), UPLOADER_PASSWORD: undefined };
+  const env = lockedEnv({ LIMITER_LOGIN: failLimiter(0), UPLOADER_PASSWORD: undefined });
   for (let i = 0; i < 5; i += 1) assert.equal((await worker.fetch(call("/map", { headers: { "X-Team-Code": "wrong" } }), env)).status, 401);
   assert.equal(env.LIMITER_LOGIN.counts.size, 0);
   const reads = [];
@@ -330,8 +348,7 @@ test("the X-Scourge-Session token works on its own; X-Team-Code is refused every
 
 test("lockdown with anything missing, or a password under 12 characters, answers 500 everywhere and never opens", async () => {
   const broken = [
-    { INGEST_TOKEN: undefined }, { INGEST_TOKEN: "" }, { LIMITER_LOGIN: undefined }, { LIMITER_READ: undefined },
-    { LIMITER: undefined }, { LIMITER_LOGIN_ALL: undefined }, { UPLOADER_PASSWORD: "elevenchars" },
+    { INGEST_TOKEN: undefined }, { INGEST_TOKEN: "" }, { RATE_DO: undefined }, { RATE_DO: null }, { UPLOADER_PASSWORD: "elevenchars" },
     { UPLOADER_PASSWORD: "abc def ghi jk" }, { UPLOADER_PASSWORD: " leading-space-pass" }, { UPLOADER_PASSWORD: "trailing-space-pass " },
     { UPLOADER_PASSWORD: "aaaabbbbccccdddd" }, { UPLOADER_PASSWORD: "pässwort-lang-genug" }, { UPLOADER_PASSWORD: "tab\tseparated-pass" },
   ];
@@ -359,7 +376,7 @@ test("lockdown with anything missing, or a password under 12 characters, answers
     assert.equal(github, 0);
     assert.deepEqual(env.ASSETS.calls, []);
   }
-  const ingestOnly = { ...lockedEnv(), LIMITER_LOGIN: undefined };
+  const ingestOnly = { ...lockedEnv(), RATE_DO: undefined };
   const put = await worker.fetch(call("/map/sim/build-1-aaaaaaa", { method: "PUT", headers: { Authorization: "Bearer ingest-1234" }, body: "{}" }), ingestOnly);
   assert.equal(put.status, 200, "CI's ingest routes keep working");
   for (const good of ["twelve-chars", "a b c d e f g h i j k l", "abcdefgh1234"]) {

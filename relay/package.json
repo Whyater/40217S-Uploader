@@ -2,6 +2,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --import ./test/support/hooks.js --test test/*.test.js"
   }
 }

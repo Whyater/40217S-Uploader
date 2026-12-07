@@ -899,8 +899,8 @@ test("GET /partner/map fails closed on a missing or odd prediction", async () =>
   const blobs = [
     undefined, "not json", "[]", "null", '{"routes":"x"}', '{"schema":2,"routes":[]}',
     JSON.stringify({ routes: [{ id: "skills", samples: samplePoints(5, 0) }] }),
-    JSON.stringify({ routes: [{ id: "awp-L", slot: "A", samples: samplePoints(5, 0) }] }),
-    JSON.stringify({ routes: [{ id: "awp-L", field: "skills", samples: samplePoints(5, 0) }] }),
+    // A slot or field on a route no longer refuses it (partners may now see any route they are allowed); those
+    // two cases moved to lockdown.test.js, which checks the fields are dropped instead.
     JSON.stringify({ routes: [{ id: "awp-L", side: "R", samples: samplePoints(5, 0) }] }),
     JSON.stringify({ routes: [{ id: "awp-L", samples: [{ t: 0, x: 0, y: 0 }, { t: 1, x: "1", y: 0 }] }] }),
     JSON.stringify({ routes: [{ id: "awp-L", samples: samplePoints(1, 0) }] }),
@@ -960,7 +960,7 @@ test("other methods on the partner paths are refused", async () => {
 test("managing partners needs the team code, and stores nothing without it", async () => {
   for (const code of [null, "", "code-1235", "archive"]) {
     const env = partnerEnv({}, [archive]);
-    for (const req of [partnersCall("GET", { code }), partnersCall("POST", { code, body: { name: "B", code: "bbbb", build: "latest" } }), partnersCall("DELETE", { code, query: "?name=Archive" })]) {
+    for (const req of [partnersCall("GET", { code }), partnersCall("POST", { code, body: { name: "B", code: "bbbbbbbb", build: "latest" } }), partnersCall("DELETE", { code, query: "?name=Archive" })]) {
       const response = await worker.fetch(req, env);
       assert.equal(response.status, 401);
       assert.equal(response.headers.get("Access-Control-Allow-Origin"), pagesOrigin);
@@ -975,22 +975,25 @@ test("managing partners needs the team code, and stores nothing without it", asy
 
 test("add, list, update and remove a partner", async () => {
   const env = partnerEnv();
-  assert.deepEqual(await (await worker.fetch(partnersCall("GET"), env)).json(), { ok: true, teams: [] });
-  const added = await addTeam(env, { name: "  Archive ", code: " Archive ", build: "latest", junk: "dropped" });
+  const listed = await (await worker.fetch(partnersCall("GET"), env)).json();
+  assert.deepEqual(listed.teams, []);
+  assert.deepEqual(listed.route_choices.map((r) => r.id), ["awp-L", "awp-R", "taught-A-L", "taught-A-R", "recf", "skills", "future-route"]);
+  const added = await addTeam(env, { name: "  Archive ", code: " Harbor-Key-1 ", build: "latest", junk: "dropped" });
   assert.equal(added.status, 201);
   const [team] = (await added.json()).teams;
-  assert.deepEqual(Object.keys(team).sort(), ["added", "build", "code", "name"]);
+  assert.deepEqual(Object.keys(team).sort(), ["added", "build", "code", "name", "routes"]);
+  assert.deepEqual(team.routes, ["awp-L", "awp-R"], "an add without routes gets the match autonomous");
   assert.equal(team.name, "Archive");
-  assert.equal(team.code, "archive");
+  assert.equal(team.code, "harbor-key-1");
   assert.ok(!Number.isNaN(Date.parse(team.added)));
-  assert.equal((await worker.fetch(partnerGet("archive"), env)).status, 200);
+  assert.equal((await worker.fetch(partnerGet("harbor-key-1"), env)).status, 200);
 
   const updated = await addTeam(env, { name: "archive", code: "new-pass", build: "build-70-abc1234" });
   assert.equal(updated.status, 200);
   const teams = (await updated.json()).teams;
   assert.equal(teams.length, 1);
   assert.equal(teams[0].added, team.added, "an update keeps when it was added");
-  assert.equal((await worker.fetch(partnerGet("archive"), env)).status, 401, "the old password stops working");
+  assert.equal((await worker.fetch(partnerGet("harbor-key-1"), env)).status, 401, "the old password stops working");
   assert.equal((await (await worker.fetch(partnerGet("new-pass"), env)).json()).tag, "build-70-abc1234");
 
   assert.equal((await worker.fetch(partnersCall("DELETE", { query: "?name=Nobody" }), env)).status, 404);
@@ -1012,7 +1015,8 @@ test("partner validation", async () => {
     ["no code", { name: "B", build: "latest" }],
     ["empty code", { name: "B", code: "", build: "latest" }],
     ["code of spaces", { name: "B", code: "      ", build: "latest" }],
-    ["code under 4", { name: "B", code: "abc", build: "latest" }],
+    ["code under 8", { name: "B", code: "abcdefg", build: "latest" }],
+    ["a short code on an update that changes it", { name: "Archive", code: "arch", build: "latest" }],
     ["code over 64", { name: "B", code: "c".repeat(65), build: "latest" }],
     ["code with non-ASCII", { name: "B", code: "café-1", build: "latest" }],
     ["number code", { name: "B", code: 12345, build: "latest" }],
@@ -1020,10 +1024,10 @@ test("partner validation", async () => {
     ["the team code in other case", { name: "B", code: " CODE-1234 ", build: "latest" }],
     ["the ingest token", { name: "B", code: "ingest-1234", build: "latest" }],
     ["another team's code", { name: "B", code: "ARCHIVE", build: "latest" }],
-    ["no build", { name: "B", code: "bbbb" }],
-    ["a bad build", { name: "B", code: "bbbb", build: "../recorded" }],
-    ["a build with no prediction", { name: "B", code: "bbbb", build: "build-1-aaaaaaa" }],
-    ["a recorded key as build", { name: "B", code: "bbbb", build: "recorded" }],
+    ["no build", { name: "B", code: "bbbbbbbb" }],
+    ["a bad build", { name: "B", code: "bbbbbbbb", build: "../recorded" }],
+    ["a build with no prediction", { name: "B", code: "bbbbbbbb", build: "build-1-aaaaaaa" }],
+    ["a recorded key as build", { name: "B", code: "bbbbbbbb", build: "recorded" }],
   ];
   for (const [name, body] of bad) {
     const response = await addTeam(env, body);
@@ -1033,14 +1037,17 @@ test("partner validation", async () => {
   }
   assert.equal((await worker.fetch(partnersCall("POST", { body: "{" }), env)).status, 400);
   assert.equal((await worker.fetch(partnersCall("POST", { body: { name: "B", code: "x".repeat(5000), build: "latest" } }), env)).status, 413);
-  for (const ok of [{ name: "n".repeat(40), code: "c".repeat(64), build: "latest" }, { name: "Four", code: "four", build: "build-70-abc1234" }]) {
+  // A team's unchanged password still saves even though it is shorter than the minimum (stored before it).
+  env.MAP.store.set("partners", JSON.stringify({ version: 1, teams: [archive, { ...archive, name: "Old", code: "short7x" }] }));
+  assert.equal((await addTeam(env, { name: "Old", code: "SHORT7X", build: "latest" })).status, 200);
+  for (const ok of [{ name: "n".repeat(40), code: "c".repeat(64), build: "latest" }, { name: "Four", code: "seven-seas", build: "build-70-abc1234" }]) {
     assert.equal((await addTeam(env, ok)).status, 201, ok.name);
   }
 });
 
 test("invisible formatting characters are taken out of a partner's name", async () => {
   const env = partnerEnv();
-  const added = await addTeam(env, { name: "\u202eIron\u200b Lions\u2069\ufeff", code: "iron-lions-9", build: "latest" });
+  const added = await addTeam(env, { name: "\u202eIron\u200b Lions\u2069\ufeff", code: "brass-gate-9", build: "latest" });
   assert.equal(added.status, 201);
   assert.equal((await added.json()).teams[0].name, "Iron Lions");
   const removed = await worker.fetch(partnersCall("DELETE", { query: "?name=Iron%E2%80%8B%20Lions" }), env);
@@ -1049,11 +1056,11 @@ test("invisible formatting characters are taken out of a partner's name", async 
 
 test("the list holds 20 teams; an update still works when it is full", async () => {
   const env = partnerEnv();
-  for (let i = 0; i < 20; i += 1) assert.equal((await addTeam(env, { name: `Team ${i}`, code: `pass-${i}`, build: "latest" })).status, 201);
-  const full = await addTeam(env, { name: "Team 20", code: "pass-20", build: "latest" });
+  for (let i = 0; i < 20; i += 1) assert.equal((await addTeam(env, { name: `Team ${i}`, code: `password-${i}`, build: "latest" })).status, 201);
+  const full = await addTeam(env, { name: "Team 20", code: "password-20", build: "latest" });
   assert.equal(full.status, 400);
   assert.match((await full.json()).error, /20 teams/);
-  assert.equal((await addTeam(env, { name: "Team 3", code: "pass-three", build: "latest" })).status, 200);
+  assert.equal((await addTeam(env, { name: "Team 3", code: "password-three", build: "latest" })).status, 200);
   assert.equal(JSON.parse(env.MAP.store.get("partners")).teams.length, 20);
 });
 
@@ -1219,29 +1226,18 @@ test("GET /asset serves a cached copy without asking GitHub again", async () => 
   }
 });
 
-test("GET /asset falls back to the API with the relay's token when downloads stay rate-limited", async () => {
+test("GET /asset before lockdown never uses the relay's token, even when downloads stay rate-limited", async () => {
   const calls = [];
   const response = await withGitHub(async (url, options) => {
     calls.push({ url: String(url), auth: options?.headers?.Authorization ?? null });
-    if (String(url).startsWith("https://github.com/")) return new Response("slow down", { status: 429 });
-    if (String(url).endsWith("/releases/tags/build-432-53fdd69")) {
-      return new Response(JSON.stringify({ assets: [{ id: 11, name: "release.json" }, { id: 12, name: "hot.package.bin" }] }), { status: 200 });
-    }
-    if (String(url).endsWith("/releases/assets/12")) {
-      return new Response(null, { status: 302, headers: { Location: "https://release-assets.example/signed/12" } });
-    }
-    if (String(url) === "https://release-assets.example/signed/12") return new Response(new Uint8Array([9, 9]), { status: 200 });
-    return new Response("unexpected", { status: 500 });
+    return new Response("slow down", { status: 429 });
   }, () => worker.fetch(new Request(assetUrl("build-432-53fdd69", "hot.package.bin")), { GITHUB_TOKEN: "t0ken" }));
-  assert.equal(response.status, 200);
-  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([9, 9]));
-  assert.equal(calls.length, 5);
-  assert.equal(calls[0].auth, null);
-  assert.equal(calls[3].auth, "Bearer t0ken");
-  assert.ok(calls[3].url.endsWith("/releases/assets/12"));
-  // The signed download address never sees the token.
-  assert.equal(calls[4].url, "https://release-assets.example/signed/12");
-  assert.equal(calls[4].auth, null);
+  assert.equal(response.status, 502);
+  assert.equal(calls.length, 2, "the download and one retry, nothing else");
+  for (const c of calls) {
+    assert.ok(c.url.startsWith("https://github.com/"), c.url);
+    assert.equal(c.auth, null);
+  }
 });
 
 test("GET /asset without a token reports the 429 instead of retrying forever", async () => {

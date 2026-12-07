@@ -31,14 +31,18 @@ const PLAN_CORS_HEADERS = {
 const PARTNERS_KEY = "partners";
 const MAX_PARTNERS = 20;
 const PARTNER_NAME_MAX = 40;
-const PARTNER_CODE_MIN = 4;
+const PARTNER_CODE_MIN = 8; // for a new or changed password; shorter ones saved earlier keep working
 const PARTNER_CODE_MAX = 64;
 const MAX_PARTNER_BODY = 4_000;
 // A pinned partner build is a release tag, like build-70-abc1234.
 const RELEASE_TAG = /^build-\d{1,7}-[0-9a-f]{7,40}$/;
-// The 15 s match autonomous, from both starting tiles (sim_export.py's plan()). Taught routes, Skills, RECF and
-// anything new are left out until someone adds them here on purpose.
-const MATCH_ROUTE_IDS = new Set(["awp-L", "awp-R"]);
+// Each partner team has its own list of route ids it may see. Teams saved before the lists existed get the 15 s
+// match autonomous from both starting tiles (sim_export.py's plan()), which is all a partner saw before.
+const DEFAULT_PARTNER_ROUTES = ["awp-L", "awp-R"];
+const ROUTE_ID = /^[A-Za-z0-9_.-]{1,40}$/;
+const MAX_PARTNER_ROUTES = 30;
+const ROUTE_NAME_MAX = 60;
+const MAX_ROUTE_CHOICES = 100;
 const MAX_ROUTE_SAMPLES = 5_000;
 const MAX_ROUTE_EVENTS = 500;
 const PARTNERS_CORS_HEADERS = {
@@ -127,6 +131,322 @@ function sameSecret(given, secret) {
   return difference === 0;
 }
 
+const clientIp = (request) => request.headers.get("CF-Connecting-IP") || "unknown";
+
+// The eight groups of an IPv6 address, or null for IPv4 (or anything unreadable as IPv6).
+function ipv6Groups(ip) {
+  if (!ip.includes(":")) return null;
+  const halves = ip.split("%")[0].toLowerCase().split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  // An IPv4 tail (::ffff:1.2.3.4) takes two groups.
+  const width = tail.length && tail[tail.length - 1].includes(".") ? tail.length + 1 : tail.length;
+  const groups = halves.length === 2 ? [...head, ...Array(Math.max(0, 8 - head.length - width)).fill("0"), ...tail] : head;
+  while (groups.length < 8) groups.push("0");
+  return groups.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? g.replace(/^0+(?=.)/, "") : "x"));
+}
+
+// The rate limit key for an address. One IPv6 user usually holds a whole /64, so an IPv6 address counts as its
+// /64 (the first four groups); an IPv4 address counts as itself.
+function ipKey(request) {
+  const ip = clientIp(request);
+  const groups = ipv6Groups(ip);
+  if (!groups) return ip.includes(":") ? ip.toLowerCase() : ip;
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+// An IPv6 address's /48 (one site usually holds a whole /48), or null for IPv4.
+function ip48Key(request) {
+  const groups = ipv6Groups(clientIp(request));
+  return groups ? `${groups.slice(0, 3).join(":")}::/48` : null;
+}
+
+/* ---------- team auth: the X-Team-Code header or the session cookie ---------- */
+
+const SESSION_COOKIE = "scourge_session";
+const SESSION_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_VALUE = /^v1\.(\d{1,12})\.([A-Za-z0-9_-]{43})$/;
+const MUTATING_METHODS = new Set(["POST", "PUT", "DELETE", "PATCH"]);
+const MAX_LOGIN_BODY = 2_000;
+
+function base64url(buffer) {
+  let text = "";
+  for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte);
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// The key comes from UPLOADER_PASSWORD and INGEST_TOKEN, so changing either signs everyone out. INGEST_TOKEN is a
+// long random secret nobody types, so a stolen token can't be used to test password guesses offline. Lockdown
+// refuses to run without it (lockdownConfigured), so there is no weaker key without it.
+const sessionKeyText = (env) => `scourge-session-v1:${env.INGEST_TOKEN}:${env.UPLOADER_PASSWORD}`;
+
+async function sessionSignature(env, exp) {
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionKeyText(env)));
+  const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return base64url(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v1.${exp}`)));
+}
+
+// A new session token, { token, exp }. The same token goes in the cookie and in the JSON answer.
+async function makeSession(env, nowMs = Date.now()) {
+  const exp = Math.floor(nowMs / 1000) + SESSION_SECONDS;
+  return { token: `v1.${exp}.${await sessionSignature(env, String(exp))}`, exp };
+}
+
+function sessionCookie(value, maxAge) {
+  return `${SESSION_COOKIE}=${value}; Max-Age=${maxAge}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+}
+
+function cookieValues(request, name) {
+  const values = [];
+  for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === name) values.push(part.slice(eq + 1).trim());
+  }
+  return values;
+}
+
+// The token's expiry (unix seconds) when it is valid, otherwise 0.
+async function validSession(value, env) {
+  const match = SESSION_VALUE.exec(value);
+  if (!match) return 0;
+  const exp = Number(match[1]);
+  const now = Math.floor(Date.now() / 1000);
+  // Expired, or further out than any token this relay issues.
+  if (exp <= now || exp > now + SESSION_SECONDS + 300) return 0;
+  return sameSecret(match[2], await sessionSignature(env, match[1])) ? exp : 0;
+}
+
+// The lockdown switch. Unset (or empty): every route that existed before behaves exactly as it did, and the new
+// ones answer 503. Set: one password, UPLOADER_PASSWORD, gates the whole uploader and TEAM_CODE stops working.
+const lockdownOn = (env) => typeof env?.UPLOADER_PASSWORD === "string" && env.UPLOADER_PASSWORD.length > 0;
+// The plain var LOCKDOWN = "required" makes lockdown mandatory: from then on a missing or weak UPLOADER_PASSWORD
+// shuts everything (500) instead of quietly reopening the old open mode.
+const lockdownRequired = (env) => env?.LOCKDOWN === "required";
+
+// UPLOADER_PASSWORD rules: printable ASCII only, no space at either end, at least 12 characters that are not
+// spaces, at least 8 different characters.
+const MIN_UPLOADER_PASSWORD = 12;
+const MIN_DISTINCT_CHARACTERS = 8;
+function strongPassword(password) {
+  if (typeof password !== "string" || !/^[\x20-\x7e]+$/.test(password)) return false;
+  if (password !== password.trim()) return false;
+  if (password.replace(/ /g, "").length < MIN_UPLOADER_PASSWORD) return false;
+  return new Set(password).size >= MIN_DISTINCT_CHARACTERS;
+}
+
+// Lockdown only runs when everything it leans on is there; otherwise every route but CI's ingest answers 500, and
+// nothing opens up or falls back to a weaker key.
+const lockdownConfigured = (env) => strongPassword(env.UPLOADER_PASSWORD) && Boolean(env.INGEST_TOKEN) &&
+  Boolean(env.LIMITER_LOGIN) && Boolean(env.LIMITER_LOGIN_ALL) && Boolean(env.LIMITER_READ) && Boolean(env.LIMITER);
+
+// The password team auth compares against in the current mode.
+const teamSecret = (env) => (lockdownOn(env) ? env.UPLOADER_PASSWORD : env?.TEAM_CODE);
+
+function notSetUp(html = false) {
+  if (html) {
+    return new Response("<!doctype html><meta charset=\"utf-8\"><title>Not available</title><p>Not available yet.</p>\n", {
+      status: 503,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  }
+  return noStoreJson({ ok: false, error: "not set up" }, 503);
+}
+
+// Every gated route asks this. Returns { ok: true, via, exp } or { ok: false, status, error }. Fails closed when
+// the password is not set.
+// Before lockdown: only the X-Team-Code header equal to TEAM_CODE, exactly as it always was (the old routes keep
+// their own limits).
+// In lockdown the password is never checked here, only at the rate-limited POST /login. Every other route takes
+// the session token that /login hands out, as the cookie or in the X-Scourge-Session header. The token is an
+// HMAC, so it can't be guessed, and X-Team-Code is not accepted at all.
+async function teamAuth(request, env) {
+  const secret = teamSecret(env);
+  if (!secret) return { ok: false, status: 500, error: "relay not configured" };
+  if (!lockdownOn(env)) {
+    const given = request.headers.get("X-Team-Code");
+    if (given && sameSecret(given, secret)) return { ok: true, via: "header" };
+    return { ok: false, status: 401, error: "wrong team code" };
+  }
+  const header = request.headers.get("X-Scourge-Session");
+  if (header) {
+    const exp = await validSession(header.trim(), env);
+    // A header can't be added by another site's page without a CORS preflight, so no CSRF check is needed.
+    if (exp) return { ok: true, via: "header", exp };
+  }
+  for (const value of cookieValues(request, SESSION_COOKIE).slice(0, 3)) {
+    const exp = await validSession(value, env);
+    if (exp) {
+      // A cookie rides along on requests other sites start; a custom header can't without a CORS preflight.
+      if (MUTATING_METHODS.has(request.method) && !request.headers.get("X-Scourge-Client")) {
+        return { ok: false, status: 403, error: "missing X-Scourge-Client" };
+      }
+      return { ok: true, via: "cookie", exp };
+    }
+  }
+  return { ok: false, status: 401, error: "sign in first" };
+}
+
+function noStoreJson(payload, status, extra = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra },
+  });
+}
+
+// The one place the password is checked. Every attempt, right or wrong, counts against the limit before the
+// compare (LIMITER_LOGIN, about 10 per minute per address), so a guesser gets no answer once it runs out.
+async function handleLogin(request, env) {
+  if (!lockdownOn(env)) return notSetUp();
+  // Three counts, all before the body is read: the address (an IPv6 /64), its /48 for IPv6 (10 per minute each,
+  // LIMITER_LOGIN), and every sign-in everywhere (60 per minute, LIMITER_LOGIN_ALL), so spreading guesses over
+  // many addresses doesn't help much. Any one running out answers 429. Lockdown won't run without both bindings.
+  const net48 = ip48Key(request);
+  const checks = [
+    env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` }),
+    env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }),
+  ];
+  if (net48) checks.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
+  const results = await Promise.all(checks);
+  if (results.some((r) => !r?.success)) return noStoreJson({ ok: false, error: "too many tries" }, 429);
+  const bodyRead = await readRequestBody(request, MAX_LOGIN_BODY);
+  if (bodyRead.error) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  let code;
+  try {
+    code = JSON.parse(bodyRead.text)?.code;
+  } catch {
+    return noStoreJson({ ok: false, error: "invalid JSON" }, 400);
+  }
+  // A code the installer could never send (not printable ASCII, or over 128 characters) is simply wrong.
+  if (typeof code !== "string" || code.length > 128 || !/^[\x20-\x7e]*$/.test(code) || !sameSecret(code, env.UPLOADER_PASSWORD)) {
+    return noStoreJson({ ok: false, error: "wrong password" }, 401);
+  }
+  const { token, exp } = await makeSession(env);
+  return noStoreJson({ ok: true, session: token, expires: exp }, 200, { "Set-Cookie": sessionCookie(token, SESSION_SECONDS) });
+}
+
+function handleLogout() {
+  return new Response(null, { status: 204, headers: { "Set-Cookie": sessionCookie("", 0), "Cache-Control": "no-store" } });
+}
+
+async function handleSession(request, env) {
+  if (request.method !== "GET") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  return noStoreJson({ ok: true, expires: auth.exp }, 200);
+}
+
+/* ---------- the sign-in page ---------- */
+
+// Self-contained on purpose: nothing from web/, no app names, no links to app files.
+function loginPageHtml(nonce) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<title>Sign in | 40217S Scourge</title>
+<style nonce="${nonce}">
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{display:flex;align-items:center;justify-content:center;padding:24px 16px;background:#0f1115;color:#e6e8ec;
+font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif}
+main{width:100%;max-width:340px;background:#171a21;border:1px solid #262b35;border-radius:12px;padding:28px 24px}
+h1{margin:0 0 4px;font-size:19px;font-weight:600;letter-spacing:.01em}
+p{margin:0 0 20px;color:#9aa1ac;font-size:14px}
+label{display:block;margin-bottom:6px;font-size:13px;color:#c3c8d0}
+input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #333a47;background:#0f1115;color:#e6e8ec;font:inherit}
+input:focus{outline:2px solid #4a6fe3;outline-offset:1px;border-color:#4a6fe3}
+button{width:100%;margin-top:14px;padding:10px 12px;border:0;border-radius:8px;background:#3056d3;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:hover{background:#3a62e0}
+button:disabled{opacity:.6;cursor:default}
+#msg{min-height:20px;margin:12px 0 0;color:#f28b82;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<h1>40217S Scourge</h1>
+<p>Team members only.</p>
+<form id="form" autocomplete="on">
+<label for="code">Team password</label>
+<input id="code" name="password" type="password" autocomplete="current-password" required autofocus>
+<button id="go" type="submit">Sign in</button>
+<div id="msg" role="alert" aria-live="polite"></div>
+</form>
+</main>
+<script nonce="${nonce}">
+(function () {
+  var form = document.getElementById('form');
+  var input = document.getElementById('code');
+  var button = document.getElementById('go');
+  var msg = document.getElementById('msg');
+  // Where to go after signing in: the page that was asked for, never another site.
+  function target() {
+    var next = location.pathname === '/login' ? new URLSearchParams(location.search).get('next') : location.pathname + location.search + location.hash;
+    if (typeof next !== 'string' || next.charAt(0) !== '/' || next.charAt(1) === '/' || next.charAt(1) === '\\\\') return '/';
+    try {
+      var u = new URL(next, location.origin);
+      if (u.origin !== location.origin || u.pathname === '/login') return '/';
+      return u.pathname + u.search + u.hash;
+    } catch (e) { return '/'; }
+  }
+  function go() { location.replace(target()); }
+  // A link from another site arrives without the cookie (SameSite=Strict); if a session exists, reload once.
+  var bounced = false;
+  try { bounced = Date.now() - Number(sessionStorage.getItem('scourge-login-bounce') || 0) < 10000; } catch (e) {}
+  if (!bounced) {
+    fetch('/session', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+      if (!r.ok) return;
+      try { sessionStorage.setItem('scourge-login-bounce', String(Date.now())); } catch (e) {}
+      go();
+    }).catch(function () {});
+  }
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    msg.textContent = '';
+    button.disabled = true;
+    fetch('/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Scourge-Client': 'web-login' },
+      body: JSON.stringify({ code: input.value })
+    }).then(function (r) {
+      if (r.ok) { go(); return; }
+      button.disabled = false;
+      if (r.status === 401) msg.textContent = 'That password is not right.';
+      else if (r.status === 429) msg.textContent = 'Too many tries. Wait a minute, then try again.';
+      else msg.textContent = 'Could not sign in right now. Try again.';
+      input.select();
+    }).catch(function () {
+      button.disabled = false;
+      msg.textContent = 'Could not reach the server. Check the connection and try again.';
+    });
+  });
+})();
+</script>
+</body>
+</html>
+`;
+}
+
+function loginPageResponse() {
+  const nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
+  return new Response(loginPageHtml(nonce), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
 async function handleMap(request, env, url) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -134,16 +454,17 @@ async function handleMap(request, env, url) {
   if (request.method !== "GET") {
     return mapResponse({ ok: false, error: "method not allowed" }, 405);
   }
-  if (env?.LIMITER_READ) {
+  // Before lockdown, the old read limit slows guessing the team code. In lockdown no password is checked here
+  // (only the session token, which can't be guessed), so the limit is left to /login.
+  if (env?.LIMITER_READ && !lockdownOn(env)) {
     const { success } = await env.LIMITER_READ.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
     if (!success) return mapResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
-  if (!env?.TEAM_CODE || !env?.MAP) {
+  if (!teamSecret(env) || !env?.MAP) {
     return mapResponse({ ok: false, error: "relay not configured" }, 500);
   }
-  if (!sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE)) {
-    return mapResponse({ ok: false, error: "wrong team code" }, 401);
-  }
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return mapResponse({ ok: false, error: auth.error }, auth.status);
 
   const tag = url.searchParams.get("build");
   let simKey = "sim/latest";
@@ -304,12 +625,11 @@ async function handlePlans(request, env) {
     const { success } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
     if (!success) return plansResponse({ ok: false, error: "too many sends, try again in a minute" }, 429);
   }
-  if (!env?.TEAM_CODE || !env?.GITHUB_TOKEN) {
+  if (!teamSecret(env) || !env?.GITHUB_TOKEN) {
     return plansResponse({ ok: false, error: "relay not configured" }, 500);
   }
-  if (!sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE)) {
-    return plansResponse({ ok: false, error: "wrong team code" }, 401);
-  }
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return plansResponse({ ok: false, error: auth.error }, auth.status);
 
   const bodyRead = await readRequestBody(request, MAX_PLAN_BYTES);
   if (bodyRead.error) return plansResponse({ ok: false, error: "request too large" }, 413);
@@ -382,12 +702,15 @@ async function handleSim(request, env, tag) {
   return jsonResponse({ ok: true, tag }, 200);
 }
 
-/* ---------- release files for the web uploader ---------- */
+/* ---------- GitHub reads: release files, build list, manifests, downloads ---------- */
 
-// GitHub's release downloads send no CORS headers, so the web uploader gets older builds through here. Releases
-// are public, so no code is needed; the uploader checks every file against the build's own release.json.
+// Everything here goes through api.github.com with the relay's GITHUB_TOKEN, so it keeps working once the
+// Uploader repo is private. Only team members reach it (the installer is the one public file).
 const ASSET_REPOSITORY = "Whyater/40217S-Uploader";
+const GH_API = "https://api.github.com";
 const ASSET_TAG = /^build-\d{1,9}-[0-9a-f]{7}$/;
+// Robot build releases in the build list (the Mac uploader's releases are tagged mac-uploader-<version>).
+const ROBOT_RELEASE_TAG = /^build-\d+-[0-9a-f]{7,40}$/;
 const ASSET_NAMES = new Set([
   "release.json", "hot.package.bin", "cold.package.bin", "project.pros",
   "tester-hot.package.bin", "tester-cold.package.bin", "tester-project.pros",
@@ -395,31 +718,233 @@ const ASSET_NAMES = new Set([
 ]);
 const ASSET_RETRY_MS = 800;
 const MAX_ASSET_BYTES = 8_000_000; // the largest file, a cold package, is about 2.3 MB
-const ASSET_CORS_HEADERS = {
+const MAX_MAC_ZIP_BYTES = 20_000_000;
+const MAX_SCRIPT_BYTES = 2_000_000;
+const MAX_JSON_FILE_BYTES = 1_000_000;
+const MAX_RELEASES = 1000;
+const GH_CACHE_SECONDS = 60;
+const MAC_ZIP = "ScourgeUploader-mac.zip";
+const UPLOADER_VERSION = /^[0-9][0-9A-Za-z.-]{0,39}$/;
+const API_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": PAGES_ORIGIN,
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "X-Scourge-Session",
+};
+const ASSET_CORS_HEADERS = API_CORS_HEADERS;
+
+const edgeCache = () => (typeof caches !== "undefined" ? caches.default : null);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One GitHub call. Redirects are followed by hand: the token goes only to api.github.com, never to the
+// signed download host a release asset redirects to.
+async function ghFetch(env, path, accept) {
+  let target = new URL(path, GH_API);
+  for (let hop = 0; hop < 4; hop += 1) {
+    const headers = { "User-Agent": "scourge-results-relay", Accept: accept };
+    if (target.origin === GH_API) {
+      headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+      headers["X-GitHub-Api-Version"] = "2022-11-28";
+    }
+    const response = await fetch(target.toString(), { headers, redirect: "manual" });
+    const location = response.headers.get("Location");
+    if (response.status < 300 || response.status >= 400 || !location) return response;
+    target = new URL(location, target);
+    if (target.protocol !== "https:") return new Response(null, { status: 502 });
+  }
+  return new Response(null, { status: 502 });
+}
+
+// One retry after a short pause when GitHub says too many requests or has a hiccup.
+async function ghFetchRetry(env, path, accept) {
+  const first = await ghFetch(env, path, accept);
+  if (first.status !== 429 && first.status < 500) return first;
+  await sleep(ASSET_RETRY_MS);
+  return ghFetch(env, path, accept);
+}
+
+// Reads a body up to a limit. Null when it is larger.
+async function boundedBytes(response, maxBytes) {
+  const length = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(length) && length > maxBytes) return null;
+  const bytes = await response.arrayBuffer();
+  return bytes.byteLength > maxBytes ? null : bytes;
+}
+
+// Short-lived copies of GitHub's small answers (lists, manifests). Kept per isolate, because Cloudflare's
+// cache does nothing on a workers.dev address, and in caches.default as well for when the relay has its own
+// domain. Only the handlers below read them, each after its own auth check. Keyed by env so tests stay apart.
+const memos = new WeakMap();
+
+async function cachedText(env, key, load) {
+  let memo = memos.get(env);
+  if (!memo) {
+    memo = new Map();
+    memos.set(env, memo);
+  }
+  const now = Date.now();
+  const hit = memo.get(key);
+  if (hit && hit.expires > now) return hit.value;
+  const cache = edgeCache();
+  const cacheKey = new Request(`https://gh-cache.invalid/${key}`);
+  if (cache) {
+    const stored = await cache.match(cacheKey).catch(() => undefined);
+    if (stored) {
+      const value = await stored.text();
+      memo.set(key, { expires: now + GH_CACHE_SECONDS * 1000, value });
+      return value;
+    }
+  }
+  const value = await load(); // null means GitHub failed: not kept, so the next request asks again
+  if (value !== null) {
+    memo.set(key, { expires: now + GH_CACHE_SECONDS * 1000, value });
+    if (memo.size > 50) memo.delete(memo.keys().next().value);
+    if (cache) {
+      await cache.put(cacheKey, new Response(value, { headers: { "Cache-Control": `public, max-age=${GH_CACHE_SECONDS}` } })).catch(() => {});
+    }
+  }
+  return value;
+}
+
+// A file on main, as bytes. { bytes } or { status: 404 | 502 | 413 }.
+async function repoFile(env, path, maxBytes) {
+  let response;
+  try {
+    response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/contents/${path}?ref=main`, "application/vnd.github.raw");
+  } catch {
+    return { status: 502 };
+  }
+  if (response.status === 404) return { status: 404 };
+  if (!response.ok) return { status: 502 };
+  const bytes = await boundedBytes(response, maxBytes);
+  return bytes ? { bytes } : { status: 413 };
+}
+
+const repoText = (env, path, maxBytes) => cachedText(env, `contents/${path}`, async () => {
+  const file = await repoFile(env, path, maxBytes);
+  return file.bytes ? new TextDecoder().decode(file.bytes) : null;
+});
+
+// The tag GitHub marks Latest, when it is a robot build. { tag } (tag may be null) or null when GitHub failed.
+async function latestTag(env) {
+  const text = await cachedText(env, "releases/latest", async () => {
+    let response;
+    try {
+      response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases/latest`, "application/vnd.github+json");
+    } catch {
+      return null;
+    }
+    if (response.status === 404) return JSON.stringify({ tag: null });
+    if (!response.ok) return null;
+    try {
+      const tag = (await response.json())?.tag_name;
+      return JSON.stringify({ tag: typeof tag === "string" && ROBOT_RELEASE_TAG.test(tag) ? tag : null });
+    } catch {
+      return null;
+    }
+  });
+  return text === null ? null : JSON.parse(text);
+}
+
+// Robot build releases, newest first, without notes. Null when GitHub failed.
+async function releaseList(env) {
+  const text = await cachedText(env, "releases", async () => {
+    const releases = [];
+    for (let page = 1; page <= MAX_RELEASES / 100; page += 1) {
+      let list;
+      try {
+        const response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases?per_page=100&page=${page}`, "application/vnd.github+json");
+        if (!response.ok) return null;
+        list = await response.json();
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(list)) return null;
+      for (const r of list) {
+        if (!r || r.draft === true || typeof r.tag_name !== "string" || !ROBOT_RELEASE_TAG.test(r.tag_name)) continue;
+        releases.push({
+          tag: r.tag_name,
+          name: typeof r.name === "string" && r.name ? r.name.slice(0, 200) : r.tag_name,
+          published_at: typeof r.published_at === "string" ? r.published_at : null,
+        });
+      }
+      if (list.length < 100) break;
+    }
+    const time = (r) => (r.published_at ? Date.parse(r.published_at) || 0 : 0);
+    releases.sort((a, b) => time(b) - time(a)); // stable, so equal times keep GitHub's order
+    return JSON.stringify(releases.slice(0, MAX_RELEASES));
+  });
+  return text === null ? null : JSON.parse(text);
+}
+
+// One release file through the API. { bytes } or { status: 404 | 413 | 502 }.
+async function fetchReleaseAsset(env, tag, name, maxBytes) {
+  try {
+    const release = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`, "application/vnd.github+json");
+    if (release.status === 404) return { status: 404 };
+    if (!release.ok) return { status: 502 };
+    const asset = ((await release.json())?.assets ?? []).find((a) => a && a.name === name);
+    if (!asset || !Number.isInteger(asset.id)) return { status: 404 };
+    if (Number.isFinite(asset.size) && asset.size > maxBytes) return { status: 413 };
+    const response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases/assets/${asset.id}`, "application/octet-stream");
+    if (response.status === 404) return { status: 404 };
+    if (!response.ok) return { status: 502 };
+    const bytes = await boundedBytes(response, maxBytes);
+    return bytes ? { bytes } : { status: 413 };
+  } catch {
+    return { status: 502 };
+  }
+}
+
+// A release file under its tag never changes, so a copy in Cloudflare's cache answers repeats. The copy is
+// stored public (the cache refuses private answers) under a made-up host, and only read after an auth check.
+async function cachedReleaseAsset(env, tag, name, maxBytes) {
+  const cache = edgeCache();
+  // Its own made-up host, so the open (pre-lockdown) /asset path, which reads asset-cache.invalid without any
+  // check, can never serve a file this path fetched with the token.
+  const cacheKey = new Request(`https://locked-asset-cache.invalid/${tag}/${name}`);
+  if (cache) {
+    const hit = await cache.match(cacheKey).catch(() => undefined);
+    if (hit) return { bytes: await hit.arrayBuffer() };
+  }
+  const got = await fetchReleaseAsset(env, tag, name, maxBytes);
+  if (got.bytes && cache) {
+    await cache.put(cacheKey, new Response(got.bytes, { headers: { "Cache-Control": "public, max-age=86400" } })).catch(() => {});
+  }
+  return got;
+}
+
+function assetError(payload, status) {
+  return noStoreJson(payload, status, ASSET_CORS_HEADERS);
+}
+
+/* Before lockdown: /asset exactly as it was. Releases are public, so no code is needed; the web uploader checks
+   every file against the build's own release.json. Removed once lockdown is on for good. */
+
+const OPEN_ASSET_CORS_HEADERS = {
   "Access-Control-Allow-Origin": PAGES_ORIGIN,
   "Access-Control-Allow-Methods": "GET, OPTIONS",
 };
 
-function assetError(payload, status, cache = "no-store") {
+function openAssetError(payload, status, cache = "no-store") {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "Content-Type": "application/json", "Cache-Control": cache, ...ASSET_CORS_HEADERS },
+    headers: { "Content-Type": "application/json", "Cache-Control": cache, ...OPEN_ASSET_CORS_HEADERS },
   });
 }
 
-async function handleAsset(request, url, env) {
+async function handleAssetOpen(request, url) {
   if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: { ...ASSET_CORS_HEADERS, "Access-Control-Max-Age": "86400" } });
+    return new Response(null, { status: 204, headers: { ...OPEN_ASSET_CORS_HEADERS, "Access-Control-Max-Age": "86400" } });
   }
-  if (request.method !== "GET") return assetError({ ok: false, error: "method not allowed" }, 405);
+  if (request.method !== "GET") return openAssetError({ ok: false, error: "method not allowed" }, 405);
   const tag = url.searchParams.get("tag") ?? "";
   const name = url.searchParams.get("name") ?? "";
-  if (!ASSET_TAG.test(tag) || !ASSET_NAMES.has(name)) return assetError({ ok: false, error: "bad tag or file name" }, 400);
+  if (!ASSET_TAG.test(tag) || !ASSET_NAMES.has(name)) return openAssetError({ ok: false, error: "bad tag or file name" }, 400);
 
   // A release file never changes under its tag, so a copy kept in Cloudflare's cache answers repeat
   // downloads without asking GitHub again (GitHub rate-limits anonymous downloads from shared IPs).
   const cacheKey = new Request(`https://asset-cache.invalid/${tag}/${name}`);
-  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const cache = edgeCache();
   if (cache) {
     const hit = await cache.match(cacheKey).catch(() => undefined);
     if (hit) return hit;
@@ -431,28 +956,24 @@ async function handleAsset(request, url, env) {
     upstream = await fetchAssetOnce(source);
     // One retry after a short pause when GitHub says too many requests or has a hiccup.
     if (upstream.status === 429 || upstream.status >= 500) {
-      await new Promise((r) => setTimeout(r, ASSET_RETRY_MS));
+      await sleep(ASSET_RETRY_MS);
       upstream = await fetchAssetOnce(source);
     }
-    // Still refused: anonymous downloads from Cloudflare's shared addresses are rate-limited, so ask
-    // through the API with the relay's own token, which has its own, much higher limit.
-    if ((upstream.status === 429 || upstream.status >= 500) && env?.GITHUB_TOKEN) {
-      upstream = await fetchAssetWithToken(tag, name, env.GITHUB_TOKEN);
-    }
+    // No token fallback here: this path answers anyone, so it only ever makes anonymous public downloads.
   } catch {
-    return assetError({ ok: false, error: "GitHub did not answer" }, 502);
+    return openAssetError({ ok: false, error: "GitHub did not answer" }, 502);
   }
   // A missing build or file stays missing for a while; a short cache keeps retries cheap.
-  if (upstream.status === 404) return assetError({ ok: false, error: "no such file" }, 404, "public, max-age=60");
-  if (!upstream.ok) return assetError({ ok: false, error: `GitHub answered ${upstream.status}` }, 502);
+  if (upstream.status === 404) return openAssetError({ ok: false, error: "no such file" }, 404, "public, max-age=60");
+  if (!upstream.ok) return openAssetError({ ok: false, error: `GitHub answered ${upstream.status}` }, 502);
   const length = Number(upstream.headers.get("Content-Length"));
-  if (Number.isFinite(length) && length > MAX_ASSET_BYTES) return assetError({ ok: false, error: "file too large" }, 502);
+  if (Number.isFinite(length) && length > MAX_ASSET_BYTES) return openAssetError({ ok: false, error: "file too large" }, 502);
   const bytes = await upstream.arrayBuffer();
-  if (bytes.byteLength > MAX_ASSET_BYTES) return assetError({ ok: false, error: "file too large" }, 502);
+  if (bytes.byteLength > MAX_ASSET_BYTES) return openAssetError({ ok: false, error: "file too large" }, 502);
   // Release files rarely change, and the uploader hash-checks each one, so a stale copy can fail but never slip in.
   const response = new Response(bytes, {
     status: 200,
-    headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=86400", ...ASSET_CORS_HEADERS },
+    headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=86400", ...OPEN_ASSET_CORS_HEADERS },
   });
   if (cache) await cache.put(cacheKey, response.clone()).catch(() => {});
   return response;
@@ -462,26 +983,223 @@ function fetchAssetOnce(source) {
   return fetch(source, { headers: { "User-Agent": "scourge-results-relay" }, redirect: "follow" });
 }
 
-// The release's asset list, then that asset's bytes, both through api.github.com with the token.
-async function fetchAssetWithToken(tag, name, token) {
-  const headers = { "User-Agent": "scourge-results-relay", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28" };
-  const release = await fetch(`https://api.github.com/repos/${ASSET_REPOSITORY}/releases/tags/${tag}`, {
-    headers: { ...headers, Accept: "application/vnd.github+json" },
-  });
-  if (!release.ok) return release;
-  const asset = ((await release.json()).assets ?? []).find((a) => a && a.name === name);
-  if (!asset) return new Response(null, { status: 404 });
-  // The API answers with a redirect to a signed download address. Follow it by hand, without the
-  // token, so the token only ever goes to api.github.com.
-  const pointer = await fetch(`https://api.github.com/repos/${ASSET_REPOSITORY}/releases/assets/${asset.id}`, {
-    headers: { ...headers, Accept: "application/octet-stream" },
-    redirect: "manual",
-  });
-  const location = pointer.headers.get("Location");
-  if (pointer.status >= 300 && pointer.status < 400 && location) {
-    return fetch(location, { headers: { "User-Agent": "scourge-results-relay" }, redirect: "follow" });
+
+const fileError = (status) => (status === 404
+  ? { error: "no such file", status: 404 }
+  : status === 413 ? { error: "file too large", status: 502 } : { error: "GitHub did not answer", status: 502 });
+
+async function handleAsset(request, url, env) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: { ...ASSET_CORS_HEADERS, "Access-Control-Max-Age": "86400" } });
   }
-  return pointer;
+  if (request.method !== "GET") return assetError({ ok: false, error: "method not allowed" }, 405);
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return assetError({ ok: false, error: auth.error }, auth.status);
+  if (!env.GITHUB_TOKEN) return assetError({ ok: false, error: "relay not configured" }, 500);
+  const asked = url.searchParams.get("tag") ?? "";
+  const name = url.searchParams.get("name") ?? "";
+  if ((asked !== "latest" && !ASSET_TAG.test(asked)) || !ASSET_NAMES.has(name)) {
+    return assetError({ ok: false, error: "bad tag or file name" }, 400);
+  }
+  let tag = asked;
+  if (asked === "latest") {
+    const latest = await latestTag(env);
+    if (!latest) return assetError({ ok: false, error: "GitHub did not answer" }, 502);
+    if (!latest.tag || !ASSET_TAG.test(latest.tag)) return assetError({ ok: false, error: "no latest build" }, 404);
+    tag = latest.tag;
+  }
+  const got = await cachedReleaseAsset(env, tag, name, MAX_ASSET_BYTES);
+  if (!got.bytes) {
+    const { error, status } = fileError(got.status);
+    return assetError({ ok: false, error }, status);
+  }
+  // Private: browsers may keep it, shared caches may not. "latest" can change, so it is checked every time.
+  return new Response(got.bytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": asked === "latest" ? "private, no-cache" : "private, max-age=86400",
+      "X-Build-Tag": tag,
+      ...ASSET_CORS_HEADERS,
+    },
+  });
+}
+
+async function handleBuilds(request, env) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: API_CORS_HEADERS });
+  if (request.method !== "GET") return noStoreJson({ ok: false, error: "method not allowed" }, 405, API_CORS_HEADERS);
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status, API_CORS_HEADERS);
+  if (!env.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500, API_CORS_HEADERS);
+  const [releases, latest, fullText] = await Promise.all([
+    releaseList(env), latestTag(env), repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES),
+  ]);
+  if (!releases) return noStoreJson({ ok: false, error: "GitHub did not answer" }, 502, API_CORS_HEADERS);
+  let fullBuilds = null;
+  try {
+    fullBuilds = fullText === null ? null : JSON.parse(fullText);
+  } catch {
+    fullBuilds = null;
+  }
+  return noStoreJson({ ok: true, latest: latest?.tag ?? null, releases, full_builds: fullBuilds }, 200, API_CORS_HEADERS);
+}
+
+const MANIFEST_FILES = { windows: "uploader.json", mac: "mac-uploader.json" };
+
+// { version, sha256 } from the app's manifest on main, or null.
+async function readManifest(env, app) {
+  const text = await repoText(env, MANIFEST_FILES[app], MAX_JSON_FILE_BYTES);
+  if (text === null) return null;
+  try {
+    const { version, sha256 } = JSON.parse(text) ?? {};
+    if (typeof version !== "string" || !UPLOADER_VERSION.test(version)) return null;
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+    return { version, sha256 };
+  } catch {
+    return null;
+  }
+}
+
+async function handleManifest(request, url, env) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: API_CORS_HEADERS });
+  if (request.method !== "GET") return noStoreJson({ ok: false, error: "method not allowed" }, 405, API_CORS_HEADERS);
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status, API_CORS_HEADERS);
+  if (!env.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500, API_CORS_HEADERS);
+  const app = url.searchParams.get("app");
+  if (!Object.hasOwn(MANIFEST_FILES, app ?? "")) return noStoreJson({ ok: false, error: "app must be windows or mac" }, 400, API_CORS_HEADERS);
+  const manifest = await readManifest(env, app);
+  if (!manifest) return noStoreJson({ ok: false, error: "manifest unreadable" }, 502, API_CORS_HEADERS);
+  return noStoreJson({ ok: true, ...manifest, download: `/download?app=${app}` }, 200, API_CORS_HEADERS);
+}
+
+async function sha256Hex(bytes) {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleDownload(request, url, env) {
+  if (request.method !== "GET") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  if (!env.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
+  const app = url.searchParams.get("app");
+  if (!Object.hasOwn(MANIFEST_FILES, app ?? "")) return noStoreJson({ ok: false, error: "app must be windows or mac" }, 400);
+  const manifest = await readManifest(env, app);
+  if (!manifest) return noStoreJson({ ok: false, error: "manifest unreadable" }, 502);
+
+  let got;
+  let filename;
+  let type;
+  if (app === "windows") {
+    filename = "ScourgeUploader.ps1";
+    type = "application/octet-stream";
+    // Kept by hash, and only when the bytes match the manifest, so the cache can't serve a mismatched script.
+    const cache = edgeCache();
+    const cacheKey = new Request(`https://download-cache.invalid/windows/${manifest.sha256}`);
+    const hit = cache ? await cache.match(cacheKey).catch(() => undefined) : undefined;
+    if (hit) {
+      got = { bytes: await hit.arrayBuffer() };
+    } else {
+      got = await repoFile(env, filename, MAX_SCRIPT_BYTES);
+      if (got.bytes && cache && (await sha256Hex(got.bytes)) === manifest.sha256) {
+        await cache.put(cacheKey, new Response(got.bytes, { headers: { "Cache-Control": "public, max-age=86400" } })).catch(() => {});
+      }
+    }
+  } else {
+    filename = MAC_ZIP;
+    type = "application/zip";
+    got = await cachedReleaseAsset(env, `mac-uploader-${manifest.version}`, MAC_ZIP, MAX_MAC_ZIP_BYTES);
+  }
+  if (!got.bytes) {
+    const { error, status } = fileError(got.status);
+    return noStoreJson({ ok: false, error }, status);
+  }
+  return new Response(got.bytes, {
+    status: 200,
+    headers: {
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+// Public: the teammate installer. It holds no secret and asks for the team password itself.
+async function handleInstallScript(request, env) {
+  if (request.method !== "GET" && request.method !== "HEAD") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
+  if (env?.LIMITER_READ) {
+    const { success } = await env.LIMITER_READ.limit({ key: clientIp(request) });
+    if (!success) return noStoreJson({ ok: false, error: "too many tries, try again in a minute" }, 429);
+  }
+  if (!env?.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
+  const text = await repoText(env, "install.ps1", MAX_SCRIPT_BYTES);
+  if (text === null) return noStoreJson({ ok: false, error: "GitHub did not answer" }, 502);
+  return new Response(request.method === "HEAD" ? null : text, {
+    status: 200,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" },
+  });
+}
+
+/* ---------- the hosted web app ---------- */
+
+// Exactly these files are served without signing in: the partner page and what it needs to draw.
+const PUBLIC_FILES = new Set([
+  "/partner.html", "/partner.js", "/partnerdata.js", "/mapdata.js", "/map.html", "/styles.css", "/manifest.webmanifest",
+]);
+const PUBLIC_PREFIX = "/icons/";
+
+// The decoded path, or null for anything never served: the web tests, web/package.json, hidden files, dot
+// segments, empty segments and backslashes (checked after decoding, so %2F and %5C tricks fail too).
+function staticPath(url) {
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  // One decode only: a path that still has a % in it (a double-encoded %252e, say) is refused, not decoded again.
+  if (path.includes("%") || /[\\\0]/.test(path) || /\/\.|\/\//.test(path)) return null;
+  const lower = path.toLowerCase();
+  if (lower === "/package.json" || lower === "/test" || lower.startsWith("/test/") || lower.includes("node_modules")) return null;
+  return path;
+}
+
+const isPublicFile = (path) => PUBLIC_FILES.has(path) || (path.startsWith(PUBLIC_PREFIX) && path.length > PUBLIC_PREFIX.length);
+
+function wantsHtml(request, path) {
+  return (request.headers.get("Accept") ?? "").includes("text/html") || path.endsWith(".html") || path.endsWith("/");
+}
+
+// Asks web/ for the decoded path that was checked, never the raw one, so the check and the fetch see the same path.
+function fetchFromAssets(request, env, url, path) {
+  const target = new URL(url.origin);
+  target.pathname = path.endsWith("/") ? `${path}index.html` : path;
+  return env.ASSETS.fetch(new Request(target.toString(), { method: request.method, headers: request.headers }));
+}
+
+async function handleStatic(request, env, url) {
+  if (!env?.ASSETS) return jsonResponse({ ok: false, error: "not found" }, 404);
+  const path = staticPath(url);
+  if (path === null) return jsonResponse({ ok: false, error: "not found" }, 404);
+  const reading = request.method === "GET" || request.method === "HEAD";
+  if (path === "/partner") return Response.redirect(new URL(`/partner.html${url.search}`, url.origin).toString(), 302);
+  if (isPublicFile(path)) {
+    if (!reading) return jsonResponse({ ok: false, error: "method not allowed" }, 405);
+    return fetchFromAssets(request, env, url, path);
+  }
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) {
+    if (auth.status === 401 && reading && wantsHtml(request, path)) return loginPageResponse();
+    return noStoreJson({ ok: false, error: auth.status === 401 ? "sign in first" : auth.error }, auth.status);
+  }
+  if (!reading) return jsonResponse({ ok: false, error: "method not allowed" }, 405);
+  const upstream = await fetchFromAssets(request, env, url, path);
+  const response = new Response(upstream.body, upstream);
+  const html = (response.headers.get("Content-Type") ?? "").includes("text/html") || path.endsWith(".html") || path.endsWith("/");
+  response.headers.set("Cache-Control", html ? "no-store" : "private, no-cache");
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  return response;
 }
 
 /* ---------- alliance partners ---------- */
@@ -514,7 +1232,47 @@ async function loadPartners(env) {
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.teams)) return [];
   return parsed.teams.filter((t) => t && typeof t.name === "string" && typeof t.code === "string" && t.code &&
     typeof t.build === "string" && typeof t.added === "string").slice(0, MAX_PARTNERS)
-    .map(({ name, code, build, added }) => ({ name, code, build, added }));
+    .map(({ name, code, build, added, routes }) => ({ name, code, build, added, routes: storedRoutes(routes) }));
+}
+
+// No list means a team saved before lists existed: the default. Anything else that isn't a list sees nothing.
+function storedRoutes(routes) {
+  if (routes === undefined) return [...DEFAULT_PARTNER_ROUTES];
+  if (!Array.isArray(routes)) return [];
+  return [...new Set(routes.filter((id) => typeof id === "string" && ROUTE_ID.test(id)))].slice(0, MAX_PARTNER_ROUTES);
+}
+
+// A sent list of route ids, or null when it is not one. Ids the latest build doesn't have are fine: a later
+// build may have them.
+function sentRoutes(routes) {
+  if (!Array.isArray(routes) || routes.length > MAX_PARTNER_ROUTES) return null;
+  if (!routes.every((id) => typeof id === "string" && ROUTE_ID.test(id))) return null;
+  return [...new Set(routes)];
+}
+
+const cleanRouteName = (name) => (typeof name === "string"
+  ? [...name.replace(/[\p{Cc}\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, "").replace(/\s+/g, " ").trim()]
+    .slice(0, ROUTE_NAME_MAX).join("").trim()
+  : "");
+
+// Every route in the newest prediction, for the owner's checkboxes. Empty when nothing usable is stored.
+async function routeChoices(env) {
+  let sim;
+  try {
+    sim = JSON.parse((await env.MAP.get("sim/latest")) ?? "null");
+  } catch {
+    return [];
+  }
+  if (!sim || !Array.isArray(sim.routes)) return [];
+  const seen = new Set();
+  const choices = [];
+  for (const route of sim.routes) {
+    if (!route || typeof route.id !== "string" || !ROUTE_ID.test(route.id) || seen.has(route.id)) continue;
+    seen.add(route.id);
+    choices.push({ id: route.id, name: cleanRouteName(route.name) || route.id });
+    if (choices.length >= MAX_ROUTE_CHOICES) break;
+  }
+  return choices;
 }
 
 function savePartners(env, teams) {
@@ -527,22 +1285,36 @@ async function cleanPartner(payload, env, teams) {
   const name = cleanTeamName(payload.name);
   if (!name || charCount(name) > PARTNER_NAME_MAX) return { error: `team name must be 1 to ${PARTNER_NAME_MAX} characters` };
   const code = normalCode(payload.code);
-  if (charCount(code) < PARTNER_CODE_MIN || charCount(code) > PARTNER_CODE_MAX) {
+  const same = (t) => t.name.toLowerCase() === name.toLowerCase();
+  // Before lockdown, resending a team's unchanged password is fine even when it is shorter than today's minimum.
+  // In lockdown a short one no longer opens anything, so it has to be replaced.
+  const unchanged = !lockdownOn(env) && teams.some((t) => same(t) && t.code === code);
+  if ((charCount(code) < PARTNER_CODE_MIN && !unchanged) || charCount(code) > PARTNER_CODE_MAX) {
     return { error: `password must be ${PARTNER_CODE_MIN} to ${PARTNER_CODE_MAX} characters` };
   }
   // It travels in a header, which only carries plain characters.
   if (!/^[\x20-\x7e]+$/.test(code)) return { error: "password can only use plain letters, numbers and symbols" };
-  if (code === normalCode(env.TEAM_CODE) || (env.INGEST_TOKEN && code === normalCode(env.INGEST_TOKEN))) {
-    return { error: "password can't be the team code" };
+  // A partner password can never be one that opens anything else. Every secret is compared, on hashes and with
+  // no early exit, and the answer never says which one matched, so this can't be used to test password guesses.
+  if (await matchesSecret(code, [env.TEAM_CODE, env.INGEST_TOKEN, env.UPLOADER_PASSWORD])) {
+    return { error: "choose a different password" };
   }
-  const same = (t) => t.name.toLowerCase() === name.toLowerCase();
+  // Nor the team's own name, or the name with a few characters added ("ironlions1"): too easy to guess.
+  const bareName = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const bareCode = code.replace(/[^a-z0-9]/g, "");
+  if (bareName && bareCode.includes(bareName) && bareCode.length <= bareName.length + 4) {
+    return { error: "choose a different password" };
+  }
   if (teams.some((t) => !same(t) && t.code === code)) return { error: "another team already has that password" };
   const build = payload.build;
   if (build !== "latest") {
     if (typeof build !== "string" || !RELEASE_TAG.test(build)) return { error: "build must be a release tag or latest" };
     if ((await env.MAP.get(`sim/${build}`)) === null) return { error: "that build has no stored prediction" };
   }
-  return { team: { name, code, build } };
+  if (payload.routes === undefined) return { team: { name, code, build } };
+  const routes = sentRoutes(payload.routes);
+  if (!routes) return { error: `routes must be a list of up to ${MAX_PARTNER_ROUTES} route ids` };
+  return { team: { name, code, build, routes } };
 }
 
 async function handlePartners(request, env, url) {
@@ -553,20 +1325,27 @@ async function handlePartners(request, env, url) {
     return partnersResponse({ ok: false, error: "method not allowed" }, 405);
   }
   // Before the code check, so this also slows guessing the team code. Changes get the stricter limit.
-  const limiter = request.method === "GET" ? env?.LIMITER_READ : env?.LIMITER;
+  // In lockdown reads need only the session token; changes still get the send limit, before anything is
+  // compared, so a stolen token can't try passwords against the secrets at server speed.
+  const locked = lockdownOn(env);
+  const limiter = locked ? (request.method === "GET" ? null : env?.LIMITER) : request.method === "GET" ? env?.LIMITER_READ : env?.LIMITER;
   if (limiter) {
-    const { success } = await limiter.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const key = locked ? `partners:${ipKey(request)}` : request.headers.get("CF-Connecting-IP") || "unknown";
+    const { success } = await limiter.limit({ key });
     if (!success) return partnersResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
-  if (!env?.TEAM_CODE || !env?.MAP) {
+  if (!teamSecret(env) || !env?.MAP) {
     return partnersResponse({ ok: false, error: "relay not configured" }, 500);
   }
-  if (!sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE)) {
-    return partnersResponse({ ok: false, error: "wrong team code" }, 401);
-  }
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return partnersResponse({ ok: false, error: auth.error }, auth.status);
 
   const teams = await loadPartners(env);
-  if (request.method === "GET") return partnersResponse({ ok: true, teams }, 200);
+  if (request.method === "GET") {
+    // In lockdown a password shorter than today's minimum no longer opens /partner/map: flag it for the owner.
+    const listed = locked ? teams.map((t) => (charCount(t.code) < PARTNER_CODE_MIN ? { ...t, needs_new_password: true } : t)) : teams;
+    return partnersResponse({ ok: true, teams: listed, route_choices: await routeChoices(env) }, 200);
+  }
 
   if (request.method === "DELETE") {
     const name = cleanTeamName(url.searchParams.get("name"));
@@ -591,8 +1370,9 @@ async function handlePartners(request, env, url) {
   if (index < 0 && teams.length >= MAX_PARTNERS) {
     return partnersResponse({ ok: false, error: `the list holds up to ${MAX_PARTNERS} teams, remove one first` }, 400);
   }
-  // An update keeps when the team was first added.
-  const saved = { ...team, added: index < 0 ? new Date().toISOString() : teams[index].added };
+  // An update keeps when the team was first added, and its routes unless new ones were sent.
+  const routes = team.routes ?? (index < 0 ? [...DEFAULT_PARTNER_ROUTES] : teams[index].routes);
+  const saved = { ...team, routes, added: index < 0 ? new Date().toISOString() : teams[index].added };
   const next = index < 0 ? [...teams, saved] : teams.map((t, i) => (i === index ? saved : t));
   await savePartners(env, next);
   return partnersResponse({ ok: true, teams: next }, index < 0 ? 201 : 200);
@@ -604,6 +1384,18 @@ async function digest(text) {
 
 // Which team this code belongs to, or null. Every stored code is checked, with no early exit, and hashes are
 // compared so every comparison takes the same time whatever the codes' lengths.
+async function matchesSecret(code, secrets) {
+  const mine = await digest(code);
+  let difference = 1;
+  for (const secret of secrets) {
+    const theirs = await digest(typeof secret === "string" && secret ? normalCode(secret) : "\u0000unset");
+    let diff = 0;
+    for (let i = 0; i < mine.length; i += 1) diff |= mine[i] ^ theirs[i];
+    difference &= diff === 0 ? 0 : 1;
+  }
+  return difference === 0;
+}
+
 async function matchPartner(given, teams) {
   const mine = await digest(normalCode(given));
   let found = null;
@@ -619,15 +1411,18 @@ async function matchPartner(given, teams) {
 const isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
 const numberOrNull = (v) => (isFiniteNumber(v) ? v : null);
 
-// One match auton route, rebuilt from the fields the map draws. Anything else on it is dropped. Null when it is
-// not a match auton route or not the expected shape.
-function cleanMatchRoute(route) {
+// One route the team may see, rebuilt from the fields the map draws. Anything else on it (slot, label, plans,
+// recorded data) is dropped. Null when the team may not see it or it is not the expected shape.
+function cleanPartnerRoute(route, allowed) {
   if (!route || typeof route !== "object" || Array.isArray(route)) return null;
-  if (!MATCH_ROUTE_IDS.has(route.id)) return null;
-  if (route.slot !== null && route.slot !== undefined) return null;
-  if (route.field !== undefined && route.field !== "override") return null;
-  const side = route.id.slice(-1);
-  if (route.side !== undefined && route.side !== side) return null;
+  if (typeof route.id !== "string" || !ROUTE_ID.test(route.id) || !allowed.has(route.id)) return null;
+  // An id ending in -L or -R names its side, and a route that says otherwise is not trusted.
+  const fromId = /-([LR])$/.exec(route.id)?.[1] ?? null;
+  if (fromId && route.side !== undefined && route.side !== fromId) return null;
+  const side = fromId ?? (route.side === "L" || route.side === "R" ? route.side : null);
+  // Only routes on the Override field: a Pinnacle (RECF) route drawn on it would be wrong. Skills routes are on
+  // the Override field and are marked "skills" by sim_export.py, so they pass.
+  if (route.field !== undefined && route.field !== "override" && route.field !== "skills") return null;
   if (!Array.isArray(route.samples) || route.samples.length < 2 || route.samples.length > MAX_ROUTE_SAMPLES) return null;
   if (route.events !== undefined && (!Array.isArray(route.events) || route.events.length > MAX_ROUTE_EVENTS)) return null;
   const samples = [];
@@ -646,11 +1441,12 @@ function cleanMatchRoute(route) {
     });
   }
   const total = isFiniteNumber(route.total_ms) && route.total_ms > 0 ? route.total_ms : null;
-  return { id: route.id, name: "AWP", side, total_ms: total, samples, events };
+  return { id: route.id, name: cleanRouteName(route.name) || route.id, side, total_ms: total, samples, events };
 }
 
 // What a partner may see of a stored prediction. Fails closed: anything unreadable gives no routes, never the blob.
-function partnerView(text, tag) {
+function partnerView(text, tag, allowedIds = []) {
+  const allowed = new Set(allowedIds);
   const empty = { tag: null, build: null, generated: null, routes: [] };
   if (typeof text !== "string") return empty;
   let sim;
@@ -664,7 +1460,7 @@ function partnerView(text, tag) {
   const seen = new Set();
   const routes = [];
   for (const route of sim.routes) {
-    const clean = cleanMatchRoute(route);
+    const clean = cleanPartnerRoute(route, allowed);
     if (clean && !seen.has(clean.id)) {
       seen.add(clean.id);
       routes.push(clean);
@@ -686,20 +1482,26 @@ async function handlePartnerMap(request, env) {
   if (request.method !== "GET") {
     return partnerResponse({ ok: false, error: "method not allowed" }, 405);
   }
+  // Every attempt counts, before the compare (about 30 per minute per address). In lockdown the key is
+  // partner:<ip>, so it never shares a count with anything else.
   if (env?.LIMITER_READ) {
-    const { success } = await env.LIMITER_READ.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const { success } = await env.LIMITER_READ.limit({ key: lockdownOn(env) ? `partner:${ipKey(request)}` : ip });
     if (!success) return partnerResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!env?.MAP) {
     return partnerResponse({ ok: false, error: "relay not configured" }, 500);
   }
   const team = await matchPartner(request.headers.get("X-Partner-Code") ?? "", await loadPartners(env));
-  if (!team) return partnerResponse({ ok: false, error: "wrong password" }, 401);
+  // In lockdown a stored password shorter than today's minimum opens nothing until the owner replaces it.
+  if (!team || (lockdownOn(env) && charCount(team.code) < PARTNER_CODE_MIN)) {
+    return partnerResponse({ ok: false, error: "wrong password" }, 401);
+  }
 
   const pinned = team.build !== "latest" && RELEASE_TAG.test(team.build) ? team.build : null;
   if (team.build !== "latest" && !pinned) return partnerResponse({ ok: true, team: team.name, ...partnerView(null, null) }, 200);
   const text = await env.MAP.get(pinned ? `sim/${pinned}` : "sim/latest");
-  return partnerResponse({ ok: true, team: team.name, ...partnerView(text, pinned) }, 200);
+  return partnerResponse({ ok: true, team: team.name, ...partnerView(text, pinned, team.routes) }, 200);
 }
 
 // The web uploader posts results from the Pages origin, so every answer here carries the CORS headers and the
@@ -729,6 +1531,12 @@ async function handleResults(request, env) {
   }
   if (!env?.GITHUB_TOKEN) {
     return resultsResponse({ ok: false, error: "relay not configured" }, 500);
+  }
+  // In lockdown only someone with the password can send. Before it, anyone can, as before.
+  const locked = lockdownOn(env);
+  if (locked) {
+    const auth = await teamAuth(request, env);
+    if (!auth.ok) return resultsResponse({ ok: false, error: auth.error }, auth.status);
   }
 
   const bodyRead = await readRequestBody(request);
@@ -781,7 +1589,8 @@ async function handleResults(request, env) {
   }
 
   // Only the relay sets the label: a sender can only earn it with the team code, and a wrong code still files.
-  const onMap = Boolean(env.TEAM_CODE) && sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE);
+  // In lockdown every send got past the password, so every send is labelled.
+  const onMap = locked || (Boolean(env.TEAM_CODE) && sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE));
   const labels = onMap ? { labels: [TEAM_LABEL] } : {};
 
   const numbers = [];
@@ -818,19 +1627,66 @@ async function handleResults(request, env) {
   return resultsResponse({ ok: true, issues: numbers, on_map: allLabelled }, 201);
 }
 
+// The routes added with the lockdown. Before UPLOADER_PASSWORD is set they answer 503.
+const LOCKDOWN_ROUTES = new Set(["/login", "/logout", "/session", "/builds", "/manifest", "/download", "/install.ps1"]);
+
+async function route(request, env, url) {
+  const path = url.pathname;
+  // CI's ingest routes keep working; everything else waits until lockdown is fully set up.
+  if ((lockdownOn(env) || lockdownRequired(env)) && !lockdownConfigured(env) && path !== "/map/recorded" && !path.startsWith("/map/sim/")) {
+    return noStoreJson({ ok: false, error: "not configured" }, 500);
+  }
+  if (path === "/map") return handleMap(request, env, url);
+  if (path === "/partners") return handlePartners(request, env, url);
+  if (path === "/partner/map") return handlePartnerMap(request, env);
+  if (path === "/map/recorded") return handleRecorded(request, env);
+  if (path.startsWith("/map/sim/")) {
+    let tag;
+    try {
+      tag = decodeURIComponent(path.slice("/map/sim/".length));
+    } catch {
+      return jsonResponse({ ok: false, error: "bad build tag" }, 400);
+    }
+    return handleSim(request, env, tag);
+  }
+  if (path === "/plans") return handlePlans(request, env);
+  if (path === "/results") return handleResults(request, env);
+  const locked = lockdownOn(env);
+  if (path === "/asset") return locked ? handleAsset(request, url, env) : handleAssetOpen(request, url);
+  if (LOCKDOWN_ROUTES.has(path)) {
+    if (!locked) return notSetUp();
+    if (path === "/login") {
+      if (request.method === "GET" || request.method === "HEAD") return loginPageResponse();
+      if (request.method === "POST") return handleLogin(request, env);
+      return noStoreJson({ ok: false, error: "method not allowed" }, 405);
+    }
+    if (path === "/logout") return request.method === "POST" ? handleLogout() : noStoreJson({ ok: false, error: "method not allowed" }, 405);
+    if (path === "/session") return handleSession(request, env);
+    if (path === "/builds") return handleBuilds(request, env);
+    if (path === "/manifest") return handleManifest(request, url, env);
+    if (path === "/download") return handleDownload(request, url, env);
+    return handleInstallScript(request, env);
+  }
+  // The hosted web app. Without the assets binding (an older deploy) there is nothing here, as before.
+  if (!env?.ASSETS) return jsonResponse({ ok: false, error: "not found" }, 404);
+  if (!locked) return notSetUp((request.headers.get("Accept") ?? "").includes("text/html"));
+  return handleStatic(request, env, url);
+}
+
+// CORS: the Worker's own origin and the old Pages address (for the move over). A same-origin call needs none;
+// this only makes the answer name the right origin when a browser sends one.
+function withOwnOrigin(request, url, response) {
+  const origin = request.headers.get("Origin");
+  if (origin !== url.origin || !response.headers.has("Access-Control-Allow-Origin")) return response;
+  const copy = new Response(response.body, response);
+  copy.headers.set("Access-Control-Allow-Origin", origin);
+  copy.headers.append("Vary", "Origin");
+  return copy;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/map") return handleMap(request, env, url);
-    if (url.pathname === "/partners") return handlePartners(request, env, url);
-    if (url.pathname === "/partner/map") return handlePartnerMap(request, env);
-    if (url.pathname === "/map/recorded") return handleRecorded(request, env);
-    if (url.pathname.startsWith("/map/sim/")) {
-      return handleSim(request, env, decodeURIComponent(url.pathname.slice("/map/sim/".length)));
-    }
-    if (url.pathname === "/plans") return handlePlans(request, env);
-    if (url.pathname === "/results") return handleResults(request, env);
-    if (url.pathname === "/asset") return handleAsset(request, url, env);
-    return jsonResponse({ ok: false, error: "not found" }, 404);
+    return withOwnOrigin(request, url, await route(request, env, url));
   },
 };

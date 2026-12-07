@@ -11,13 +11,13 @@ Put the latest robot program on the V5 brain from a Windows laptop. You only nee
 1. Open the Start menu, type `PowerShell`, and open **Windows PowerShell**.
 2. Paste this line and press Enter:
 
-```powershell
-irm https://scourge-results.scourge.workers.dev/install.ps1 | iex
-```
+   ```powershell
+   irm https://scourge-results.scourge.workers.dev/install.ps1 | iex
+   ```
 
 3. The installer asks for the **team password**. Type it (nothing shows as you type) and press Enter. Ask the programmer if you do not have it.
 
-The installer checks the password, downloads the official PROS uploader and the Scourge Uploader app, and saves the password for your Windows account so the app does not ask again. It then adds a **Scourge Uploader** shortcut to your Desktop and Start menu and opens the app.
+The installer checks the password, downloads the official PROS uploader and the Scourge Uploader app, and keeps you signed in for your Windows account (it saves a 30-day sign-in, never the password itself), so the app does not ask again until that runs out or the password changes. It then adds a **Scourge Uploader** shortcut to your Desktop and Start menu and opens the app.
 
 ## Update the uploader
 
@@ -32,7 +32,7 @@ There is a Mac version with the same features (uploading, Robot tests, and self-
 1. Ask the programmer for `ScourgeUploader-mac.zip` and double-click it.
 2. Drag **Scourge Uploader** into your Applications folder and open it.
 3. The first time, macOS may say it can't check the app. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
-4. The app asks for the **team password** when it opens. Type it once and the app keeps it. If the password changes, the app asks again. To forget it, choose **Robot > Sign Out**.
+4. The app asks for the **team password** when it opens. Type it once and the app keeps you signed in (it saves a 30-day sign-in, never the password). If the password changes, the app asks again. To forget it, choose **Robot > Sign Out**.
 
 After that, clicking **Get Latest** also updates the Mac app when a newer one is published. On a Mac, buttons use title case (**Get Latest**, **Upload to Robot**, **Put Tester on Robot**), and **Robot Tests** is a section you open below the status line.
 
@@ -60,7 +60,7 @@ Once you are signed in, the Route Map tab has a **Share with an Alliance Partner
 ```text
 40217S Scourge match auton
 https://scourge-results.scourge.workers.dev/partner.html
-Password: archive
+Password: tidewater
 ```
 
 The partner opens the link on a phone or laptop and types the password. They see only the predicted paths of the routes you ticked for their team, in the same field map, with play and scrub. If you ticked more than one, a drop-down lets them switch. They can't see recorded runs, plans, other routes, other builds, or the team password, and the page has no uploader. The server sends only the ticked routes, so none of the rest ever reaches their phone.
@@ -222,7 +222,7 @@ The robot source code is private. Each time the programmer pushes to the main br
 
 **Get latest code** first checks for a newer uploader (see [Update the uploader](#update-the-uploader)). Then it downloads the newest release, plus the last three full builds, and, when a release lists SHA-256 hashes, checks each file before using it. The full builds come from `full-builds.json` on this repository's main branch. If it cannot be read, the app uses the copy it saved last time; if there is none, it fetches only the newest build and removes nothing. To mark a full build, add its tag and a short note to `full-builds.json` on main; the order of the entries does not matter. Nothing is built on your laptop. **Upload to robot** hands those files to the official PROS command line tool, pros-cli 3.5.6.
 
-The web version is in `web/`. The relay Worker (`relay/`) serves it behind the team password, and `.github/workflows/deploy-relay.yml` deploys it, so the web app and the server it talks to share one address. GitHub Pages is no longer used. Every call goes to that same server (`/builds`, `/asset`, `/map`, `/plans`, `/results`, `/partners`), signed in by a session cookie, and **Older Build...** lists builds from `/builds` and downloads them through `/asset`. A separate workflow (`.github/workflows/publish-web.yml`) only runs the web tests. Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the match auton and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
+The web version is in `web/`. The relay Worker (`relay/`) serves it behind the team password, and `.github/workflows/deploy-relay.yml` deploys it, so the web app and the server it talks to share one address. GitHub Pages is no longer used. Every call goes to that same server (`/builds`, `/asset`, `/map`, `/plans`, `/results`, `/partners`), signed in by a session cookie, and **Older Build...** lists builds from `/builds` and downloads them through `/asset`. A separate workflow (`.github/workflows/publish-web.yml`) only runs the web tests. Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the routes ticked for that partner and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
 
 The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `selected.json` remembers the pick, `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
 

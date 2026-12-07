@@ -52,7 +52,6 @@ jobs:
             echo "::notice::CLOUDFLARE_API_TOKEN is not set, so the relay was tested but not deployed."
             exit 0
           fi
-          # Never upload the web tests or web/package.json as public files. The Worker refuses
-          # them as well; this keeps them off Cloudflare entirely.
-          printf 'test/\npackage.json\nnode_modules/\n.assetsignore\n' > ../web/.assetsignore
+          # web/.assetsignore (committed) keeps the web tests and web/package.json off Cloudflare;
+          # the Worker refuses them as well.
           npx --yes wrangler@4.162.0 deploy

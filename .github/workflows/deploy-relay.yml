@@ -1,0 +1,58 @@
+name: Deploy relay
+
+# Deploys the Cloudflare Worker in relay/, which also serves the web uploader from web/.
+# Runs the relay and web tests first and refuses to deploy if either fails. Without the
+# CLOUDFLARE_API_TOKEN secret it runs the tests, prints a notice and skips the deploy.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'relay/**'
+      - 'web/**'
+      - '.github/workflows/deploy-relay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # GitHub-hosted on purpose: this repo is public, and a public repo never gets a self-hosted runner.
+    # Switch to the runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }} pattern only after the repo is private.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Relay tests
+        working-directory: relay
+        run: npm test
+
+      - name: Web tests
+        run: node --test 'web/test/**/*.test.*'
+
+      - name: Deploy
+        working-directory: relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN is not set, so the relay was tested but not deployed."
+            exit 0
+          fi
+          # Never upload the web tests or web/package.json as public files. The Worker refuses
+          # them as well; this keeps them off Cloudflare entirely.
+          printf 'test/\npackage.json\nnode_modules/\n.assetsignore\n' > ../web/.assetsignore
+          npx --yes wrangler@4.162.0 deploy

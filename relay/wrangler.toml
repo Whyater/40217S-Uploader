@@ -2,7 +2,17 @@ name = "scourge-results"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 
-# Add the secrets with: npx wrangler secret put GITHUB_TOKEN (and TEAM_CODE, INGEST_TOKEN)
+# Add the secrets with: npx wrangler secret put GITHUB_TOKEN (and TEAM_CODE, INGEST_TOKEN).
+# The lockdown switch is a secret too: npx wrangler secret put UPLOADER_PASSWORD. Unset means the old behavior.
+
+# The web uploader, served by this Worker. The Worker runs first on every request, so it decides what needs the
+# password; html_handling "none" keeps paths exact (no automatic redirects between /x and /x.html).
+# The deploy workflow writes web/.assetsignore so web/test and web/package.json are never uploaded.
+[assets]
+directory = "../web"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
 
 # Route map data. Create it with: npx wrangler kv namespace create MAP, then put its id here.
 [[kv_namespaces]]
@@ -25,4 +35,14 @@ namespace_id = "1002"
 
   [ratelimits.simple]
   limit = 30
+  period = 60
+
+# Sign-in attempts in lockdown: about 10 per minute per address at POST /login, counted before the password is
+# compared, right or wrong. The password is checked nowhere else; every other route takes the session token.
+[[ratelimits]]
+name = "LIMITER_LOGIN"
+namespace_id = "1003"
+
+  [ratelimits.simple]
+  limit = 10
   period = 60

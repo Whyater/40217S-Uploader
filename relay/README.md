@@ -1,141 +1,278 @@
 # Results relay
 
-This Cloudflare Worker does five jobs for the uploaders:
+This Cloudflare Worker sits between the uploaders and GitHub. It files robot
+results and route plans as issues, serves the Route Map data, shares chosen
+routes with alliance partners, and passes release files to the uploaders. It
+can also host the web uploader itself and keep everything behind one password.
 
-- `POST /results` accepts robot test results and files them as GitHub issues in
-  the team's data repository. The GitHub token stays in the Worker secret store,
-  so uploaders do not need GitHub accounts.
-- `GET /map` gives the uploaders' Route Map tab its data. It needs the team code.
-- `POST /plans` files a route someone drew on the map as a proposal. It needs the
-  team code. A plan never changes a route, the map data, or robot code.
-- `/partners` and `/partner/map` share the match autonomous prediction with
-  alliance partners, each with their own password.
-- `GET /asset` passes release files to the web uploader, which can't read
-  GitHub's release downloads directly (they send no CORS headers).
+The GitHub token stays in the Worker's secret store, so nobody using an
+uploader needs a GitHub account.
+
+## The lockdown switch
+
+The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
+`npx wrangler secret put UPLOADER_PASSWORD`. Delete it with
+`npx wrangler secret delete UPLOADER_PASSWORD` to go back.
+
+- Unset (or empty) keeps the old behavior. Every route that existed before works
+  exactly as it did: `/asset` needs no code, `/results` files for anyone,
+  `/map`, `/plans` and `/partners` take `X-Team-Code` equal to `TEAM_CODE`, and
+  browsers may call them from `https://whyater.github.io`. The routes added
+  with the lockdown (`/login`, `/logout`, `/session`, `/builds`, `/manifest`,
+  `/download`, `/install.ps1`) and every web app path answer
+  `503 {"ok":false,"error":"not set up"}`. Deploying this code with the secret
+  unset changes nothing for today's users.
+- Set means lockdown. One password, `UPLOADER_PASSWORD`, opens the whole
+  uploader, and it is checked in one place only: `POST /login`. `TEAM_CODE` and
+  the `X-Team-Code` header are not accepted anywhere.
+
+In lockdown, "team auth" means a valid session token, sent either as the
+cookie `scourge_session` (the web app) or in the header
+`X-Scourge-Session: <token>` (the desktop apps and the installer).
+
+## Sign-in and the session token
+
+`POST /login` with `{"code": "<password>"}` answers
+`200 {"ok":true,"session":"<token>","expires":<unix seconds>}` and also sets
+the same token as the cookie `scourge_session`, with
+`Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Strict`. The desktop apps
+keep only the token, never the password, and send it as `X-Scourge-Session`.
+A `401` on any route means the token expired or the password changed: sign in
+again.
+
+The token is `v1.<expiry>.<signature>`, valid for 30 days. The signature is an
+HMAC-SHA256 of
+`v1.<expiry>`, keyed by the SHA-256 of
+`scourge-session-v1:<INGEST_TOKEN>:<UPLOADER_PASSWORD>` (or
+`scourge-session-v1:<UPLOADER_PASSWORD>` when `INGEST_TOKEN` is not set).
+Changing either secret signs everyone out, and there is no extra secret to
+manage. Because the key includes the long random ingest token, a stolen cookie
+can't be used to test password guesses offline. Expired, altered or malformed
+tokens are refused.
+
+A request signed in by the cookie that changes something (`POST`, `PUT`,
+`DELETE`) must also carry an `X-Scourge-Client` header with any value, or it
+gets a `403`. Other sites can make a browser send the cookie, but not a custom
+header. A request using the `X-Scourge-Session` header needs no such check.
+
+Every `POST /login` attempt, right or wrong, counts against `LIMITER_LOGIN`
+(about 10 per minute per address, key `login:<ip>`) before the body is read or
+the password compared. Over the limit the answer is
+`429 {"ok":false,"error":"too many tries"}`, even for the right password, so a
+guesser learns nothing more until the minute is up. Nothing else checks the
+password, and a session token can't be guessed, so ordinary requests with a
+token are never rate limited. Before lockdown the old routes keep their old
+limits and this one is never used.
 
 ## Routes
 
+### Sign-in (lockdown only)
+
+- `GET /login`: the sign-in page. It shows "40217S Scourge" and one password
+  field, and nothing about builds, routes or plans. After signing in it goes to
+  the `next` path (only a path on this site, never `//` or another host).
+- `POST /login`: `200 {ok, session, expires}` with the cookie,
+  `401 {"ok":false,"error":"wrong password"}`, or `429` over the limit.
+- `POST /logout`: `204`, clears the cookie.
+- `GET /session`: `200 {"ok":true,"expires":<unix seconds>}` with team auth,
+  otherwise `401`.
+
+### The web uploader (lockdown only)
+
+The Worker serves `web/` as static files and runs before every request.
+
+- Public, no password: `/partner.html`, `/partner.js`, `/partnerdata.js`,
+  `/mapdata.js`, `/map.html`, `/styles.css`, `/manifest.webmanifest` and
+  `/icons/*`. `/partner` redirects to `/partner.html`.
+- Everything else needs team auth. Without it, a page view (the browser asks
+  for HTML, or the path ends in `.html` or `/`) gets the sign-in page in place,
+  and any other file a `401`. `/` serves `index.html`.
+- `web/test/`, `web/package.json`, hidden files and odd paths (dot segments,
+  encoded slashes or backslashes) are a `404` even when signed in.
+- Signed-in pages are sent with `Cache-Control: no-store`, other files with
+  `private, no-cache`, so no shared cache keeps them.
+
+### Builds and app downloads (lockdown only, team auth)
+
+All of these read GitHub through `api.github.com` with `GITHUB_TOKEN`, so they
+keep working once the Uploader repository is private.
+
+- `GET /builds`: `{ok, latest, releases, full_builds}`. `releases` holds the
+  robot build releases only (tags like `build-620-48db8c6`), newest first, up to
+  1000, drafts skipped, each as `{tag, name, published_at}` with no release
+  notes. `latest` is the tag GitHub marks Latest when it is a robot build, or
+  null. `full_builds` is `full-builds.json` from main, or null.
+- `GET /asset?tag=<tag|latest>&name=<file>`: one release file. `tag=latest`
+  means the Latest release, and the answer names the tag it used in
+  `X-Build-Tag`. `name` must be one of the release files (`release.json`, the
+  hot, cold and project files for each mode, and the tester's three). A bad tag
+  or name is a `400`, a missing file a `404`, a GitHub failure or a file over
+  8 MB a `502`.
+- `GET /manifest?app=windows|mac`: `{ok, version, sha256, download}` from
+  `uploader.json` or `mac-uploader.json` on main. `download` is
+  `/download?app=windows` or `/download?app=mac`.
+- `GET /download?app=windows`: `ScourgeUploader.ps1` from main, byte for byte,
+  so its SHA-256 matches `uploader.json` (up to 2 MB).
+- `GET /download?app=mac`: `ScourgeUploader-mac.zip` from the release
+  `mac-uploader-<version>`, where the version comes from `mac-uploader.json`
+  (up to 20 MB).
+
+Release files are fetched as `GET /repos/{owner}/{repo}/releases/assets/{id}`
+with `Accept: application/octet-stream`. GitHub answers with a redirect to a
+signed download address, which the relay follows by hand without the
+`Authorization` header, so the token only ever goes to `api.github.com`.
+
+Short answers (the build list, Latest, manifests, `full-builds.json`) are kept
+for about 60 seconds. Release files are kept for a day under their tag. Note
+that Cloudflare's cache does nothing on a `workers.dev` address, so there the
+60 second copies are kept in the Worker's memory instead, per instance. The
+cached copies are only read after the password check.
+
+### Installer (lockdown only, public)
+
+- `GET /install.ps1`: `install.ps1` from main as plain text, for
+  `irm https://scourge-results.scourge.workers.dev/install.ps1 | iex`. It holds
+  no secret; it asks for the password itself. Limited to about 30 reads per
+  minute per address.
+
+### Results and plans
+
 - `POST /results`, with an `X-Scourge-Client` header: files the results as one or
-  more issues. With the right `X-Team-Code` header the relay also adds the `team`
-  label and answers `on_map: true`. A wrong or missing code still files, with no
-  label and `on_map: false`. Senders can't set labels themselves.
-- `OPTIONS /results`: CORS preflight. The browser may only send results from
-  `https://whyater.github.io`; every `/results` answer carries the CORS headers
-  so the page can read the error.
-- `GET /map?build=<tag>`, with an `X-Team-Code` header: returns the stored data
-  for that build, and the recorded data.
-- `GET /map`, with an `X-Team-Code` header: same, for the newest published build.
-- `PUT /map/recorded`, with `Authorization: Bearer <INGEST_TOKEN>`: stores the
-  recorded data. The body must be a JSON object, at most 10 MB.
-- `OPTIONS /map`: CORS preflight.
-- `POST /plans`, with `X-Team-Code` and `X-Scourge-Client` headers: files one issue
-  titled `Proposed auto plan: <name>`, labelled `proposed-auto-plan` when the label
-  exists. Answers `201 {ok, issue}`.
-- `OPTIONS /plans`: CORS preflight.
-- `GET /asset?tag=<tag>&name=<file>`: fetches
-  `https://github.com/Whyater/40217S-Uploader/releases/download/<tag>/<file>` and
-  returns it to `https://whyater.github.io`. No code is needed, since releases are
-  public, and the web uploader checks every file against that build's
-  `release.json`. `tag` must look like `build-432-53fdd69` and `name` must be one
-  of the release files (`release.json`, the hot, cold and project files for each
-  mode, and the tester's three). Anything else is a 400, a missing file a 404, a
-  GitHub failure or a file over 8 MB a 502. A 429 or 5xx from GitHub is retried
-  once, then asked through the GitHub API with the relay's `GITHUB_TOKEN` (the
-  token only goes to api.github.com, never to the download address). A good
-  file is kept in Cloudflare's cache, so repeat downloads don't ask GitHub
-  again (it rate-limits downloads from shared Cloudflare addresses).
-- `OPTIONS /asset`: CORS preflight.
+  more issues in `Whyater/40217S-Robot-Data`.
+  - Unset: anyone can send. With `X-Team-Code` equal to `TEAM_CODE` the relay
+    adds the `team` label and answers `on_map: true`; otherwise the issue is
+    filed unlabelled with `on_map: false`.
+  - Lockdown: a session token is required (`401` without it, including with
+    `X-Team-Code`). Every send is labelled.
+  - Senders can't set labels themselves either way.
+- `POST /plans`, with team auth and `X-Scourge-Client`: files a route someone drew
+  on the map as one issue titled `Proposed auto plan: <name>`, labelled
+  `proposed-auto-plan` when the label exists. Answers `201 {ok, issue}`. A plan
+  never changes a route, the map data, or robot code. It takes at most 200 KB
+  and is rebuilt from the fields it knows, rounded to 2 places. A wrong code is
+  a `401`, a missing client header a `403`, a bad shape a `400`, too large a
+  `413`, and a GitHub failure a `502`. The name and note only appear in the title
+  and inside a JSON code fence, so an `@` in them notifies nobody.
 
-`GET /map` answers `{ok, sim, recorded, recorded_updated, sim_is_latest}`. `sim`
-and `recorded` are null when nothing is stored. A wrong or missing team code gets
-a 401. If the `TEAM_CODE` secret is not set the route answers 500, and never opens
-up. The browser may only call `/map` from
-`https://whyater.github.io`, the web uploader's address.
+### Route Map data
 
-`POST /plans` takes a plan of at most 200 KB and rebuilds it from the fields it
-knows, rounded to 2 places. A wrong or missing team code gets a 401, a missing
-client header a 403, a bad shape a 400, too large a 413, and a GitHub failure a
-502.
-The name and note only appear in the title and inside a JSON code fence, so an `@`
-in them notifies nobody. The browser may only call `/plans` from
-`https://whyater.github.io`.
+- `GET /map?build=<tag>`, with team auth: `{ok, sim, recorded, recorded_updated,
+  sim_is_latest}` for that build. Without `build`, the newest published build.
+  `sim` and `recorded` are null when nothing is stored.
+- `PUT /map/recorded` and `PUT /map/sim/<tag>`, with
+  `Authorization: Bearer <INGEST_TOKEN>`: store the recorded data and a build's
+  prediction (JSON objects, at most 10 MB). Unchanged by the lockdown.
 
-## Alliance partners
+A missing password secret makes these routes answer `500`; they never open up.
+Before lockdown, map reads are limited to about 30 per minute per address.
 
-- `GET /partners`, with `X-Team-Code`: answers `{ok, teams}`, where each team is
-  `{name, code, build, added}`. `code` is that team's password.
-- `POST /partners`, with `X-Team-Code` and a JSON body `{name, code, build}`: adds
-  the team, or updates it when the name is already on the list (case does not
-  matter). `build` is a release tag like `build-70-abc1234` that has a stored
-  prediction, or `latest`. Answers `201` when added, `200` when updated, with the
-  whole list.
-- `DELETE /partners?name=<name>`, with `X-Team-Code`: removes the team. Its
-  password stops working within a minute. Answers `404` if no team has that name.
-- `GET /partner/map`, with `X-Partner-Code`: answers
-  `{ok, team, tag, build, generated, routes}` for the team whose password
-  matches.
-- `OPTIONS /partners` and `OPTIONS /partner/map`: CORS preflight.
+### Alliance partners
+
+- `GET /partners`, with team auth: `{ok, teams, route_choices}`. Each team is
+  `{name, code, build, added, routes}`; `code` is that team's password.
+  `route_choices` lists `{id, name}` for every route in the newest prediction
+  (name cut to 60 characters), or is empty if none is stored.
+- `POST /partners`, with team auth and a JSON body `{name, code, build, routes?}`:
+  adds the team, or updates it when the name is already on the list (case does
+  not matter). `build` is a release tag that has a stored prediction, or
+  `latest`. `routes` is the list of route ids that team may see (up to 30, each
+  1 to 40 of `A-Z a-z 0-9 _ . -`). Ids the newest build doesn't have are allowed,
+  since a later build may have them. Left out on an add, the team gets
+  `["awp-L","awp-R"]`; left out on an update, the team keeps its list. Answers
+  `201` when added, `200` when updated, with the whole list.
+- `DELETE /partners?name=<name>`, with team auth: removes the team. Its
+  password stops working within a minute. `404` if no team has that name.
+- `GET /partner/map`, with `X-Partner-Code`: `{ok, team, tag, build, generated,
+  routes}` for the team whose password matches.
 
 The list is one key in the `MAP` namespace, `partners`:
-`{"version":1,"teams":[{name, code, build, added}]}`. It holds up to 20 teams.
-Names are 1 to 40 characters. Passwords are 4 to 64 plain characters, stored in
-lower case and compared trimmed and in lower case. A password can't be the team
-code or the ingest token, and two teams can't share one. Nothing new is needed in
-`wrangler.toml` or the secrets.
+`{"version":1,"teams":[...]}`. It holds up to 20 teams. Teams saved before route
+lists existed have no `routes` and are treated as `["awp-L","awp-R"]`, which is
+what partners saw before. A stored `routes` that isn't a list gives that team
+no routes.
 
-`/partner/map` only ever sends the match autonomous routes, `awp-L` and `awp-R`,
-rebuilt from the fields the map draws (time, x, y, heading, and the step
-events). Skills, RECF, taught routes, any route id it doesn't know, the recorded
-data, plans and the assumptions are left out on the relay, so they never reach
-the partner's browser. The `commit` field is left out too; the tag carries the
-short hash, which the public releases already show. If the stored prediction is
-missing or not the expected shape, the answer has no routes rather than the
-stored data. A partner
-can't pick a build: they get the one set for their team. Every stored password is
-checked, with no early exit and on SHA-256 hashes so each check takes the same
-time. A wrong or missing password gets `401 {"ok":false,"error":"wrong password"}`
-either way. Partner passwords are not accepted by any other route, and the team
-code is not accepted by `/partner/map`.
+`/partner/map` sends every route in the team's build whose id is on that team's
+list, each rebuilt from the fields the map draws: `{id, name, side, total_ms,
+samples, events}` (time, x, y, heading, and the step events). Partners see the
+route's own name as the simulator writes it (cut to 60 characters). Only routes
+on the Override field are sent: no `field`, `"override"`, or `"skills"` (the
+Skills routes run on the Override field). A Pinnacle route, or any other field,
+is never sent even when its id is on the list. The slot, field,
+label, plans, the recorded data, the assumptions and the `commit` field are left
+out on the relay, so they never reach the partner's browser. If the stored
+prediction is missing or not the expected shape, the answer has no routes. A
+partner can't pick a build: they get the one set for their team.
 
-Reading the list and `/partner/map` share the read limit (about 30 per minute
-from one address). Adding and removing share the send limit (about 10 per
-minute). Both are checked before any code. KV can take up to a minute to show a
-change everywhere, so a removed partner may get in for up to a minute after.
+Every stored partner password is checked, with no early exit and on SHA-256
+hashes so each check takes the same time. A wrong or missing password gets
+`401 {"ok":false,"error":"wrong password"}` either way. A new or changed
+password must be 8 to 64 plain characters; shorter ones saved before that rule
+keep working, and resending a team's unchanged password is accepted. Passwords
+are stored in lower case and compared trimmed and in lower case.
+A partner password can't be `UPLOADER_PASSWORD`, `TEAM_CODE` or
+`INGEST_TOKEN`, and two teams can't share one. Partner passwords are not
+accepted by any other route, and neither the team password nor the session
+cookie is accepted by `/partner/map`.
 
-The relay is deployed by hand. After changing `src/index.js`, run
-`npx wrangler deploy` from `relay/`. The partner routes only work once it has
-been redeployed with them.
+Before lockdown, reading the list and `/partner/map` share the read limit (about
+30 per minute from one address), and adding and removing share the send limit
+(about 10 per minute). In lockdown, `/partner/map` counts every attempt before
+the compare (about 30 per minute per address, key `partner:<ip>`, right or
+wrong), and the list routes need a session token, so they need no limit.
+KV can take up to a minute to show a change everywhere, so a removed partner
+may get in for up to a minute after.
 
-Per-build data is written to the `MAP` namespace with
-`npx wrangler kv key put "sim/<tag>" --binding MAP --remote --path <file>`, not
-over HTTP.
+### CORS
+
+Browsers may call the relay from its own address and, for the move away from
+GitHub Pages, from `https://whyater.github.io`. The hosted web app is on the
+relay's own address, so its calls need no CORS at all.
+
+## Deploying
+
+The workflow `.github/workflows/deploy-relay.yml` deploys on every push to
+`main` that touches `relay/` or `web/`, and by hand. It runs the relay tests and
+the web tests first and stops if either fails. It writes `web/.assetsignore` so
+`web/test/` and `web/package.json` are never uploaded. Without the
+`CLOUDFLARE_API_TOKEN` secret it runs the tests and skips the deploy.
+
+To deploy by hand instead: `npx wrangler deploy` from `relay/`. Per-build data
+can also be written with
+`npx wrangler kv key put "sim/<tag>" --binding MAP --remote --path <file>`.
 
 ## One-time setup
 
 1. Create a free Cloudflare account and install Wrangler.
 2. Run `npx wrangler login`.
-3. Create a fine-grained GitHub token limited to
-   `Whyater/40217S-Robot-Data` with Issues read and write permission.
+3. Create a fine-grained GitHub token for the relay with access to two
+   repositories:
+   - `Whyater/40217S-Robot-Data`: Issues read and write.
+   - `Whyater/40217S-Uploader`: Contents read (Metadata read comes with it).
+     The build list, release files, manifests and app downloads need this once
+     the Uploader repository is private.
 4. Add it to the Worker: `npx wrangler secret put GITHUB_TOKEN`.
 5. Run `npx wrangler kv namespace create MAP` and put the printed id in
    `wrangler.toml`. The id is not a secret.
-6. Add the other two secrets: `npx wrangler secret put TEAM_CODE` and
+6. Add the other secrets: `npx wrangler secret put TEAM_CODE` and
    `npx wrangler secret put INGEST_TOKEN`.
-7. Create the label: `gh label create team -R Whyater/40217S-Robot-Data`.
-8. Create the plans label: `gh label create proposed-auto-plan -R Whyater/40217S-Robot-Data`.
-9. Deploy: `npx wrangler deploy`.
-10. Put the printed Worker URL plus `/results` in `results_url` in
-   `uploader.json` and `mac-uploader.json`.
+7. Create the labels: `gh label create team -R Whyater/40217S-Robot-Data` and
+   `gh label create proposed-auto-plan -R Whyater/40217S-Robot-Data`.
+8. For deploys from GitHub Actions, create a Cloudflare API token from the
+   "Edit Cloudflare Workers" template and add two repository secrets on
+   `Whyater/40217S-Uploader`: `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID` (shown on the Workers overview page).
+9. Deploy: push to `main`, or run `npx wrangler deploy`.
+10. When the apps are ready for it, turn the lockdown on:
+    `npx wrangler secret put UPLOADER_PASSWORD`.
 
 ## Known limits
 
-Anyone who can read the public uploader can post issues to the data repository.
-The relay does not let them read anything from that repository, and without the
-team code their issues don't get the label, so they never reach the map.
-A rate limit keeps that to about 10 sends per minute from one address.
+Before the lockdown, anyone who can read the public uploader can post issues to
+the data repository. The relay does not let them read anything from it, and
+without the team code their issues don't get the label, so they never reach the
+map. A rate limit keeps that to about 10 sends per minute from one address.
 
-A plan has to fit in one 60000-character issue. A drawing near the 3000-point limit
-may not, and gets a 413 asking for fewer points.
+A plan has to fit in one 60000-character issue. A drawing near the 3000-point
+limit may not, and gets a 413 asking for fewer points.
 
-Map reads are limited to about 30 per minute from one address, to slow guessing
-the team code. Cloudflare counts these per location, so both limits are approximate.
+Cloudflare counts rate limits per location, so every limit here is approximate.

@@ -4123,9 +4123,10 @@ function New-RouteMapControls {
     $ui.MapSideL.Tag = 'segment'
     $ui.MapSideR = New-FlatButton 'Right' 0 0 10 10 $false
     $ui.MapSideR.Tag = 'segment'
-    # One line about where the route data came from, (the team password is asked for at startup).
+    # One line about where the route data came from (the team password is asked for at startup).
     $ui.MapCloudNote = New-Label '' 0 0 10 10 $f.Small $c.Muted
     $ui.MapCloudNote.AutoEllipsis = $false
+    $ui.MapSessionsLabel = New-Label 'SESSIONS' 0 0 10 10 $f.Section $c.Muted
     $ui.MapRefresh = New-Object System.Windows.Forms.LinkLabel
     $ui.MapRefresh.Text = 'Refresh'
     $ui.MapRefresh.AutoSize = $true

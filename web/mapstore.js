@@ -5,7 +5,7 @@
 
 const DB = 'scourge-map';
 const STORE = 'files';
-const CLOUD = 'cloud'; // one record: the team code and the last good download
+const CLOUD = 'cloud'; // one record: the last good map download
 const CLOUD_KEY = 'main';
 
 // getIdb is a function so tests can hand in a fake IndexedDB.
@@ -63,6 +63,11 @@ export function createStore(getIdb) {
     }
   }
 
+  async function saveCloud(rec) {
+    const row = { ...rec, key: CLOUD_KEY };
+    await withDb('readwrite', (s) => { s.put(row); }, () => { memoryCloud = row; }, CLOUD);
+  }
+
   const sorted = (rows) => rows.sort((a, b) => a.name.localeCompare(b.name));
 
   return {
@@ -79,18 +84,18 @@ export function createStore(getIdb) {
     async removeFile(name) {
       await withDb('readwrite', (s) => { s.delete(name); }, () => { memory.delete(name); });
     },
-    // The map download: { code, relay, tag, fetched, response } or null. Kept
-    // in one record so the code and the data it unlocked go away together.
+    // The map download: { tag, fetched, response } or null. Sign-in is a session cookie now, so a
+    // record saved by an older version still holding a team code is rewritten without it.
     async loadCloud() {
       const row = await withDb('readonly', (s) => s.get(CLOUD_KEY), () => memoryCloud, CLOUD);
       if (!row) return null;
-      const { key, ...rec } = row;
+      const { key, code, relay, ...rec } = row;
+      if (code !== undefined || relay !== undefined) {
+        try { await saveCloud(rec); } catch { /* the code stays in the old record until the next save */ }
+      }
       return rec;
     },
-    async saveCloud(rec) {
-      const row = { ...rec, key: CLOUD_KEY };
-      await withDb('readwrite', (s) => { s.put(row); }, () => { memoryCloud = row; }, CLOUD);
-    },
+    saveCloud,
     async clearCloud() {
       await withDb('readwrite', (s) => { s.delete(CLOUD_KEY); }, () => { memoryCloud = null; }, CLOUD);
     },

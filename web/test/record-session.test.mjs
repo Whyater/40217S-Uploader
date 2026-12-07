@@ -172,7 +172,7 @@ test('results survive a reload, and a recording cut by a closed page is kept', a
   third.stop();
 });
 
-test('Send Results: guards, the lock after a send, and the team code unlock', async () => {
+test('Send Results: guards, the lock after a send, and a recording the map did not take still counts as sent', async () => {
   const { r, statuses } = recorder();
   await r.send({ version: '1' });
   assert.equal(statuses.at(-1).text, TEXT.noResults);
@@ -185,21 +185,19 @@ test('Send Results: guards, the lock after a send, and the team code unlock', as
   await done;
 
   let posts = 0;
+  const onMap = false;
   const fetchFn = async (url, init) => {
-    if (init.method !== 'POST') return new Response(JSON.stringify({ results_url: 'https://relay.example/results' }));
+    assert.equal(url, '/results');
     posts += 1;
-    return new Response('{"ok":true,"issues":[3],"on_map":false}', { status: 201 });
+    return new Response(`{"ok":true,"issues":[3],"on_map":${onMap}}`, { status: 201 });
   };
   await r.send({ version: '1', fetchFn });
   assert.ok(statuses.some((s) => s.text === TEXT.sending));
   assert.equal(statuses.at(-1).text, TEXT.sentNoMap);
+  assert.equal(r.canSend, false, 'sent is sent, even if the map did not take it');
   await r.send({ version: '1', fetchFn });
   assert.equal(statuses.at(-1).text, TEXT.alreadySent);
-  assert.equal(posts, 1);
-  r.teamCodeSaved('   ');
-  assert.equal(r.canSend, false);
-  r.teamCodeSaved('the-code');
-  assert.equal(r.canSend, true);
+  assert.equal(posts, 1, 'no second issue');
 });
 
 test('controller: the user FIFO is polled, the first reply byte dropped', async () => {

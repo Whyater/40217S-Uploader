@@ -1,10 +1,10 @@
-// The alliance partner page: a password, then our match auton prediction in the route map.
+// The alliance partner page: a password, then the routes 40217S shares with that team in the route map.
 // It loads none of the uploader (no serial, no releases, no team code). The password and the
 // last route it opened are kept on this device, so if the venue connection drops while the page
 // is open, a Refresh keeps showing that route. There is no service worker here, so the page
 // itself can't open with no connection. Sign Out removes both.
 import { acceptHeight } from './mapdata.js';
-import { checkCode, describePartner, fetchPartnerMap, findRelay, localRelay, partnerInput, timeText } from './partnerdata.js';
+import { checkCode, cleanPartnerData, describePartner, fetchPartnerMap, groupRoutes, partnerInput, timeText } from './partnerdata.js';
 
 const KEY = 'scourge-partner';
 const $ = (id) => document.getElementById(id);
@@ -12,10 +12,11 @@ const el = {
   page: $('page'), bar: $('bar'), barDetail: $('bar-detail'), signOut: $('sign-out'),
   lock: $('lock'), form: $('lock-form'), code: $('code'), go: $('go'), goLabel: $('go-label'), hint: $('lock-hint'),
   info: $('info'), infoTitle: $('info-title'), infoDetail: $('info-detail'), refresh: $('refresh'), msgs: $('msgs'),
+  pickRow: $('pick-row'), pick: $('route-pick'),
   none: $('none'), noneRefresh: $('none-refresh'), noneMsgs: $('none-msgs'),
   card: $('card'), frame: $('frame'),
 };
-const S = { code: '', relay: '', data: null, fetched: null, busy: false, frameStarted: false, frameReady: false, shown: false };
+const S = { code: '', data: null, pick: '', fetched: null, busy: false, frameStarted: false, frameReady: false, shown: false };
 const fetchFn = (u, init) => fetch(u, init);
 
 /* ---------- this device's copy ---------- */
@@ -25,14 +26,14 @@ function loadSaved() {
     const r = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (r && typeof r.code === 'string' && checkCode(r.code).ok) {
       S.code = r.code;
-      S.relay = typeof r.relay === 'string' ? r.relay : '';
-      S.data = r.data && Array.isArray(r.data.routes) ? r.data : null;
+      // A copy saved by an older version is cleaned again, the same as a fresh answer.
+      S.data = r.data && Array.isArray(r.data.routes) ? cleanPartnerData(r.data) : null;
       S.fetched = Number.isFinite(r.fetched) ? r.fetched : null;
     }
   } catch { /* nothing saved, or storage is blocked */ }
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify({ code: S.code, relay: S.relay, data: S.data, fetched: S.fetched })); } catch { /* not kept, still shown */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ code: S.code, data: S.data, fetched: S.fetched })); } catch { /* not kept, still shown */ }
 }
 function forget() {
   try { localStorage.removeItem(KEY); } catch { /* nothing to remove */ }
@@ -61,10 +62,39 @@ function showMessages(target, items) {
   }
 }
 
+// "Left and right starts" for a route and its mirror; nothing for a route that has no side (Skills).
 function sidesText(routes) {
-  const ids = routes.map((r) => r.id);
-  if (ids.includes('awp-L') && ids.includes('awp-R')) return 'Left and right starts';
-  return ids.includes('awp-R') ? 'Right start only' : 'Left start only';
+  const sides = new Set(routes.map((r) => (/-([LR])$/.exec(r.id) || [])[1]).filter(Boolean));
+  if (sides.has('L') && sides.has('R')) return 'Left and right starts';
+  if (sides.has('R')) return 'Right start only';
+  return sides.has('L') ? 'Left start only' : '';
+}
+
+// The route the picker has on: its choice if it is still shared, else the first.
+function groups() { return S.data ? groupRoutes(S.data.routes) : []; }
+function picked() {
+  const all = groups();
+  return all.find((g) => g.key === S.pick) || all[0] || null;
+}
+
+// The picker shows only when more than one route is shared.
+function paintPicker() {
+  const all = groups();
+  const now = picked();
+  S.pick = now ? now.key : '';
+  el.pickRow.hidden = all.length < 2;
+  const want = all.map((g) => g.key).join('|');
+  if (el.pick.dataset.keys !== want) {
+    el.pick.textContent = '';
+    for (const g of all) {
+      const o = document.createElement('option');
+      o.value = g.key;
+      o.textContent = g.name;
+      el.pick.appendChild(o);
+    }
+    el.pick.dataset.keys = want;
+  }
+  el.pick.value = S.pick;
 }
 
 function setBusy(on) {
@@ -96,13 +126,14 @@ function show(screen, notice = null) {
   showMessages(el.msgs, screen === 'route' ? items : []);
   showMessages(el.noneMsgs, screen === 'none' ? items : []);
   if (inside && S.data) {
-    // The card below already says "Match autonomous", so the bar only says who it is shared with.
-    el.barDetail.textContent = S.data.team ? `Shared with ${S.data.team}` : 'Match autonomous';
+    paintPicker();
+    const now = picked();
+    el.barDetail.textContent = S.data.team ? `Shared with ${S.data.team}` : 'Shared routes';
     // Plain words first for a team that has never seen our builds; the build number is last, for asking us about it.
-    el.infoTitle.textContent = 'Match autonomous';
+    el.infoTitle.textContent = now ? now.name : 'Match auton';
     el.infoDetail.textContent = [
       S.data.generated ? `Updated ${timeText(S.data.generated)}` : '',
-      S.data.routes.length ? sidesText(S.data.routes) : '',
+      now ? sidesText(now.routes) : '',
       S.data.build !== null ? `Build ${S.data.build}` : '',
     ].filter(Boolean).join(' · ');
   }
@@ -125,7 +156,8 @@ function push() {
     show('route', { kind: 'warn', text: "The map didn't load properly. Reload the page to try again." });
     return;
   }
-  api.load(S.data ? partnerInput(S.data) : { simulated: null });
+  const now = picked();
+  api.load(S.data && now ? partnerInput({ ...S.data, routes: now.routes }) : { simulated: null });
   if (S.data && !S.shown) { S.shown = true; el.card.hidden = el.page.dataset.screen !== 'route'; }
 }
 
@@ -140,15 +172,7 @@ window.addEventListener('message', (e) => {
   el.frame.style.height = h + 'px';
 });
 
-/* ---------- asking the relay ---------- */
-
-async function relay() {
-  const local = localRelay(location);
-  if (local) return local;
-  const base = await findRelay({ fetchFn, saved: S.relay });
-  if (base) S.relay = base;
-  return base;
-}
+/* ---------- asking the server ---------- */
 
 // hadAccess: the password is the saved one that worked before, so a refusal means access was removed.
 async function open(code, { hadAccess = false } = {}) {
@@ -156,7 +180,7 @@ async function open(code, { hadAccess = false } = {}) {
   setBusy(true);
   let result;
   try {
-    result = await fetchPartnerMap({ base: await relay(), code, fetchFn });
+    result = await fetchPartnerMap({ code, fetchFn });
   } finally {
     setBusy(false);
   }
@@ -175,6 +199,7 @@ async function open(code, { hadAccess = false } = {}) {
   if (screen === 'lock') { el.code.focus(); el.code.select(); }
 }
 
+el.pick.addEventListener('change', () => { S.pick = el.pick.value; show('route'); });
 el.code.addEventListener('input', () => el.code.removeAttribute('aria-invalid'));
 el.form.addEventListener('submit', (e) => {
   e.preventDefault();

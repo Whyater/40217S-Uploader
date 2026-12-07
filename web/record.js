@@ -10,8 +10,7 @@
 //     .load()                      restore the last results saved in this browser
 //     .start(link)                 record until stop(); resolves with { kind, file, error }
 //     .stop()
-//     .send({ version, testerBuild, code, fetchFn, relay })   Send Results
-//     .teamCodeSaved(code)         a file sent without the map taking it can go again
+//     .send({ version, testerBuild, fetchFn })   Send Results (the session cookie signs it)
 //     .state, .file, .tally, .canSend, .csv
 //   onLine(text, stream)           every line the robot printed (stream 'sout', 'serr', or '' for plain text)
 //   onStatus({ text, kind })       kind is 'working', 'success', 'info' or 'error'
@@ -32,14 +31,13 @@
 import { SerialPort as PolyfillPort } from './vendor/serial-polyfill.js';
 import { VEX_VENDOR_ID, BRAIN_PRODUCT_ID, closeBrain } from './transport.js';
 import { SerialConnection, V5Device, withDownloadChannel, V5Error } from './protocol/index.js';
-import { MANIFEST_URL, relayBase } from './mapcloud.js';
+import { apiInit, goToLogin } from './net.js';
 
 export const CONTROLLER_PRODUCT_ID = 0x0503;
 export const RESULTS_HEADER = 'kind,test,key,value,unit';
 const STORAGE_KEY = 'scourge-results-v1';
 const SEND_TIMEOUT_MS = 60000;
-const MAX_BODY_CHARS = 600000; // the relay's limit; it splits anything under this into issues itself
-const CLIENT_HEADER = 'web-uploader';
+const MAX_BODY_CHARS = 600000; // the server's limit; it splits anything under this into issues itself
 const ROW_TAGS = new Set(['AP', 'AM', 'AS', 'AL', 'AD']); // AL sensor rows and AD driver rows are counted apart from the AP/AM/AS rows
 
 export const TEXT = {
@@ -61,7 +59,8 @@ export const TEXT = {
   alreadySent: 'Those results were already sent. Record again to send new ones.',
   sending: 'Sending results...',
   sentMap: 'Sent. It shows on the Route Map in about a minute.',
-  sentNoMap: "Sent, but it won't show on the Route Map without the team code. Enter it in Route Map, then send again.",
+  sentNoMap: "Sent, but it isn't on the Route Map.",
+  signedOut: 'You were signed out. Sign in again, then tap Send Results.',
   sentCut: 'Sent, but that recording was cut off. Press X on the controller and record again.',
   unsupported: "This browser can't talk to USB devices. Use Chrome on Android, or Chrome or Edge on a computer.",
   nonePicked: 'No brain or controller was picked.',
@@ -328,8 +327,8 @@ export class ResultsTally {
     return null;
   }
 
-  // What the status says after a send; null for a tester file. onMap false means the relay
-  // did not take the team code, so the recording reached the data repo but not the map.
+  // What the status says after a send; null for a tester file. onMap false means the server
+  // kept the recording but the map did not take it. The file still counts as sent.
   sentLine(onMap = null) {
     if (this.recordings >= 1) return onMap === false ? TEXT.sentNoMap : TEXT.sentMap;
     if (this.hasAutopath) return TEXT.sentCut;
@@ -441,46 +440,35 @@ async function timedFetch(fetchFn, url, init, timeoutMs) {
   }
 }
 
-// Posts the whole file in one request to results_url from uploader.json (the relay splits it into
-// issues). The team code goes only in X-Team-Code, never in a message or a log. Never throws.
-// Returns { ok, text, kind, issues, onMap }: text is the status line to show.
-export async function sendResults({ file, version, testerBuild, code = '', fetchFn = globalThis.fetch, relay = '', now = Date.now, timeoutMs = SEND_TIMEOUT_MS }) {
-  const fail = (text) => ({ ok: false, text, kind: 'error', issues: [], onMap: null });
+// Posts the whole file in one request to /results (the server splits it into issues). The session
+// cookie signs the call; there is no team code in the page. Never throws.
+// Returns { ok, text, kind, issues, onMap, unauthorized }: text is the status line to show.
+export async function sendResults({ file, version, testerBuild, fetchFn = globalThis.fetch, now = Date.now, timeoutMs = SEND_TIMEOUT_MS }) {
+  const fail = (text, extra = {}) => ({ ok: false, text, kind: 'error', issues: [], onMap: null, ...extra });
   if (!file || !file.lines.length) return fail(TEXT.noResults);
   const content = buildSubmission({ lines: file.lines, version, testerBuild, now });
   if (content.body.length > MAX_BODY_CHARS) {
     return fail(`This file is too long to send in one go (${content.body.length} characters, the limit is ${MAX_BODY_CHARS}). It is saved in this browser. Ask the programmer.`);
   }
 
-  let base = relayBase(relay ? `${relay}/results` : '');
-  try {
-    const m = await timedFetch(fetchFn, `${MANIFEST_URL}?t=${now()}`, { cache: 'no-store' }, 10000);
-    if (m.status >= 200 && m.status < 300) {
-      const found = relayBase((JSON.parse(m.text) || {}).results_url);
-      if (found) base = found;
-    }
-  } catch { /* keep the saved address */ }
-  if (!base) return fail('Could not reach the results service. They are saved in this browser. Check the internet connection, then click Send Results again.');
-
-  const headers = { 'Content-Type': 'application/json', 'X-Scourge-Client': `${CLIENT_HEADER} ${version}` };
-  if (code) headers['X-Team-Code'] = code;
   const failed = (why) => fail(`Could not send the results. ${/[.!?]$/.test(why) ? why : `${why}.`} They are saved in this browser. Check the connection, then click Send Results again.`);
   let res;
   try {
-    res = await timedFetch(fetchFn, `${base}/results`, { method: 'POST', headers, body: JSON.stringify(content), cache: 'no-store' }, timeoutMs);
+    res = await timedFetch(fetchFn, '/results', apiInit({ method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Scourge-Client': `web-uploader ${version}` }, body: JSON.stringify(content), cache: 'no-store' }), timeoutMs);
   } catch (e) {
-    return failed(e && e.name === 'AbortError' ? 'The relay took too long to answer.' : "Couldn't reach the relay.");
+    return failed(e && e.name === 'AbortError' ? 'The server took too long to answer.' : "Couldn't reach the server.");
   }
+  if (res.status === 401) return fail(TEXT.signedOut, { unauthorized: true });
   let reply = null;
   try { reply = JSON.parse(res.text); } catch { /* not JSON */ }
   const isObj = reply !== null && typeof reply === 'object' && !Array.isArray(reply);
   if (res.status !== 201) {
     if (isObj && typeof reply.error === 'string' && reply.error) return failed(reply.error.slice(0, 200));
-    if (res.status === 413) return failed('The results file is too big for the relay.');
-    return failed(`The relay returned HTTP ${res.status}.`);
+    if (res.status === 413) return failed('The results file is too big for the server.');
+    return failed(`The server returned HTTP ${res.status}.`);
   }
   if (!isObj || reply.ok !== true || !Array.isArray(reply.issues) || !reply.issues.every(Number.isInteger)) {
-    return failed('The relay did not accept the results.');
+    return failed('The server did not accept the results.');
   }
   const onMap = typeof reply.on_map === 'boolean' ? reply.on_map : null;
   const line = file.tally.sentLine(onMap);
@@ -628,7 +616,6 @@ export class Recorder {
     this.state = 'idle'; // 'idle' | 'recording' | 'stopping'
     this.file = null; // the file Send Results uses: { id, lines, tally }
     this.sentId = null;
-    this.sentWithoutMapId = null;
     this.sending = false;
     this.live = null;
     this.timers = new Set();
@@ -653,7 +640,6 @@ export class Recorder {
     const row = {
       file: this.file ? { id: this.file.id, lines: this.file.lines } : null,
       sentId: this.sentId,
-      sentWithoutMapId: this.sentWithoutMapId,
       live: this.live && this.live.lines.length ? { id: this.live.id, lines: this.live.lines } : null,
     };
     try { this.storage.setItem(STORAGE_KEY, JSON.stringify(row)); } catch { /* full or blocked: it stays in memory */ }
@@ -667,7 +653,6 @@ export class Recorder {
       ? makeFile(f.id, f.lines.filter((l) => typeof l === 'string' && l.startsWith('SCOURGE,'))) : null);
     this.file = read(row.file);
     this.sentId = typeof row.sentId === 'string' ? row.sentId : null;
-    this.sentWithoutMapId = typeof row.sentWithoutMapId === 'string' ? row.sentWithoutMapId : null;
     // The page closed during a recording: what arrived counts as a finished file.
     const unfinished = read(row.live);
     if (unfinished) { this.file = sendable(this.file, unfinished); this.save(); }
@@ -875,7 +860,7 @@ export class Recorder {
 
   /* sending */
 
-  async send({ version, testerBuild, code = '', fetchFn, relay = '', now } = {}) {
+  async send({ version, testerBuild, fetchFn, now } = {}) {
     if (this.sending) return null;
     if (this.state !== 'idle') { this.status(TEXT.stopFirst, 'error'); return null; }
     if (!this.file || !this.file.lines.length) { this.status(TEXT.noResults, 'error'); return null; }
@@ -885,25 +870,17 @@ export class Recorder {
     const file = this.file;
     let result;
     try {
-      result = await sendResults({ file, version, testerBuild, code, fetchFn, relay, now: now || this.now });
+      result = await sendResults({ file, version, testerBuild, fetchFn, now: now || this.now });
     } finally {
       this.sending = false;
     }
+    // Sent is sent: a second tap would file the same issue again, even if the map did not take it.
     if (result.ok) {
       this.sentId = file.id;
-      this.sentWithoutMapId = file.tally.recordings >= 1 && result.onMap === false ? file.id : null;
       this.save();
     }
     this.status(result.text, result.kind);
+    if (result.unauthorized) goToLogin();
     return result;
-  }
-
-  // Entering the team code after a send the map did not take lets that file go again.
-  teamCodeSaved(code) {
-    if (this.sentWithoutMapId && this.sentWithoutMapId === this.sentId && String(code || '').trim()) {
-      this.sentId = null;
-      this.sentWithoutMapId = null;
-      this.save();
-    }
   }
 }

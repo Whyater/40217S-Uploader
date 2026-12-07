@@ -127,20 +127,6 @@
     </div>
 
     <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map" hidden>
-      <section class="panel" id="map-code-panel" aria-label="Team code" hidden>
-        <div class="empty">
-          <svg class="ico-lg" aria-hidden="true"><use href="#i-route"/></svg>
-          <p class="headline">Route Map</p>
-          <p class="callout secondary">Enter the team code to load the latest predicted route and recorded runs.</p>
-        </div>
-        <form class="code-row" id="map-code-form" autocomplete="off">
-          <label class="sr-only" for="map-code">Team code</label>
-          <input id="map-code" name="team-code" type="text" placeholder="Team code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-describedby="map-code-hint">
-          <button type="submit" class="btn prominent" id="map-code-go">Load Map</button>
-        </form>
-        <p class="hint" id="map-code-hint" data-kind="bad" role="alert" hidden></p>
-      </section>
-
       <section class="panel" id="map-cloud" aria-label="Route map download" hidden>
         <div class="build">
           <div class="build-text">
@@ -156,7 +142,7 @@
         <details class="disc" id="share-disc">
           <summary>Share with an Alliance Partner</summary>
           <div class="disc-body">
-            <p class="caption secondary share-lead">Partners see only our match auton, nothing else. Each team opens it with its own password.</p>
+            <p class="caption secondary share-lead">Partners see only the routes you tick for them, nothing else. Each team opens its link with its own password.</p>
             <ul class="msgs" id="share-msgs" role="status" aria-live="polite"></ul>
             <ul class="share-list" id="share-list" aria-label="Partner teams"></ul>
             <p class="caption share-empty" id="share-empty" hidden>No teams yet. Add your alliance partner below.</p>
@@ -165,10 +151,14 @@
                 <label for="share-name">Team</label>
                 <input id="share-name" name="partner-team" type="text" maxlength="40" placeholder="Team name" autocomplete="off" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="go">
                 <label for="share-code">Password</label>
-                <input id="share-code" name="partner-password" type="text" maxlength="64" placeholder="Their team name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-describedby="share-code-hint">
+                <input id="share-code" name="partner-password" type="text" maxlength="64" placeholder="At least 8 characters" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-describedby="share-code-hint">
                 <p class="hint" id="share-code-hint" data-kind="warn" hidden></p>
                 <label for="share-build">Build</label>
                 <select id="share-build" name="partner-build"></select>
+              </div>
+              <div class="routes-wrap" id="share-routes-wrap" hidden>
+                <p class="caption secondary">Routes this team can see</p>
+                <div id="share-routes"></div>
               </div>
               <p class="hint" id="share-form-hint" data-kind="bad" role="alert" hidden></p>
               <div class="btn-row"><button type="submit" class="btn prominent" id="share-add">Add Team</button></div>
@@ -208,6 +198,11 @@
         <iframe id="map-frame" title="Route map" scrolling="no"></iframe>
       </div>
     </div>
+
+    <footer class="foot">
+      <button type="button" class="link" id="sign-out">Sign Out</button>
+      <p class="caption secondary" id="sign-out-note" role="status" hidden></p>
+    </footer>
   </div>
 
   <dialog class="dlg" id="older-dlg" aria-labelledby="older-title">

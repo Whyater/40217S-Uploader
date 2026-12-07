@@ -1,7 +1,8 @@
 // The Upload / Route Map switch and the Route Map tab. app.js owns the Upload tab and is not touched.
 import { readTab, planAdd, buildInput, summaryText, formatBytes, acceptHeight, MAX_BYTES } from './mapdata.js';
 import { listFiles, putFiles, removeFile, loadCloud, saveCloud, clearCloud, state as storeState } from './mapstore.js';
-import { acceptPlanSend, checkCode, cleanResponse, describe, replyToPlanPage, sendPlan, syncCloud } from './mapcloud.js';
+import { acceptPlanSend, cleanResponse, describe, replyToPlanPage, sendPlan, syncCloud } from './mapcloud.js';
+import { goToLogin } from './net.js';
 import { storedTag } from './releases.js';
 import { initShare } from './mapshare.js';
 
@@ -14,8 +15,7 @@ const el = {
   empty: $('map-empty'), bar: $('map-bar'), summary: $('map-summary'),
   manage: $('map-manage'), list: $('map-list'), volatile: $('map-volatile'),
   msgs: $('map-msgs'), card: $('map-card'), frame: $('map-frame'),
-  codePanel: $('map-code-panel'), codeForm: $('map-code-form'), code: $('map-code'), codeGo: $('map-code-go'),
-  codeHint: $('map-code-hint'), cloud: $('map-cloud'), cloudDetail: $('map-cloud-detail'),
+  cloud: $('map-cloud'), cloudDetail: $('map-cloud-detail'),
   cloudMsgs: $('map-cloud-msgs'), refresh: $('map-refresh'),
 };
 
@@ -23,7 +23,7 @@ const TAB_KEY = 'scourge-tab';
 const M = {
   tab: 'upload', files: [], busy: false, frameLoaded: false, frameStarted: false,
   // The downloaded map. settled: there is something to draw from (saved data or a first answer).
-  cloud: { loaded: false, hasCode: false, settled: false, syncing: false, response: null, result: null, hint: '', tag: null, last: 0 },
+  cloud: { settled: false, syncing: false, response: null, result: null, tag: null, last: 0 },
 };
 const RECHECK_MS = 20000; // flipping between tabs shouldn't ask the relay every time
 
@@ -202,16 +202,10 @@ const cloudStore = { loadCloud, saveCloud, clearCloud };
 
 function renderCloud() {
   const c = M.cloud;
-  el.codePanel.hidden = c.hasCode || !c.loaded; // not before the saved code has been looked up
-  el.cloud.hidden = !c.hasCode;
-  el.codeGo.disabled = c.syncing;
-  el.codeHint.hidden = !c.hint;
-  el.codeHint.textContent = c.hint;
   el.refresh.disabled = c.syncing;
   el.refresh.textContent = c.syncing ? 'Refreshing…' : 'Refresh';
-  share.setVisible(c.hasCode);
+  share.setVisible(true);
   share.sync();
-  if (!c.hasCode) { showMessages([], el.cloudMsgs); el.cloudDetail.textContent = ''; return; }
   if (c.result) {
     const d = describe(c.result, c.tag);
     el.cloudDetail.textContent = d.detail;
@@ -226,20 +220,19 @@ function renderCloud() {
 // The map is drawn for hand-added files, or once there is a download (or a first
 // answer, even an empty one, so the page can say there is no prediction yet).
 function showCard() {
-  return M.files.length > 0 || (M.cloud.hasCode && M.cloud.settled);
+  return M.files.length > 0 || M.cloud.settled;
 }
 function renderCard() { el.card.hidden = !showCard(); }
 
 function applyResult(r) {
   const c = M.cloud;
   c.result = r;
-  c.hasCode = r.status !== 'need-code' && r.status !== 'bad-code';
   c.response = r.response;
-  c.settled = c.hasCode;
-  c.hint = r.status === 'bad-code' ? describe(r, c.tag).notices[0].text : '';
+  c.settled = r.status !== 'unauthorized';
+  if (r.status === 'unauthorized') goToLogin();
 }
 
-// Show what is saved right away, then ask the relay. The map never waits on the network.
+// Show what is saved right away, then ask the server. The map never waits on the network.
 async function openCloud({ force = true } = {}) {
   const c = M.cloud;
   if (c.syncing || (!force && Date.now() - c.last < RECHECK_MS)) return;
@@ -247,17 +240,14 @@ async function openCloud({ force = true } = {}) {
   renderCloud();
   try {
     let rec = null;
-    try { rec = await loadCloud(); } catch { /* unreadable storage: ask for the code again */ }
-    c.hasCode = !!(rec && rec.code);
-    c.loaded = true;
-    if (c.hasCode && rec.response && !c.response) {
+    try { rec = await loadCloud(); } catch { /* unreadable storage: nothing is shown from it */ }
+    if (rec && rec.response && !c.response) {
       c.response = cleanResponse(rec.response);
       c.settled = true;
       c.result = { status: 'cached', fetched: rec.fetched, response: c.response };
     }
     renderCloud();
     pushData();
-    if (!c.hasCode) return;
     try { c.tag = await storedTag(); } catch { c.tag = null; }
     applyResult(await syncCloud({ store: cloudStore, fetchFn: (u, init) => fetch(u, init), tag: c.tag }));
     c.last = Date.now();
@@ -269,25 +259,6 @@ async function openCloud({ force = true } = {}) {
   }
 }
 
-el.codeForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (M.cloud.syncing) return;
-  const check = checkCode(el.code.value);
-  M.cloud.hint = check.message;
-  if (!check.ok) { renderCloud(); el.code.focus(); return; }
-  try {
-    await saveCloud({ code: check.value });
-  } catch {
-    M.cloud.hint = 'This device could not save the code.';
-    renderCloud();
-    return;
-  }
-  el.code.value = '';
-  M.cloud.response = null;
-  M.cloud.result = null;
-  M.cloud.settled = false;
-  await openCloud();
-});
 el.refresh.addEventListener('click', () => openCloud());
 
 /* ---------- the map frame ---------- */
@@ -337,15 +308,8 @@ window.addEventListener('message', (e) => {
 /* ---------- proposed auto plans ---------- */
 
 async function onPlanSend({ id, plan }) {
-  let rec = null;
-  try { rec = await loadCloud(); } catch { /* unreadable storage: sendPlan asks for the code */ }
-  const r = await sendPlan({ plan, code: rec && rec.code, relay: rec && rec.relay, fetchFn: (u, init) => fetch(u, init) });
-  if (r.unauthorized) {
-    try { await clearCloud(); } catch { /* the answer is still no */ }
-    applyResult({ status: 'bad-code', reason: null, response: null, fetched: null });
-    M.cloud.hint = r.message;
-    renderCloud(); // the page keeps its drawing: nothing is pushed to it until the new code downloads
-  }
+  const r = await sendPlan({ plan, fetchFn: (u, init) => fetch(u, init) });
+  if (r.unauthorized) goToLogin(); // the page keeps its drawing; it can be sent again after signing in
   replyToPlanPage(el.frame.contentWindow, location.origin, { id, ok: r.ok, message: r.message });
 }
 
@@ -356,13 +320,8 @@ window.addEventListener('message', (e) => {
 
 /* ---------- sharing with alliance partners ---------- */
 
-// A 401 here means the same as one on the map: the code is cleared and asked for again.
-async function onShareUnauthorized(message) {
-  try { await clearCloud(); } catch { /* the answer is still no */ }
-  applyResult({ status: 'bad-code', reason: null, response: null, fetched: null });
-  M.cloud.hint = message;
-  renderCloud();
-}
+// A 401 here means the same as one on the map: the session ended, so sign in again.
+function onShareUnauthorized() { goToLogin(); }
 
 const share = initShare({
   viewedTag: () => {

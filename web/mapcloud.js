@@ -1,41 +1,18 @@
-// The Route Map download: where the relay is, the request, and what to show
-// when it fails. No DOM and no globals, so Node can test it. The team code is
-// only ever sent as a request header. It is never logged, put in a URL, or
-// copied into a message.
+// The Route Map download: the request, and what to show when it fails. No DOM and no globals,
+// so Node can test it. The page is hosted by the same server, so every call is a relative URL that
+// carries the session cookie. A page never holds a team code.
+import { apiInit } from './net.js';
 
-export const MANIFEST_URL = 'https://raw.githubusercontent.com/Whyater/40217S-Uploader/main/uploader.json';
-export const CODE_MAX = 128;
 const TIMEOUT_MS = 10000;
-const SEND_TIMEOUT_MS = 20000; // the relay waits on GitHub, and a drawing can be a long upload on a phone
-const CLIENT_HEADER = 'web-uploader';
-
-// Same shape the laptop app accepts for results_url.
-const URL_RE = /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/;
+const SEND_TIMEOUT_MS = 20000; // the server waits on GitHub, and a drawing can be a long upload on a phone
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// results_url points at <relay>/results. The map lives beside it at <relay>/map.
-export function relayBase(resultsUrl) {
-  const u = String(resultsUrl == null ? '' : resultsUrl);
-  if (!URL_RE.test(u)) return '';
-  return u.replace(/\/results\/?$/, '').replace(/\/+$/, '');
+export function mapUrl(tag) {
+  return `/map${tag ? `?build=${encodeURIComponent(tag)}` : ''}`;
 }
 
-export function mapUrl(base, tag) {
-  return `${base}/map${tag ? `?build=${encodeURIComponent(tag)}` : ''}`;
-}
-
-// The code goes into a header, which only takes plain characters.
-export function checkCode(raw) {
-  const value = String(raw == null ? '' : raw).trim();
-  if (!value) return { ok: false, value, message: 'Enter the team code.' };
-  if (value.length > CODE_MAX || !/^[\x20-\x7e]+$/.test(value)) {
-    return { ok: false, value, message: "That code has characters it can't have. Check it and try again." };
-  }
-  return { ok: true, value, message: '' };
-}
-
-// Keep only what the page uses, whatever the relay (or a damaged cache) sent.
+// Keep only what the page uses, whatever the server (or a damaged cache) sent.
 export function cleanResponse(body) {
   const b = isPlainObject(body) ? body : {};
   const stamp = b.recorded_updated;
@@ -64,42 +41,28 @@ async function request(fetchFn, url, init, timeoutMs, readErrors = false) {
 //   store: loadCloud / saveCloud / clearCloud (mapstore.js)
 //   tag:   the build downloaded on this device, or null
 // Returns { status, reason, response, fetched }:
-//   need-code      nothing stored yet
 //   fresh          just downloaded
 //   offline        download failed; response is the last good one
 //   offline-empty  download failed and there is nothing stored
-//   bad-code       the relay refused the code; the stored code and data were cleared
+//   unauthorized   the server says the session ended; the saved data was cleared
 // reason is 'network' or 'server' when the download failed.
 export async function syncCloud({ store, fetchFn, tag = null, now = Date.now, timeoutMs = TIMEOUT_MS }) {
-  const rec = await store.loadCloud();
-  if (!rec || !rec.code) return { status: 'need-code', reason: null, response: null, fetched: null };
-
-  const cached = rec.response ? cleanResponse(rec.response) : null;
+  let rec = null;
+  try { rec = await store.loadCloud(); } catch { /* unreadable storage: nothing is shown from it */ }
+  const cached = rec && rec.response ? cleanResponse(rec.response) : null;
   const failed = (reason) => (cached
     ? { status: 'offline', reason, response: cached, fetched: rec.fetched || null }
     : { status: 'offline-empty', reason, response: null, fetched: null });
 
-  // The relay address comes from the same manifest the laptop app reads. If it
-  // can't be fetched, the address from the last good download still works.
-  let relay = rec.relay || '';
-  try {
-    const m = await request(fetchFn, `${MANIFEST_URL}?t=${now()}`, { cache: 'no-store' }, timeoutMs);
-    if (m.ok) {
-      const base = relayBase((JSON.parse(m.text) || {}).results_url);
-      if (base) relay = base;
-    }
-  } catch { /* keep the stored address */ }
-  if (!relay) return failed('network');
-
   let res;
   try {
-    res = await request(fetchFn, mapUrl(relay, tag), { headers: { 'X-Team-Code': rec.code }, cache: 'no-store' }, timeoutMs);
+    res = await request(fetchFn, mapUrl(tag), apiInit({ cache: 'no-store' }), timeoutMs);
   } catch {
     return failed('network');
   }
   if (res.status === 401) {
     try { await store.clearCloud(); } catch { /* the answer is still no */ }
-    return { status: 'bad-code', reason: null, response: null, fetched: null };
+    return { status: 'unauthorized', reason: null, response: null, fetched: null };
   }
   if (!res.ok) return failed('server');
 
@@ -110,14 +73,14 @@ export async function syncCloud({ store, fetchFn, tag = null, now = Date.now, ti
   const response = cleanResponse(body);
   const fetched = now();
   // If the phone can't save it, the map still shows this download for now.
-  try { await store.saveCloud({ code: rec.code, relay, tag: tag || null, fetched, response }); } catch { /* not saved */ }
+  try { await store.saveCloud({ tag: tag || null, fetched, response }); } catch { /* not saved */ }
   return { status: 'fresh', reason: null, response, fetched };
 }
 
 /* ---------- proposed auto plans ---------- */
 
 const PLAN_SENT = 'Sent as a proposed plan. No robot code changed.';
-const PLAN_NEW_CODE = 'The team code changed. Enter the new one, then send again.';
+const PLAN_SIGNED_OUT = 'You were signed out. Sign in again, then send the plan again.';
 const PLAN_OFFLINE = "Couldn't reach the internet. Your drawing is still here, send it when you're online.";
 
 // Only our own origin and our own frame count. Returns { id, plan } or null.
@@ -129,50 +92,36 @@ export function acceptPlanSend(event, frameWindow, origin) {
   return { id: d.id, plan: d.plan };
 }
 
-// Send a drawn plan to the relay. Never throws for network trouble.
-//   relay: the address saved with the last download, used if the manifest can't be read
+// Send a drawn plan to the server. Never throws for network trouble.
 // Returns { ok, message, unauthorized }. message is the text the page shows.
-// On unauthorized the caller clears the saved code, the same as a 401 on the map.
-export async function sendPlan({ plan, code, fetchFn, relay = '', now = Date.now, timeoutMs = SEND_TIMEOUT_MS }) {
+// On unauthorized the caller sends the person to sign in again, the same as a 401 on the map.
+export async function sendPlan({ plan, fetchFn, timeoutMs = SEND_TIMEOUT_MS }) {
   const answer = (ok, message, unauthorized = false) => ({ ok, message, unauthorized });
   const failed = (detail) => answer(false, `The plan didn't send (${detail}). Your drawing is still here.`);
-  if (!code) return failed('enter the team code first');
 
   let body;
   try { body = JSON.stringify(plan); } catch { return failed("the drawing couldn't be read"); }
 
-  let base = relay || '';
-  let reached = false;
-  try {
-    const m = await request(fetchFn, `${MANIFEST_URL}?t=${now()}`, { cache: 'no-store' }, timeoutMs);
-    reached = true;
-    if (m.ok) {
-      const found = relayBase((JSON.parse(m.text) || {}).results_url);
-      if (found) base = found;
-    }
-  } catch { /* keep the saved address */ }
-  if (!base) return reached ? failed('no relay address') : answer(false, PLAN_OFFLINE);
-
   let res;
   try {
-    res = await request(fetchFn, `${base}/plans`, {
+    res = await request(fetchFn, '/plans', apiInit({
       method: 'POST',
-      headers: { 'X-Team-Code': code, 'X-Scourge-Client': CLIENT_HEADER, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body,
       cache: 'no-store',
-    }, timeoutMs, true);
+    }), timeoutMs, true);
   } catch {
     return answer(false, PLAN_OFFLINE);
   }
-  if (res.status === 401) return answer(false, PLAN_NEW_CODE, true);
+  if (res.status === 401) return answer(false, PLAN_SIGNED_OUT, true);
 
   let reply = null;
   try { reply = JSON.parse(res.text); } catch { /* a proxy page, or an empty answer */ }
   if (!res.ok) {
     const error = isPlainObject(reply) && typeof reply.error === 'string' ? reply.error.slice(0, 200) : '';
-    return failed(error || `the relay answered ${res.status}`);
+    return failed(error || `the server answered ${res.status}`);
   }
-  if (!isPlainObject(reply) || reply.ok !== true) return failed('the relay gave an unexpected answer');
+  if (!isPlainObject(reply) || reply.ok !== true) return failed('the server gave an unexpected answer');
   return answer(true, PLAN_SENT);
 }
 
@@ -222,8 +171,8 @@ export function describe(result, tag, locale) {
         : 'Offline, and nothing is saved on this device yet.';
       return { detail: label, notices: [{ kind: 'warn', text }] };
     }
-    case 'bad-code':
-      return { detail: '', notices: [{ kind: 'bad', text: "That code didn't work. Check it and try again." }] };
+    case 'unauthorized':
+      return { detail: '', notices: [{ kind: 'bad', text: 'You were signed out. Sign in again to see the map.' }] };
     default:
       return { detail: '', notices: [] };
   }

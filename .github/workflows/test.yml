@@ -66,6 +66,7 @@ jobs:
       - name: Set up environment
         env:
           GH_TOKEN: ${{ github.token }}
+          SELFTEST_CODE: ${{ secrets.SCOURGE_SELFTEST_CODE }}
         run: |
           function Set-GhEnv([string]$Name, [string]$Value) {
             [System.IO.File]::AppendAllText($env:GITHUB_ENV, ($Name + '=' + $Value + "`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -88,7 +89,8 @@ jobs:
             Write-Host ('Release lookup failed: ' + $_.Exception.Message)
           }
           Write-Host ('Latest release lookup: HTTP ' + $status)
-          if ($status -eq 200) {
+          # The download goes through the relay and needs the uploader password (Actions secret SCOURGE_SELFTEST_CODE).
+          if (($status -eq 200) -and ([string]$env:SELFTEST_CODE).Length -gt 0) {
             Set-GhEnv 'SCOURGE_SELFTEST_DOWNLOAD' '1'
             Write-Host 'A release exists, so the self-test will download it.'
           } else {
@@ -118,6 +120,8 @@ jobs:
           exit 0
 
       - name: Run the app self-test
+        env:
+          SCOURGE_SELFTEST_CODE: ${{ secrets.SCOURGE_SELFTEST_CODE }}
         run: |
           $ErrorActionPreference = 'Continue'
           $script = Join-Path $env:SCOURGE_INSTALL_DIR 'ScourgeUploader.ps1'
@@ -160,3 +164,4 @@ jobs:
             ${{ runner.temp }}\uploader-route-map-plan-field.png
             ${{ runner.temp }}\uploader-route-map-plan-short.png
           if-no-files-found: warn
+          retention-days: 7

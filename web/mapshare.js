@@ -1,33 +1,32 @@
 // The Map tab's "Share with an Alliance Partner" panel. It lists the partner teams, adds,
-// updates and removes them through the relay with the team code this tab already holds, and
-// copies each team's link and message. Nothing is asked of the relay until the panel is opened.
-import { loadCloud } from './mapstore.js';
+// updates and removes them through the server (the session cookie signs the calls), lets the owner
+// tick which routes each team may see, and copies each team's link and message. Nothing is asked
+// of the server until the panel is opened.
 import {
-  PARTNER_URL, buildText, checkCode, checkName, dateText, defaultCode, findRelay, isGuessable, isReleaseTag,
-  normalCode, partnersCall, shareMessage,
+  CODE_MIN, DEFAULT_ROUTE_IDS, buildText, checkCode, checkName, dateText, isGuessable, isReleaseTag,
+  normalCode, partnerLink, partnersCall, randomCode, shareMessage,
 } from './partnerdata.js';
 
 const $ = (id) => document.getElementById(id);
 const RECHECK_MS = 20000;
+export const NEW_PASSWORD_TEXT = 'This password no longer works. Set a new one of at least 8 characters.';
 
-// viewedTag(): the build the map is showing, or null. onUnauthorized(message): the team code stopped working.
+// viewedTag(): the build the map is showing, or null. onUnauthorized(message): the session ended.
 export function initShare({ viewedTag, onUnauthorized }) {
   const el = {
     panel: $('map-share'), disc: $('share-disc'), msgs: $('share-msgs'), list: $('share-list'), empty: $('share-empty'),
     form: $('share-form'), name: $('share-name'), code: $('share-code'), codeHint: $('share-code-hint'), build: $('share-build'),
-    formHint: $('share-form-hint'), add: $('share-add'),
+    formHint: $('share-form-hint'), add: $('share-add'), routes: $('share-routes'), routesWrap: $('share-routes-wrap'),
   };
-  const S = { teams: null, loaded: 0, busy: false, confirm: null, codeEdited: false, copied: null, copyTimer: 0 };
+  const S = { suggested: '', teams: null, choices: [], loaded: 0, busy: false, confirm: null, codeEdited: false, routesEdited: false, formRoutes: null, copied: null, copyTimer: 0 };
   const fetchFn = (u, init) => fetch(u, init);
 
-  /* ----- talking to the relay ----- */
+  /* ----- talking to the server ----- */
 
   async function call(opts) {
-    let rec = null;
-    try { rec = await loadCloud(); } catch { /* partnersCall asks for the code */ }
-    const base = (rec && rec.relay) || await findRelay({ fetchFn });
-    const r = await partnersCall({ ...opts, base, teamCode: rec && rec.code, fetchFn });
+    const r = await partnersCall({ ...opts, fetchFn });
     if (r.unauthorized) onUnauthorized(r.message);
+    if (r.ok && r.routeChoices.length) S.choices = r.routeChoices;
     return r;
   }
 
@@ -52,7 +51,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
   function setBusy(on) {
     S.busy = on;
     el.add.disabled = on;
-    el.list.querySelectorAll('button').forEach((b) => { if (!b.dataset.copy) b.disabled = on; });
+    el.list.querySelectorAll('button, input').forEach((b) => { if (!b.dataset.copy) b.disabled = on; });
   }
 
   async function refresh({ force = false } = {}) {
@@ -75,8 +74,51 @@ export function initShare({ viewedTag, onUnauthorized }) {
     return b;
   };
 
+  // One tickbox per route the newest prediction has, plus any route a team already has that it no longer lists,
+  // so an old one can still be unticked. `data` tells the change handler whose boxes these are.
+  function routeBoxes(selected, data, label) {
+    const box = document.createElement('div');
+    box.className = 'routes';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', label);
+    const have = new Set(selected);
+    const known = new Set(S.choices.map((c) => c.id));
+    const items = [...S.choices, ...selected.filter((id) => !known.has(id)).map((id) => ({ id, name: id }))];
+    if (!items.length) box.hidden = true;
+    for (const c of items) {
+      const l = document.createElement('label');
+      l.className = 'check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = c.id;
+      input.checked = have.has(c.id);
+      Object.assign(input.dataset, data);
+      const text = document.createElement('span');
+      text.textContent = c.name;
+      l.append(input, text);
+      box.appendChild(l);
+    }
+    return box;
+  }
+
+  const ticked = (container) => [...container.querySelectorAll('input[type="checkbox"]')].filter((b) => b.checked).map((b) => b.value);
+
+  function renderFormRoutes() {
+    const first = S.formRoutes === null;
+    const selected = first ? defaultRoutes() : S.formRoutes;
+    el.routes.textContent = '';
+    el.routes.appendChild(routeBoxes(selected, { form: '1' }, 'Routes this team can see'));
+    el.routesWrap.hidden = !S.choices.length;
+  }
+  // New teams start with the match autonomous only; the owner ticks more.
+  const defaultRoutes = () => {
+    const ids = S.choices.map((c) => c.id).filter((id) => DEFAULT_ROUTE_IDS.includes(id));
+    return ids.length ? ids : [...DEFAULT_ROUTE_IDS];
+  };
+
   function render() {
     renderBuilds();
+    if (!S.routesEdited) { S.formRoutes = null; renderFormRoutes(); }
     const teams = S.teams || [];
     el.empty.hidden = !(S.teams && !teams.length);
     el.list.textContent = '';
@@ -101,9 +143,10 @@ export function initShare({ viewedTag, onUnauthorized }) {
         s.textContent = text;
         return s;
       };
-      meta.append('Password ', pw, ' · ', piece(buildText(t.build)));
+      if (!t.needsNewPassword) meta.append('Password ', pw, ' · ');
+      meta.append(piece(buildText(t.build)));
       if (t.added) meta.append(' · ', piece(`Added ${dateText(t.added)}`));
-      if (isGuessable(t.code, t.name)) {
+      if (!t.needsNewPassword && isGuessable(t.code, t.name)) {
         const w = document.createElement('span');
         w.dataset.kind = 'warn';
         w.className = 'nowrap';
@@ -111,6 +154,15 @@ export function initShare({ viewedTag, onUnauthorized }) {
         meta.append(w);
       }
       li.append(head, meta);
+      if (t.needsNewPassword) {
+        const bad = document.createElement('p');
+        bad.className = 'line';
+        bad.dataset.kind = 'bad';
+        bad.setAttribute('role', 'alert');
+        bad.textContent = NEW_PASSWORD_TEXT;
+        li.append(bad);
+      }
+      li.append(routeBoxes(t.routes, { team: String(i) }, `Routes ${t.name} can see`));
 
       if (S.confirm === t.name) {
         const box = document.createElement('div');
@@ -137,7 +189,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
         copyLink.setAttribute('aria-label', `Copy Link for ${t.name}`);
         const rm = button('Remove', { ask: String(i) }, 'link danger');
         rm.setAttribute('aria-label', `Remove ${t.name}`);
-        row.append(copyMsg, copyLink, grow, rm);
+        if (t.needsNewPassword) {
+          const fix = button('Set New Password', { edit: String(i) }, 'btn bordered accent-text primary');
+          fix.setAttribute('aria-label', `Set a new password for ${t.name}`);
+          row.append(fix, grow, rm);
+        } else row.append(copyMsg, copyLink, grow, rm);
         li.append(row);
       }
       el.list.appendChild(li);
@@ -165,9 +221,23 @@ export function initShare({ viewedTag, onUnauthorized }) {
     const known = !!name && (S.teams || []).some((t) => t.name.toLowerCase() === name);
     el.add.textContent = known ? 'Update Team' : 'Add Team';
     const code = normalCode(el.code.value);
-    const easy = code.length >= 4 && isGuessable(code, el.name.value);
-    el.codeHint.hidden = !easy;
-    el.codeHint.textContent = easy ? 'Anyone at the event could guess this. A longer password is safer.' : '';
+    const short = code.length > 0 && code.length < CODE_MIN;
+    const easy = !short && code.length >= CODE_MIN && isGuessable(code, el.name.value);
+    el.codeHint.hidden = !(short || easy);
+    el.codeHint.textContent = short ? `Use at least ${CODE_MIN} characters.` : easy ? 'Anyone at the event could guess this. A longer password is safer.' : '';
+  }
+
+  // The existing update path: the team's name goes into the form with an empty password, ready for a new one.
+  function startEdit(t) {
+    if (!t) return;
+    el.name.value = t.name;
+    el.code.value = '';
+    S.codeEdited = true;
+    el.formHint.hidden = true;
+    paintForm();
+    note('warn', NEW_PASSWORD_TEXT);
+    el.disc.open = true;
+    el.code.focus();
   }
 
   /* ----- copying ----- */
@@ -193,14 +263,14 @@ export function initShare({ viewedTag, onUnauthorized }) {
   async function onCopy(kind, i) {
     const t = (S.teams || [])[i];
     if (!t) return;
-    const text = kind === 'link' ? PARTNER_URL : shareMessage(t.code);
+    const text = kind === 'link' ? partnerLink(location.origin) : shareMessage(t.code, partnerLink(location.origin));
     if (await copyText(text)) {
       S.copied = `${kind === 'link' ? 'link' : 'msg'}-${i}`;
       note('good', kind === 'link' ? `Copied the link for ${t.name}.` : `Copied the message for ${t.name}. Paste it to them.`);
       clearTimeout(S.copyTimer);
       S.copyTimer = setTimeout(() => { S.copied = null; render(); }, 1800);
     } else {
-      note('warn', `Couldn't copy here. Send them ${PARTNER_URL} with the password ${t.code}.`);
+      note('warn', `Couldn't copy here. Send them ${partnerLink(location.origin)} with the password ${t.code}.`);
     }
     renderKeepingFocus(`[data-copy="${kind}"][data-i="${i}"]`);
   }
@@ -236,6 +306,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     const b = e.target && e.target.closest ? e.target.closest('button') : null;
     if (!b || !el.list.contains(b)) return;
     if (b.dataset.copy) { onCopy(b.dataset.copy, +b.dataset.i); return; }
+    if (b.dataset.edit) { startEdit((S.teams || [])[+b.dataset.edit]); return; }
     if (b.dataset.ask) {
       S.confirm = (S.teams || [])[+b.dataset.ask]?.name || null;
       renderKeepingFocus('[data-cancel]');
@@ -249,6 +320,21 @@ export function initShare({ viewedTag, onUnauthorized }) {
     }
     if (b.dataset.remove) onRemove(+b.dataset.remove);
   });
+  // A tick on a team's list saves at once: the whole team goes back with the new set of routes.
+  el.list.addEventListener('change', async (e) => {
+    const box = e.target;
+    if (!box || box.type !== 'checkbox' || box.dataset.team === undefined || S.busy) return;
+    const t = (S.teams || [])[+box.dataset.team];
+    if (!t) return;
+    // The stored password no longer works and the server refuses it, so a tick is never sent with it.
+    if (t.needsNewPassword) { render(); startEdit(t); return; }
+    const routes = ticked(box.closest('.routes'));
+    setBusy(true);
+    const r = await call({ method: 'POST', body: { name: t.name, code: t.code, build: t.build, routes } });
+    setBusy(false);
+    if (r.ok) { S.teams = r.teams; S.loaded = Date.now(); note('good', `Saved the routes ${t.name} can see.`); } else note('bad', r.message);
+    render();
+  });
   el.list.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && S.confirm) {
       const i = (S.teams || []).findIndex((t) => t.name === S.confirm);
@@ -260,7 +346,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
   /* ----- adding ----- */
 
   el.name.addEventListener('input', () => {
-    if (!S.codeEdited) el.code.value = defaultCode(el.name.value);
+    // A new team starts with a random password, kept while the name is typed. Nothing is suggested before a name.
+    if (!S.codeEdited) {
+      if (!el.name.value.trim()) { S.suggested = ''; el.code.value = ''; }
+      else { if (!S.suggested) S.suggested = randomCode(undefined, el.name.value); el.code.value = S.suggested; }
+    }
     el.formHint.hidden = true;
     paintForm();
   });
@@ -268,6 +358,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
     S.codeEdited = el.code.value !== '';
     el.formHint.hidden = true;
     paintForm();
+  });
+
+  el.routes.addEventListener('change', () => {
+    S.routesEdited = true;
+    S.formRoutes = ticked(el.routes);
   });
 
   el.form.addEventListener('submit', async (e) => {
@@ -283,7 +378,11 @@ export function initShare({ viewedTag, onUnauthorized }) {
       return;
     }
     setBusy(true);
-    const r = await call({ method: 'POST', body: { name: name.value, code: code.value, build: el.build.value || 'latest' } });
+    // A new team gets the ticked routes. A team already on the list keeps its own unless these boxes were touched.
+    const known = (S.teams || []).some((t) => t.name.toLowerCase() === name.value.toLowerCase());
+    const body = { name: name.value, code: code.value, build: el.build.value || 'latest' };
+    if (S.choices.length && (!known || S.routesEdited)) body.routes = ticked(el.routes);
+    const r = await call({ method: 'POST', body });
     setBusy(false);
     if (!r.ok) {
       el.formHint.textContent = r.message;
@@ -293,7 +392,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     }
     const updated = r.status === 200;
     S.teams = r.teams; S.loaded = Date.now();
-    el.name.value = ''; el.code.value = ''; S.codeEdited = false;
+    el.name.value = ''; el.code.value = ''; S.codeEdited = false; S.routesEdited = false; S.suggested = '';
     note('good', `${updated ? 'Updated' : 'Added'} ${name.value}. Copy the message and send it to them.`);
     render();
     const i = S.teams.findIndex((t) => t.name.toLowerCase() === name.value.toLowerCase());
@@ -304,7 +403,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
   el.disc.addEventListener('toggle', () => { if (el.disc.open) refresh(); });
 
   return {
-    // Shown only with a team code; a new code (or none) drops the old list.
+    // Shown once the page is signed in; hiding it drops the old list.
     setVisible(on) {
       if (el.panel.hidden === !on) return;
       el.panel.hidden = !on;

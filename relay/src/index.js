@@ -1,3 +1,5 @@
+import { DurableObject } from "cloudflare:workers";
+
 const REPOSITORY = "Whyater/40217S-Robot-Data";
 const MAX_REQUEST_BYTES = 1_000_000;
 const MAX_BODY_CHARS = 600_000;
@@ -162,6 +164,68 @@ function ip48Key(request) {
   return groups ? `${groups.slice(0, 3).join(":")}::/48` : null;
 }
 
+/* ---------- rate limits: one Durable Object per limiter and key ---------- */
+
+// The Workers rate limiting bindings count per machine and per Cloudflare location and sync in the background,
+// so in production they never refused anything (36 wrong logins and 190 wrong partner passwords in about a
+// minute from one address all got 401). A Durable Object is one instance worldwide with strongly consistent
+// storage, so its count is exact. Each limiter name and key gets its own object, holding one fixed window.
+export class RateLimiter extends DurableObject {
+  // Counts this call, then says whether it is still inside the limit. Every call counts, refused ones too.
+  async hit(limit, periodSeconds) {
+    if (!Number.isInteger(limit) || limit < 0 || !(periodSeconds > 0)) throw new Error("bad limit");
+    const now = Date.now();
+    let window = await this.ctx.storage.get("window");
+    // A new window once the old one is over (or the clock went backward).
+    if (!window || now >= window.start + periodSeconds * 1000 || now < window.start) window = { start: now, count: 0 };
+    window.count += 1;
+    await this.ctx.storage.put("window", window);
+    return { success: window.count <= limit, count: window.count };
+  }
+}
+
+// The limits, by the names the old [[ratelimits]] bindings had: [calls per period, period in seconds].
+const RATE_LIMITS = {
+  LIMITER: [10, 60], // sends, and changes to the partner list
+  LIMITER_READ: [30, 60], // map reads and partner passwords
+  LIMITER_LOGIN: [10, 60], // sign-ins per address and per IPv6 /48
+  LIMITER_LOGIN_ALL: [60, 60], // every sign-in everywhere
+};
+
+// A limiter with the same .limit({ key }) -> { success } shape as a rate limiting binding, counted by RATE_DO.
+// If the Durable Object can't be reached the answer is { success: false, unavailable: true }: the request is
+// refused (503), never let through uncounted.
+export function makeLimiter(env, name, limit, period) {
+  return {
+    async limit({ key }) {
+      try {
+        const stub = env.RATE_DO.get(env.RATE_DO.idFromName(`${name}|${key}`));
+        const result = await stub.hit(limit, period);
+        return { success: result?.success === true };
+      } catch {
+        return { success: false, unavailable: true };
+      }
+    },
+  };
+}
+
+// With RATE_DO bound, every limiter is the Durable Object one. Without it (an older deploy, or before lockdown)
+// the old bindings stay as they were; lockdown refuses to run without RATE_DO (lockdownConfigured). One wrapped
+// env per env object, so whatever is keyed by env (the GitHub answer memos) is still shared between requests.
+const limitedEnvs = new WeakMap();
+function withLimiters(env) {
+  if (!env?.RATE_DO) return env;
+  let wrapped = limitedEnvs.get(env);
+  if (!wrapped) {
+    wrapped = Object.create(env);
+    for (const [name, [limit, period]] of Object.entries(RATE_LIMITS)) wrapped[name] = makeLimiter(env, name, limit, period);
+    limitedEnvs.set(env, wrapped);
+  }
+  return wrapped;
+}
+
+const TRY_AGAIN = { ok: false, error: "try again" };
+
 /* ---------- team auth: the X-Team-Code header or the session cookie ---------- */
 
 const SESSION_COOKIE = "scourge_session";
@@ -237,8 +301,8 @@ function strongPassword(password) {
 
 // Lockdown only runs when everything it leans on is there; otherwise every route but CI's ingest answers 500, and
 // nothing opens up or falls back to a weaker key.
-const lockdownConfigured = (env) => strongPassword(env.UPLOADER_PASSWORD) && Boolean(env.INGEST_TOKEN) &&
-  Boolean(env.LIMITER_LOGIN) && Boolean(env.LIMITER_LOGIN_ALL) && Boolean(env.LIMITER_READ) && Boolean(env.LIMITER);
+// The sign-in limits need RATE_DO: the old rate limiting bindings were measured not refusing anything.
+const lockdownConfigured = (env) => strongPassword(env.UPLOADER_PASSWORD) && Boolean(env.INGEST_TOKEN) && Boolean(env.RATE_DO);
 
 // The password team auth compares against in the current mode.
 const teamSecret = (env) => (lockdownOn(env) ? env.UPLOADER_PASSWORD : env?.TEAM_CODE);
@@ -298,16 +362,18 @@ function noStoreJson(payload, status, extra = {}) {
 // compare (LIMITER_LOGIN, about 10 per minute per address), so a guesser gets no answer once it runs out.
 async function handleLogin(request, env) {
   if (!lockdownOn(env)) return notSetUp();
-  // Three counts, all before the body is read: the address (an IPv6 /64), its /48 for IPv6 (10 per minute each,
-  // LIMITER_LOGIN), and every sign-in everywhere (60 per minute, LIMITER_LOGIN_ALL), so spreading guesses over
-  // many addresses doesn't help much. Any one running out answers 429. Lockdown won't run without both bindings.
+  // Up to three counts, all before the body is read: the address (an IPv6 /64) and, for IPv6, its /48 (10 per
+  // minute each, LIMITER_LOGIN); then, only if both allow it, every sign-in everywhere (60 per minute,
+  // LIMITER_LOGIN_ALL). A try the address limit refuses never reaches the global count, so one address adds at
+  // most 10 a minute to it and can't lock everyone else out alone. Any count running out answers 429; a count
+  // that can't be reached answers 503.
   const net48 = ip48Key(request);
-  const checks = [
-    env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` }),
-    env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }),
-  ];
-  if (net48) checks.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
-  const results = await Promise.all(checks);
+  const local = [env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` })];
+  if (net48) local.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
+  const results = await Promise.all(local);
+  if (results.some((r) => r?.unavailable)) return noStoreJson(TRY_AGAIN, 503);
+  if (results.every((r) => r?.success)) results.push(await env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }));
+  if (results.some((r) => r?.unavailable)) return noStoreJson(TRY_AGAIN, 503);
   if (results.some((r) => !r?.success)) return noStoreJson({ ok: false, error: "too many tries" }, 429);
   const bodyRead = await readRequestBody(request, MAX_LOGIN_BODY);
   if (bodyRead.error) return noStoreJson({ ok: false, error: "request too large" }, 413);
@@ -457,7 +523,8 @@ async function handleMap(request, env, url) {
   // Before lockdown, the old read limit slows guessing the team code. In lockdown no password is checked here
   // (only the session token, which can't be guessed), so the limit is left to /login.
   if (env?.LIMITER_READ && !lockdownOn(env)) {
-    const { success } = await env.LIMITER_READ.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER_READ.limit({ key: ipKey(request) });
+    if (unavailable) return mapResponse(TRY_AGAIN, 503);
     if (!success) return mapResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!teamSecret(env) || !env?.MAP) {
@@ -622,7 +689,8 @@ async function handlePlans(request, env) {
   }
   // Before the code check, so this also slows guessing the team code.
   if (env?.LIMITER) {
-    const { success } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER.limit({ key: ipKey(request) });
+    if (unavailable) return plansResponse(TRY_AGAIN, 503);
     if (!success) return plansResponse({ ok: false, error: "too many sends, try again in a minute" }, 429);
   }
   if (!teamSecret(env) || !env?.GITHUB_TOKEN) {
@@ -1129,7 +1197,8 @@ async function handleDownload(request, url, env) {
 async function handleInstallScript(request, env) {
   if (request.method !== "GET" && request.method !== "HEAD") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
   if (env?.LIMITER_READ) {
-    const { success } = await env.LIMITER_READ.limit({ key: clientIp(request) });
+    const { success, unavailable } = await env.LIMITER_READ.limit({ key: clientIp(request) });
+    if (unavailable) return noStoreJson(TRY_AGAIN, 503);
     if (!success) return noStoreJson({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!env?.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
@@ -1331,7 +1400,8 @@ async function handlePartners(request, env, url) {
   const limiter = locked ? (request.method === "GET" ? null : env?.LIMITER) : request.method === "GET" ? env?.LIMITER_READ : env?.LIMITER;
   if (limiter) {
     const key = locked ? `partners:${ipKey(request)}` : request.headers.get("CF-Connecting-IP") || "unknown";
-    const { success } = await limiter.limit({ key });
+    const { success, unavailable } = await limiter.limit({ key });
+    if (unavailable) return partnersResponse(TRY_AGAIN, 503);
     if (!success) return partnersResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!teamSecret(env) || !env?.MAP) {
@@ -1486,7 +1556,8 @@ async function handlePartnerMap(request, env) {
   // partner:<ip>, so it never shares a count with anything else.
   if (env?.LIMITER_READ) {
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-    const { success } = await env.LIMITER_READ.limit({ key: lockdownOn(env) ? `partner:${ipKey(request)}` : ip });
+    const { success, unavailable } = await env.LIMITER_READ.limit({ key: lockdownOn(env) ? `partner:${ipKey(request)}` : ip });
+    if (unavailable) return partnerResponse(TRY_AGAIN, 503);
     if (!success) return partnerResponse({ ok: false, error: "too many tries, try again in a minute" }, 429);
   }
   if (!env?.MAP) {
@@ -1526,7 +1597,8 @@ async function handleResults(request, env) {
   // The client is public, so anyone can call this. A per-address limit keeps a spammer to a
   // trickle of issues; a whole team sending from one school address stays far under it.
   if (env?.LIMITER) {
-    const { success } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    const { success, unavailable } = await env.LIMITER.limit({ key: ipKey(request) });
+    if (unavailable) return resultsResponse(TRY_AGAIN, 503);
     if (!success) return resultsResponse({ ok: false, error: "too many sends, try again in a minute" }, 429);
   }
   if (!env?.GITHUB_TOKEN) {
@@ -1687,6 +1759,6 @@ function withOwnOrigin(request, url, response) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    return withOwnOrigin(request, url, await route(request, env, url));
+    return withOwnOrigin(request, url, await route(request, withLimiters(env), url));
   },
 };

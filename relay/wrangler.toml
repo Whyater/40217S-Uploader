@@ -19,7 +19,20 @@ html_handling = "none"
 binding = "MAP"
 id = "3df4257dc93d420c919cefa7704b93f6"
 
-# About 10 sends per minute per address (Workers rate limiting binding; Cloudflare counts per location, so it is approximate).
+# Rate limits: one Durable Object (RateLimiter in src/index.js) per limiter and key, an exact count per minute.
+# The [[ratelimits]] bindings below were measured not refusing anything in production (they count per machine
+# and per location), so they are only a fallback for a deploy without RATE_DO, and lockdown refuses to run
+# without RATE_DO. SQLite-backed, which the Workers Free plan allows. The first deploy with this runs the v1
+# migration that creates the class; never edit or remove a migration once deployed, add a new tag instead.
+[[durable_objects.bindings]]
+name = "RATE_DO"
+class_name = "RateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiter"]
+
+# Fallback only (see above). About 10 sends per minute per address.
 [[ratelimits]]
 name = "LIMITER"
 namespace_id = "1001"

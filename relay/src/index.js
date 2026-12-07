@@ -133,22 +133,33 @@ function sameSecret(given, secret) {
 
 const clientIp = (request) => request.headers.get("CF-Connecting-IP") || "unknown";
 
-// The rate limit key for an address. One IPv6 user usually holds a whole /64, so an IPv6 address counts as its
-// /64 (the first four groups); an IPv4 address counts as itself.
-function ipKey(request) {
-  const ip = clientIp(request);
-  if (!ip.includes(":")) return ip;
-  const bare = ip.split("%")[0].toLowerCase();
-  const halves = bare.split("::");
-  if (halves.length > 2) return bare;
+// The eight groups of an IPv6 address, or null for IPv4 (or anything unreadable as IPv6).
+function ipv6Groups(ip) {
+  if (!ip.includes(":")) return null;
+  const halves = ip.split("%")[0].toLowerCase().split("::");
+  if (halves.length > 2) return null;
   const head = halves[0] ? halves[0].split(":") : [];
   const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
   // An IPv4 tail (::ffff:1.2.3.4) takes two groups.
   const width = tail.length && tail[tail.length - 1].includes(".") ? tail.length + 1 : tail.length;
   const groups = halves.length === 2 ? [...head, ...Array(Math.max(0, 8 - head.length - width)).fill("0"), ...tail] : head;
-  const prefix = groups.slice(0, 4).map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? g.replace(/^0+(?=.)/, "") : "x"));
-  while (prefix.length < 4) prefix.push("0");
-  return `${prefix.join(":")}::/64`;
+  while (groups.length < 8) groups.push("0");
+  return groups.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? g.replace(/^0+(?=.)/, "") : "x"));
+}
+
+// The rate limit key for an address. One IPv6 user usually holds a whole /64, so an IPv6 address counts as its
+// /64 (the first four groups); an IPv4 address counts as itself.
+function ipKey(request) {
+  const ip = clientIp(request);
+  const groups = ipv6Groups(ip);
+  if (!groups) return ip.includes(":") ? ip.toLowerCase() : ip;
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+// An IPv6 address's /48 (one site usually holds a whole /48), or null for IPv4.
+function ip48Key(request) {
+  const groups = ipv6Groups(clientIp(request));
+  return groups ? `${groups.slice(0, 3).join(":")}::/48` : null;
 }
 
 /* ---------- team auth: the X-Team-Code header or the session cookie ---------- */
@@ -209,11 +220,25 @@ async function validSession(value, env) {
 // The lockdown switch. Unset (or empty): every route that existed before behaves exactly as it did, and the new
 // ones answer 503. Set: one password, UPLOADER_PASSWORD, gates the whole uploader and TEAM_CODE stops working.
 const lockdownOn = (env) => typeof env?.UPLOADER_PASSWORD === "string" && env.UPLOADER_PASSWORD.length > 0;
-// Lockdown only runs when everything it leans on is there; otherwise every lockdown surface answers 500 and
-// nothing opens up or falls back to a weaker key. UPLOADER_PASSWORD must be at least 12 characters.
+// The plain var LOCKDOWN = "required" makes lockdown mandatory: from then on a missing or weak UPLOADER_PASSWORD
+// shuts everything (500) instead of quietly reopening the old open mode.
+const lockdownRequired = (env) => env?.LOCKDOWN === "required";
+
+// UPLOADER_PASSWORD rules: printable ASCII only, no space at either end, at least 12 characters that are not
+// spaces, at least 8 different characters.
 const MIN_UPLOADER_PASSWORD = 12;
-const lockdownConfigured = (env) => env.UPLOADER_PASSWORD.length >= MIN_UPLOADER_PASSWORD &&
-  Boolean(env.INGEST_TOKEN) && Boolean(env.LIMITER_LOGIN) && Boolean(env.LIMITER_READ) && Boolean(env.LIMITER);
+const MIN_DISTINCT_CHARACTERS = 8;
+function strongPassword(password) {
+  if (typeof password !== "string" || !/^[\x20-\x7e]+$/.test(password)) return false;
+  if (password !== password.trim()) return false;
+  if (password.replace(/ /g, "").length < MIN_UPLOADER_PASSWORD) return false;
+  return new Set(password).size >= MIN_DISTINCT_CHARACTERS;
+}
+
+// Lockdown only runs when everything it leans on is there; otherwise every route but CI's ingest answers 500, and
+// nothing opens up or falls back to a weaker key.
+const lockdownConfigured = (env) => strongPassword(env.UPLOADER_PASSWORD) && Boolean(env.INGEST_TOKEN) &&
+  Boolean(env.LIMITER_LOGIN) && Boolean(env.LIMITER_LOGIN_ALL) && Boolean(env.LIMITER_READ) && Boolean(env.LIMITER);
 
 // The password team auth compares against in the current mode.
 const teamSecret = (env) => (lockdownOn(env) ? env.UPLOADER_PASSWORD : env?.TEAM_CODE);
@@ -273,10 +298,17 @@ function noStoreJson(payload, status, extra = {}) {
 // compare (LIMITER_LOGIN, about 10 per minute per address), so a guesser gets no answer once it runs out.
 async function handleLogin(request, env) {
   if (!lockdownOn(env)) return notSetUp();
-  if (env?.LIMITER_LOGIN) {
-    const { success } = await env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` });
-    if (!success) return noStoreJson({ ok: false, error: "too many tries" }, 429);
-  }
+  // Three counts, all before the body is read: the address (an IPv6 /64), its /48 for IPv6 (10 per minute each,
+  // LIMITER_LOGIN), and every sign-in everywhere (60 per minute, LIMITER_LOGIN_ALL), so spreading guesses over
+  // many addresses doesn't help much. Any one running out answers 429. Lockdown won't run without both bindings.
+  const net48 = ip48Key(request);
+  const checks = [
+    env.LIMITER_LOGIN.limit({ key: `login:${ipKey(request)}` }),
+    env.LIMITER_LOGIN_ALL.limit({ key: "login:all" }),
+  ];
+  if (net48) checks.push(env.LIMITER_LOGIN.limit({ key: `login48:${net48}` }));
+  const results = await Promise.all(checks);
+  if (results.some((r) => !r?.success)) return noStoreJson({ ok: false, error: "too many tries" }, 429);
   const bodyRead = await readRequestBody(request, MAX_LOGIN_BODY);
   if (bodyRead.error) return noStoreJson({ ok: false, error: "request too large" }, 413);
   let code;
@@ -285,7 +317,8 @@ async function handleLogin(request, env) {
   } catch {
     return noStoreJson({ ok: false, error: "invalid JSON" }, 400);
   }
-  if (typeof code !== "string" || !sameSecret(code, env.UPLOADER_PASSWORD)) {
+  // A code the installer could never send (not printable ASCII, or over 128 characters) is simply wrong.
+  if (typeof code !== "string" || code.length > 128 || !/^[\x20-\x7e]*$/.test(code) || !sameSecret(code, env.UPLOADER_PASSWORD)) {
     return noStoreJson({ ok: false, error: "wrong password" }, 401);
   }
   const { token, exp } = await makeSession(env);
@@ -866,7 +899,9 @@ async function fetchReleaseAsset(env, tag, name, maxBytes) {
 // stored public (the cache refuses private answers) under a made-up host, and only read after an auth check.
 async function cachedReleaseAsset(env, tag, name, maxBytes) {
   const cache = edgeCache();
-  const cacheKey = new Request(`https://asset-cache.invalid/${tag}/${name}`);
+  // Its own made-up host, so the open (pre-lockdown) /asset path, which reads asset-cache.invalid without any
+  // check, can never serve a file this path fetched with the token.
+  const cacheKey = new Request(`https://locked-asset-cache.invalid/${tag}/${name}`);
   if (cache) {
     const hit = await cache.match(cacheKey).catch(() => undefined);
     if (hit) return { bytes: await hit.arrayBuffer() };
@@ -897,7 +932,7 @@ function openAssetError(payload, status, cache = "no-store") {
   });
 }
 
-async function handleAssetOpen(request, url, env) {
+async function handleAssetOpen(request, url) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: { ...OPEN_ASSET_CORS_HEADERS, "Access-Control-Max-Age": "86400" } });
   }
@@ -924,11 +959,7 @@ async function handleAssetOpen(request, url, env) {
       await sleep(ASSET_RETRY_MS);
       upstream = await fetchAssetOnce(source);
     }
-    // Still refused: anonymous downloads from Cloudflare's shared addresses are rate-limited, so ask
-    // through the API with the relay's own token, which has its own, much higher limit.
-    if ((upstream.status === 429 || upstream.status >= 500) && env?.GITHUB_TOKEN) {
-      upstream = await fetchAssetWithToken(tag, name, env.GITHUB_TOKEN);
-    }
+    // No token fallback here: this path answers anyone, so it only ever makes anonymous public downloads.
   } catch {
     return openAssetError({ ok: false, error: "GitHub did not answer" }, 502);
   }
@@ -952,27 +983,6 @@ function fetchAssetOnce(source) {
   return fetch(source, { headers: { "User-Agent": "scourge-results-relay" }, redirect: "follow" });
 }
 
-// The release's asset list, then that asset's bytes, both through api.github.com with the token.
-async function fetchAssetWithToken(tag, name, token) {
-  const headers = { "User-Agent": "scourge-results-relay", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28" };
-  const release = await fetch(`https://api.github.com/repos/${ASSET_REPOSITORY}/releases/tags/${tag}`, {
-    headers: { ...headers, Accept: "application/vnd.github+json" },
-  });
-  if (!release.ok) return release;
-  const asset = ((await release.json()).assets ?? []).find((a) => a && a.name === name);
-  if (!asset) return new Response(null, { status: 404 });
-  // The API answers with a redirect to a signed download address. Follow it by hand, without the
-  // token, so the token only ever goes to api.github.com.
-  const pointer = await fetch(`https://api.github.com/repos/${ASSET_REPOSITORY}/releases/assets/${asset.id}`, {
-    headers: { ...headers, Accept: "application/octet-stream" },
-    redirect: "manual",
-  });
-  const location = pointer.headers.get("Location");
-  if (pointer.status >= 300 && pointer.status < 400 && location) {
-    return fetch(location, { headers: { "User-Agent": "scourge-results-relay" }, redirect: "follow" });
-  }
-  return pointer;
-}
 
 const fileError = (status) => (status === 404
   ? { error: "no such file", status: 404 }
@@ -1148,7 +1158,8 @@ function staticPath(url) {
   } catch {
     return null;
   }
-  if (/[\\\0]/.test(path) || /\/\.|\/\//.test(path)) return null;
+  // One decode only: a path that still has a % in it (a double-encoded %252e, say) is refused, not decoded again.
+  if (path.includes("%") || /[\\\0]/.test(path) || /\/\.|\/\//.test(path)) return null;
   const lower = path.toLowerCase();
   if (lower === "/package.json" || lower === "/test" || lower.startsWith("/test/") || lower.includes("node_modules")) return null;
   return path;
@@ -1160,9 +1171,11 @@ function wantsHtml(request, path) {
   return (request.headers.get("Accept") ?? "").includes("text/html") || path.endsWith(".html") || path.endsWith("/");
 }
 
-function fetchFromAssets(request, env, url) {
-  const pathname = url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname;
-  return env.ASSETS.fetch(new Request(new URL(pathname, url.origin).toString(), { method: request.method, headers: request.headers }));
+// Asks web/ for the decoded path that was checked, never the raw one, so the check and the fetch see the same path.
+function fetchFromAssets(request, env, url, path) {
+  const target = new URL(url.origin);
+  target.pathname = path.endsWith("/") ? `${path}index.html` : path;
+  return env.ASSETS.fetch(new Request(target.toString(), { method: request.method, headers: request.headers }));
 }
 
 async function handleStatic(request, env, url) {
@@ -1173,7 +1186,7 @@ async function handleStatic(request, env, url) {
   if (path === "/partner") return Response.redirect(new URL(`/partner.html${url.search}`, url.origin).toString(), 302);
   if (isPublicFile(path)) {
     if (!reading) return jsonResponse({ ok: false, error: "method not allowed" }, 405);
-    return fetchFromAssets(request, env, url);
+    return fetchFromAssets(request, env, url, path);
   }
   const auth = await teamAuth(request, env);
   if (!auth.ok) {
@@ -1181,7 +1194,7 @@ async function handleStatic(request, env, url) {
     return noStoreJson({ ok: false, error: auth.status === 401 ? "sign in first" : auth.error }, auth.status);
   }
   if (!reading) return jsonResponse({ ok: false, error: "method not allowed" }, 405);
-  const upstream = await fetchFromAssets(request, env, url);
+  const upstream = await fetchFromAssets(request, env, url, path);
   const response = new Response(upstream.body, upstream);
   const html = (response.headers.get("Content-Type") ?? "").includes("text/html") || path.endsWith(".html") || path.endsWith("/");
   response.headers.set("Cache-Control", html ? "no-store" : "private, no-cache");
@@ -1284,6 +1297,12 @@ async function cleanPartner(payload, env, teams) {
   // A partner password can never be one that opens anything else. Every secret is compared, on hashes and with
   // no early exit, and the answer never says which one matched, so this can't be used to test password guesses.
   if (await matchesSecret(code, [env.TEAM_CODE, env.INGEST_TOKEN, env.UPLOADER_PASSWORD])) {
+    return { error: "choose a different password" };
+  }
+  // Nor the team's own name, or the name with a few characters added ("ironlions1"): too easy to guess.
+  const bareName = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const bareCode = code.replace(/[^a-z0-9]/g, "");
+  if (bareName && bareCode.includes(bareName) && bareCode.length <= bareName.length + 4) {
     return { error: "choose a different password" };
   }
   if (teams.some((t) => !same(t) && t.code === code)) return { error: "another team already has that password" };
@@ -1614,7 +1633,7 @@ const LOCKDOWN_ROUTES = new Set(["/login", "/logout", "/session", "/builds", "/m
 async function route(request, env, url) {
   const path = url.pathname;
   // CI's ingest routes keep working; everything else waits until lockdown is fully set up.
-  if (lockdownOn(env) && !lockdownConfigured(env) && path !== "/map/recorded" && !path.startsWith("/map/sim/")) {
+  if ((lockdownOn(env) || lockdownRequired(env)) && !lockdownConfigured(env) && path !== "/map/recorded" && !path.startsWith("/map/sim/")) {
     return noStoreJson({ ok: false, error: "not configured" }, 500);
   }
   if (path === "/map") return handleMap(request, env, url);
@@ -1633,7 +1652,7 @@ async function route(request, env, url) {
   if (path === "/plans") return handlePlans(request, env);
   if (path === "/results") return handleResults(request, env);
   const locked = lockdownOn(env);
-  if (path === "/asset") return locked ? handleAsset(request, url, env) : handleAssetOpen(request, url, env);
+  if (path === "/asset") return locked ? handleAsset(request, url, env) : handleAssetOpen(request, url);
   if (LOCKDOWN_ROUTES.has(path)) {
     if (!locked) return notSetUp();
     if (path === "/login") {

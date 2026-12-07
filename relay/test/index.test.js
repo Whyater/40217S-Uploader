@@ -978,22 +978,22 @@ test("add, list, update and remove a partner", async () => {
   const listed = await (await worker.fetch(partnersCall("GET"), env)).json();
   assert.deepEqual(listed.teams, []);
   assert.deepEqual(listed.route_choices.map((r) => r.id), ["awp-L", "awp-R", "taught-A-L", "taught-A-R", "recf", "skills", "future-route"]);
-  const added = await addTeam(env, { name: "  Archive ", code: " Archive-1 ", build: "latest", junk: "dropped" });
+  const added = await addTeam(env, { name: "  Archive ", code: " Harbor-Key-1 ", build: "latest", junk: "dropped" });
   assert.equal(added.status, 201);
   const [team] = (await added.json()).teams;
   assert.deepEqual(Object.keys(team).sort(), ["added", "build", "code", "name", "routes"]);
   assert.deepEqual(team.routes, ["awp-L", "awp-R"], "an add without routes gets the match autonomous");
   assert.equal(team.name, "Archive");
-  assert.equal(team.code, "archive-1");
+  assert.equal(team.code, "harbor-key-1");
   assert.ok(!Number.isNaN(Date.parse(team.added)));
-  assert.equal((await worker.fetch(partnerGet("archive-1"), env)).status, 200);
+  assert.equal((await worker.fetch(partnerGet("harbor-key-1"), env)).status, 200);
 
   const updated = await addTeam(env, { name: "archive", code: "new-pass", build: "build-70-abc1234" });
   assert.equal(updated.status, 200);
   const teams = (await updated.json()).teams;
   assert.equal(teams.length, 1);
   assert.equal(teams[0].added, team.added, "an update keeps when it was added");
-  assert.equal((await worker.fetch(partnerGet("archive-1"), env)).status, 401, "the old password stops working");
+  assert.equal((await worker.fetch(partnerGet("harbor-key-1"), env)).status, 401, "the old password stops working");
   assert.equal((await (await worker.fetch(partnerGet("new-pass"), env)).json()).tag, "build-70-abc1234");
 
   assert.equal((await worker.fetch(partnersCall("DELETE", { query: "?name=Nobody" }), env)).status, 404);
@@ -1038,15 +1038,16 @@ test("partner validation", async () => {
   assert.equal((await worker.fetch(partnersCall("POST", { body: "{" }), env)).status, 400);
   assert.equal((await worker.fetch(partnersCall("POST", { body: { name: "B", code: "x".repeat(5000), build: "latest" } }), env)).status, 413);
   // A team's unchanged password still saves even though it is shorter than the minimum (stored before it).
-  assert.equal((await addTeam(env, { name: "Archive", code: "ARCHIVE", build: "latest" })).status, 200);
-  for (const ok of [{ name: "n".repeat(40), code: "c".repeat(64), build: "latest" }, { name: "Four", code: "four-four", build: "build-70-abc1234" }]) {
+  env.MAP.store.set("partners", JSON.stringify({ version: 1, teams: [archive, { ...archive, name: "Old", code: "short7x" }] }));
+  assert.equal((await addTeam(env, { name: "Old", code: "SHORT7X", build: "latest" })).status, 200);
+  for (const ok of [{ name: "n".repeat(40), code: "c".repeat(64), build: "latest" }, { name: "Four", code: "seven-seas", build: "build-70-abc1234" }]) {
     assert.equal((await addTeam(env, ok)).status, 201, ok.name);
   }
 });
 
 test("invisible formatting characters are taken out of a partner's name", async () => {
   const env = partnerEnv();
-  const added = await addTeam(env, { name: "\u202eIron\u200b Lions\u2069\ufeff", code: "iron-lions-9", build: "latest" });
+  const added = await addTeam(env, { name: "\u202eIron\u200b Lions\u2069\ufeff", code: "brass-gate-9", build: "latest" });
   assert.equal(added.status, 201);
   assert.equal((await added.json()).teams[0].name, "Iron Lions");
   const removed = await worker.fetch(partnersCall("DELETE", { query: "?name=Iron%E2%80%8B%20Lions" }), env);
@@ -1225,29 +1226,18 @@ test("GET /asset serves a cached copy without asking GitHub again", async () => 
   }
 });
 
-test("GET /asset falls back to the API with the relay's token when downloads stay rate-limited", async () => {
+test("GET /asset before lockdown never uses the relay's token, even when downloads stay rate-limited", async () => {
   const calls = [];
   const response = await withGitHub(async (url, options) => {
     calls.push({ url: String(url), auth: options?.headers?.Authorization ?? null });
-    if (String(url).startsWith("https://github.com/")) return new Response("slow down", { status: 429 });
-    if (String(url).endsWith("/releases/tags/build-432-53fdd69")) {
-      return new Response(JSON.stringify({ assets: [{ id: 11, name: "release.json" }, { id: 12, name: "hot.package.bin" }] }), { status: 200 });
-    }
-    if (String(url).endsWith("/releases/assets/12")) {
-      return new Response(null, { status: 302, headers: { Location: "https://release-assets.example/signed/12" } });
-    }
-    if (String(url) === "https://release-assets.example/signed/12") return new Response(new Uint8Array([9, 9]), { status: 200 });
-    return new Response("unexpected", { status: 500 });
+    return new Response("slow down", { status: 429 });
   }, () => worker.fetch(new Request(assetUrl("build-432-53fdd69", "hot.package.bin")), { GITHUB_TOKEN: "t0ken" }));
-  assert.equal(response.status, 200);
-  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([9, 9]));
-  assert.equal(calls.length, 5);
-  assert.equal(calls[0].auth, null);
-  assert.equal(calls[3].auth, "Bearer t0ken");
-  assert.ok(calls[3].url.endsWith("/releases/assets/12"));
-  // The signed download address never sees the token.
-  assert.equal(calls[4].url, "https://release-assets.example/signed/12");
-  assert.equal(calls[4].auth, null);
+  assert.equal(response.status, 502);
+  assert.equal(calls.length, 2, "the download and one retry, nothing else");
+  for (const c of calls) {
+    assert.ok(c.url.startsWith("https://github.com/"), c.url);
+    assert.equal(c.auth, null);
+  }
 });
 
 test("GET /asset without a token reports the 429 instead of retrying forever", async () => {

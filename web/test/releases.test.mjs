@@ -342,3 +342,27 @@ test('a build with a program name shows it and uploads slot 1 under it', async (
   assert.equal(modes[0].name, 'Chronos');
   assert.equal(modes[1].name, 'Scourge Auton Test');
 });
+
+test('a Slot 2 line in the notes body names slot 2 only for builds with a program name', async () => {
+  const { slot2Name, slotModes } = await import('../releases.js');
+  const mk = (tag, notes) => ({ release: { tag, notes, sha256: {} }, files: {} });
+  const ex = 'Built from abc1234: RED Chronos\n\nSlot 2: BLUE Chronos\nother text';
+  assert.equal(slot2Name(ex), 'BLUE Chronos');
+  assert.equal(slot2Name(ex.replace(/\n/g, '\r\n')), 'BLUE Chronos');
+  const modes = slotModes(mk('build-602-abc1234', ex));
+  assert.equal(modes[0].name, 'RED Chronos');
+  assert.equal(modes[1].name, 'BLUE Chronos');
+  // No line: default.
+  assert.equal(slot2Name('Built from abc1234: RED Chronos'), null);
+  assert.equal(slotModes(mk('build-602-abc1234', 'Built from abc1234: RED Chronos'))[1].name, 'Scourge Auton Test');
+  // Scourge subject: default.
+  const sc = 'Built from abc1234: Build 878\n\nSlot 2: X';
+  assert.equal(slot2Name(sc), null);
+  assert.equal(slotModes(mk('build-878-abc1234', sc))[1].name, 'Scourge Auton Test');
+  // Junk names, and the subject line itself, are ignored.
+  assert.equal(slot2Name('Built from abc1234: RED Chronos\nSlot 2: <script>'), null);
+  assert.equal(slot2Name('Built from abc1234: RED Chronos\nSlot 2: Build 5'), null);
+  assert.equal(slot2Name('Built from abc1234: RED Chronos\nSlot 2: ' + 'x'.repeat(21)), null);
+  assert.equal(slot2Name(''), null);
+  assert.equal(slot2Name(null), null);
+});

@@ -73,9 +73,12 @@ export function modeAvailable(build, modeId) {
 // build has no program for that slot.
 export function slotModes(build) {
   // A build with its own program name (Chronos) puts that name on slot 1.
-  const own = programName(build && build.release && build.release.notes);
+  const notes = build && build.release && build.release.notes;
+  const own = programName(notes);
   const first = own ? { ...MODES[0], name: own } : MODES[0];
-  const modes = [first, MODES[1], MODES[2], slot4Mode(build)];
+  const s2 = slot2Name(notes);
+  const second = s2 ? { ...MODES[1], name: s2 } : MODES[1];
+  const modes = [first, second, MODES[2], slot4Mode(build)];
   return modes.map((m) => ({ ...m, present: !!build && modeAvailable(build, m.id) }));
 }
 
@@ -102,6 +105,22 @@ export function programName(notes) {
   const name = m[1].trim();
   if (/^Build \d+$/i.test(name) || !PROGRAM_NAME_RE.test(name)) return null;
   return name;
+}
+
+// Slot 2's brain name: a notes body line of exactly "Slot 2: <name>" ("Slot 2: BLUE Chronos").
+// It counts only when the build also has a slot 1 program name (so Scourge builds never change)
+// and the name is a plain short one.
+export function slot2Name(notes) {
+  if (!programName(notes)) return null;
+  const lines = String(notes).split('\n');
+  for (let i = 1; i < lines.length; i++) {
+    const m = /^Slot 2:\s*(.*)$/.exec(lines[i].trim());
+    if (!m) continue;
+    const name = m[1].trim();
+    if (/^Build \d+$/i.test(name) || !PROGRAM_NAME_RE.test(name)) return null;
+    return name;
+  }
+  return null;
 }
 
 // Program names by tag, filled whenever a release's notes are read, so lists

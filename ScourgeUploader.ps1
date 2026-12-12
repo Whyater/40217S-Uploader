@@ -103,7 +103,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.12.0'
+$script:UploaderVersion = '2.12.1'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads.
@@ -3221,6 +3221,25 @@ function Get-ProgramName {
     return $subject
 }
 
+# Slot 2's brain name, from a body line of exactly "Slot 2: <name>" in the notes ("Slot 2: BLUE Chronos").
+# It counts only when the build has a slot 1 program name too (so Scourge builds never change) and the
+# name passes the same plain-name check. '' when there is none.
+function Get-Slot2Name {
+    param([string]$Notes)
+    if (-not (Get-ProgramName $Notes)) { return '' }
+    $lines = @(([string]$Notes) -split "`r?`n")
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i].Trim()
+        if ($line -cmatch '^Slot 2:\s*(.*)$') {
+            $name = $Matches[1].Trim()
+            if ($name -match '^Build \d+$') { return '' }
+            if ($name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$') { return '' }
+            return $name
+        }
+    }
+    return ''
+}
+
 # The program name of the build stored in one folder, read from its version.json. '' when there is none.
 function Get-FolderProgramName {
     param([string]$Folder)
@@ -3233,6 +3252,18 @@ function Get-FolderProgramName {
     } catch { return '' }
 }
 
+# Slot 2's name for the build stored in one folder, read from its version.json. '' when there is none.
+function Get-FolderSlot2Name {
+    param([string]$Folder)
+    if (-not $Folder) { return '' }
+    $path = Join-Path $Folder 'version.json'
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $v = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        return (Get-Slot2Name ([string]$v.notes))
+    } catch { return '' }
+}
+
 # The same for a build on this computer, by tag. A build that is not downloaded has no notes here.
 function Get-TagProgramName {
     param([string]$Tag)
@@ -3241,11 +3272,16 @@ function Get-TagProgramName {
 }
 
 # The brain name a slot's program goes up under. Slot 1 of a build with a program name uses it;
-# every other slot, and every build without one, keeps the mode's own name.
+# slot 2 uses the notes' "Slot 2:" name when there is one; every other slot, and every build without
+# a name, keeps the mode's own name.
 function Get-UploadName {
     param($Mode, [string]$Folder)
     if ([int]$Mode.Slot -eq 1) {
         $p = Get-FolderProgramName $Folder
+        if ($p) { return $p }
+    }
+    if ([int]$Mode.Slot -eq 2) {
+        $p = Get-FolderSlot2Name $Folder
         if ($p) { return $p }
     }
     return [string]$Mode.Name
@@ -9119,6 +9155,15 @@ if ($SelfTest) {
         $script:Kept = $savedKeptG
         $slotOne = $script:Modes[0]
         & $expectG (((Get-UploadName $slotOne (Join-Path $builds 'build-601-427398c')) -ceq 'Chronos') -and ((Get-UploadName $slotOne (Join-Path $builds 'build-313-3c15a66')) -ceq 'Scourge') -and ((Get-UploadName $script:Modes[1] (Join-Path $builds 'build-601-427398c')) -ceq 'Scourge Auton Test')) 'program name: slot 1 of Chronos uploads as Chronos, Scourge and the other slots keep their names'
+        $s2 = "Built from abc1234: RED Chronos`n`nSlot 2: BLUE Chronos`nother text"
+        & $expectG (((Get-Slot2Name $s2) -ceq 'BLUE Chronos') -and ((Get-Slot2Name ($s2 -replace "`n", "`r`n")) -ceq 'BLUE Chronos')) 'program name: "Slot 2: BLUE Chronos" under a Chronos subject should give BLUE Chronos for slot 2'
+        & $expectG (((Get-Slot2Name 'Built from abc1234: RED Chronos') -ceq '') -and ((Get-Slot2Name '') -ceq '')) 'program name: no Slot 2 line should give no slot 2 name'
+        & $expectG (((Get-Slot2Name "Built from abc1234: Build 878`n`nSlot 2: X") -ceq '') -and ((Get-Slot2Name "Slot 2: X`nBuilt from abc1234: RED Chronos") -ceq '')) 'program name: a Scourge subject with a Slot 2 line should give the default (no name)'
+        & $expectG (((Get-Slot2Name "Built from abc1234: RED Chronos`nSlot 2: <script>") -ceq '') -and ((Get-Slot2Name "Built from abc1234: RED Chronos`nSlot 2: Build 5") -ceq '')) 'program name: a junk Slot 2 name should give no name'
+        $s2dir = Join-Path $builds 'build-602-abc1234'
+        New-Item -ItemType Directory -Path $s2dir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $s2dir 'version.json'), (@{ notes = $s2 } | ConvertTo-Json), [System.Text.Encoding]::UTF8)
+        & $expectG (((Get-UploadName $script:Modes[1] $s2dir) -ceq 'BLUE Chronos') -and ((Get-UploadName $slotOne $s2dir) -ceq 'RED Chronos') -and ((Get-UploadName $script:Modes[1] (Join-Path $builds 'build-313-3c15a66')) -ceq 'Scourge Auton Test')) 'program name: slot 2 of a build with a Slot 2 line uploads as BLUE Chronos, other builds keep Scourge Auton Test'
     } catch {
         [void]$progFails.Add('program name check threw: ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber)
     } finally {

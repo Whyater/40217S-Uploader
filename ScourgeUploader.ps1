@@ -103,7 +103,7 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-$script:UploaderVersion = '2.12.1'
+$script:UploaderVersion = '2.12.2'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads.
@@ -4595,6 +4595,8 @@ function Get-RunRoutine {
     if ($label -match '^(?i)taught\s+([abc])$') { return $Matches[1].ToUpper() }
     # Predictions from before routes carried a label: these two Skills routines are found by name. Both run
     # past SkillsRunMinSeconds, so they are checked before the length rule.
+    # A driven Pinnacle run (Rec driver's "Rec RECF 92") is long too: it goes under RECF Skills, on the Pinnacle field.
+    if (($label -like 'rec recf*') -and ($null -ne (Get-CloudSimRoute 'recfskills'))) { return 'recfskills' }
     if (($label -ieq 'OSkills') -and ($null -ne (Get-CloudSimRoute 'oskills'))) { return 'oskills' }
     if (($label -ieq 'Skills 5+5') -and ($null -ne (Get-CloudSimRoute 'skills55'))) { return 'skills55' }
     if ($long) { return 'Skills' }
@@ -4617,6 +4619,7 @@ function Test-MapSessionShown {
     elseif ($route -ieq 'skills') { $want = 'Skills' }
     elseif ((Get-CloudRouteField) -ceq 'skills') { $want = $route }
     elseif (($null -ne $picked) -and $picked.Builtin -and ([string]$picked.Field -ceq 'override')) { $want = $route }
+    elseif ($route -ieq 'recfskills') { $want = 'recfskills' }
     elseif ($route -like 'recf*') { $want = 'RECF' }
     if (-not $want) { return $true }
     $got = Get-RunRoutine $S

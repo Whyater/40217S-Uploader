@@ -905,12 +905,15 @@ const SKILLS_MIN_S = 20;
 // filed under a match-field routine that way, whatever its label (those stop at 15 s). Files that carry no labels fall back
 // to the older rules: the two labels below when the picker has that route, then a long run is Skills, then "Skills" (even
 // when stopped early) and "RECF ..."; everything else is AWP (null). The Windows uploader's Get-RunRoutine follows the same order.
+// A driven Pinnacle run ("Rec RECF 92", Rec driver's RECF 92 pick, 2026-12-16) goes under RECF Skills, so it is drawn on
+// the Pinnacle field; it is long, so without that it would land on the Skills field.
 function runSlot(s, entries) {
   if (s.for_slot != null || s.kind !== 'run') return s.for_slot;
   const b = (s.build || '').trim().toLowerCase(), long = s.duration > SKILLS_MIN_S, list = entries || [];
   const own = b ? list.find((x) => x.runLabel === b && !(long && x.field === 'override')) : null;
   if (own) return own.slot;
   const has = (slot) => list.some((x) => x.slot === slot);
+  if (b.indexOf('rec recf') === 0 && has('recfskills')) return 'recfskills';
   if (b === 'oskills' && has('oskills')) return 'oskills'; // before the length rule: an OSkills run is long too
   if (b === 'skills 5+5' && has('skills55')) return 'skills55'; // the same for a Skills 5+5 run (its controller label)
   if (long || b === 'skills') return 'skills';
@@ -1567,7 +1570,7 @@ const PINNACLE_FIELD = {
     {"name": "OPP_ALLIANCE_GOAL_RIGHT", "kind": "opponent", "x": 23.6, "y": 47.2, "height": 3.25},
     {"name": "NEUTRAL_GOAL_LEFT", "kind": "neutral", "x": -47.2, "y": 0.0, "height": 5.77},
     {"name": "NEUTRAL_GOAL_RIGHT", "kind": "neutral", "x": 47.2, "y": 0.0, "height": 5.77},
-    {"name": "CENTER_GOAL", "kind": "center", "x": 0.0, "y": 0.0, "height": 8.77},
+    {"name": "CENTER_GOAL", "kind": "center", "x": 0.0, "y": 0.0, "height": 8.77, "holds": "pin"},
   ],
   toggles: [
     {"name": "ROLLER_NEAR", "x": 0.0, "y": -70.1, "kind": "roller"},
@@ -1586,14 +1589,22 @@ const PINNACLE_FIELD = {
     {"name": "CUP_FAR", "x": 0.0, "y": 47.2, "kind": "cup"},
     {"name": "CUP_LEFT", "x": -23.6, "y": 0.0, "kind": "cup"},
     {"name": "CUP_RIGHT", "x": 23.6, "y": 0.0, "kind": "cup"},
-    {"name": "PIN_FLAT_NEAR_LEFT", "x": -47.2, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0},
-    {"name": "PIN_DIAG_NEAR_LEFT", "x": -23.6, "y": -23.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 45.0},
-    {"name": "PIN_FLAT_NEAR_RIGHT", "x": 47.2, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0},
-    {"name": "PIN_DIAG_NEAR_RIGHT", "x": 23.6, "y": -23.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 135.0},
-    {"name": "PIN_FLAT_FAR_LEFT", "x": -47.2, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0},
-    {"name": "PIN_DIAG_FAR_LEFT", "x": -23.6, "y": 23.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 135.0},
-    {"name": "PIN_FLAT_FAR_RIGHT", "x": 47.2, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0},
-    {"name": "PIN_DIAG_FAR_RIGHT", "x": 23.6, "y": 23.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 45.0},
+    {"name": "PIN_FLAT_NEAR_LEFT_OUT", "x": -50.45, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 180.0, "tip": "red"},
+    {"name": "PIN_FLAT_NEAR_LEFT_IN", "x": -43.95, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0, "tip": "blue"},
+    {"name": "PIN_DIAG_NEAR_LEFT_OUT", "x": -26.6, "y": -26.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 225.0, "tip": "blue"},
+    {"name": "PIN_DIAG_NEAR_LEFT_IN", "x": -20.9, "y": -20.9, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 45.0},
+    {"name": "PIN_FLAT_NEAR_RIGHT_OUT", "x": 50.45, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0, "tip": "red"},
+    {"name": "PIN_FLAT_NEAR_RIGHT_IN", "x": 43.95, "y": -47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 180.0, "tip": "blue"},
+    {"name": "PIN_DIAG_NEAR_RIGHT_OUT", "x": 26.6, "y": -26.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 315.0, "tip": "red"},
+    {"name": "PIN_DIAG_NEAR_RIGHT_IN", "x": 20.9, "y": -20.9, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 135.0},
+    {"name": "PIN_FLAT_FAR_LEFT_OUT", "x": -50.45, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 180.0, "tip": "blue"},
+    {"name": "PIN_FLAT_FAR_LEFT_IN", "x": -43.95, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0, "tip": "red"},
+    {"name": "PIN_DIAG_FAR_LEFT_OUT", "x": -26.6, "y": 26.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 135.0, "tip": "blue"},
+    {"name": "PIN_DIAG_FAR_LEFT_IN", "x": -20.9, "y": 20.9, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 135.0},
+    {"name": "PIN_FLAT_FAR_RIGHT_OUT", "x": 50.45, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 0.0, "tip": "blue"},
+    {"name": "PIN_FLAT_FAR_RIGHT_IN", "x": 43.95, "y": 47.2, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 180.0, "tip": "red"},
+    {"name": "PIN_DIAG_FAR_RIGHT_OUT", "x": 26.6, "y": 26.6, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 45.0, "tip": "red"},
+    {"name": "PIN_DIAG_FAR_RIGHT_IN", "x": 20.9, "y": 20.9, "kind": "pin_flat", "len": 6.5, "w": 3.02, "angle": 45.0},
     {"name": "WALL_NEAR_LEFT_1", "x": -30.9, "y": -68.3, "kind": "pin", "r": 1.6},
     {"name": "WALL_NEAR_LEFT_2", "x": -35.0, "y": -68.3, "kind": "pin", "r": 1.6},
     {"name": "WALL_NEAR_LEFT_3", "x": -39.1, "y": -68.3, "kind": "pin", "r": 1.6},

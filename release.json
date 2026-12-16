@@ -1,0 +1,17 @@
+{
+  "tag": "build-923-af9525f",
+  "title": "Build 923 (af9525f)",
+  "notes": "Built from af9525f: Build 923",
+  "built_at": "2026-12-16T17:31:26Z",
+  "sha256": {
+    "hot.package.bin": "7c0b9d02681fc953520320659795f4772e63b10b4445d052b5d2f10af83ab4ee",
+    "cold.package.bin": "35644e49173874d33b94a3e830abd8057c5dd0b2cdcd8f4ad59c65b280e8c614",
+    "project.pros": "3334ee11d05552c44076bd6a7b41db6058a44761af0fd01a6d67eedcc6868294",
+    "tester-hot.package.bin": "9abbddb1df7af421b2ca7cee5eabfe3b9edab20705866604ae0c38f536f14f6e",
+    "tester-cold.package.bin": "35644e49173874d33b94a3e830abd8057c5dd0b2cdcd8f4ad59c65b280e8c614",
+    "tester-project.pros": "b3895679e64c30a5e99ed0787b4d8808ed263a8d706730221e6f7f5f9cc904da",
+    "auton-test-hot.package.bin": "e4a5014a5813fe50299a56d8487b860dce1fc404d77aa6cdbf60df5486c81eeb",
+    "drive-test-hot.package.bin": "696b2e0e64fe3ab3d89cc82b504078ad55f4835e68d3bd12079fe587c0748f54",
+    "cascade-hot.package.bin": "ea735b4a8db12b3f4d85394ce532c6d53344daf61e436d54de298b0624196e7a"
+  }
+}

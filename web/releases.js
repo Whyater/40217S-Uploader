@@ -226,7 +226,7 @@ export function buildCatalog({ robot = DEFAULT_ROBOT, newestTag, fullBuilds, sto
   const groups = [];
   const add = (id, title, items) => { if (items.length) groups.push({ id, title, items }); items.forEach((i) => shown.add(i.tag)); };
 
-  if (newestTag) {
+  if (newestTag && mine(newestTag)) {
     add('newest', 'Newest', [make(newestTag, fullKnown && !fullByTag.has(newestTag) ? 'test build' : '')]);
   }
   const fulls = fullList.filter((f) => f.tag !== newestTag).sort(order).slice(0, FULL_SHOWN);

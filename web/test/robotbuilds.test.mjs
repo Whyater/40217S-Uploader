@@ -199,6 +199,7 @@ test('a build for another robot never starts uploading, even one that comes back
   assert.equal(await loadBuild('Meteor'), null);
   assert.equal((await loadBuild('Chronos')).release.tag, c877.release.tag);
   // And the wrong list, read again, does not undo that.
+  assert.deepEqual(buildCatalog({ robot: 'Meteor', newestTag: c877.release.tag, fullBuilds: null }), []);
   const published = await loadPublished();
   assert.ok(!olderList({ robot: 'Meteor', published }).some((r) => r.tag === c877.release.tag));
 });

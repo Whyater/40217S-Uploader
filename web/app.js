@@ -192,7 +192,7 @@ function idleStatus() {
 }
 
 function renderSlots() {
-  const rows = slotModes(S.build, S.robot);
+  const rows = S.build ? slotModes(S.build) : slotModes(null, S.robot); // a loaded build shows its own robot's slots
   el.slots.replaceChildren(...rows.map((m) => {
     const li = document.createElement('li');
     li.dataset.present = S.build ? String(m.present) : 'true';
@@ -427,6 +427,7 @@ async function downloadTag(tag) {
     if (S.robot === robot) {
       S.build = b; // if it is another robot's after all, the stop says so
       got = b.release.tag;
+      if (stopText()) S.newestTag = null; // the list had it wrong: Get Latest looks again
       S.result = { kind: 'good', text: `Downloaded ${name}. Ready to upload.` };
     } else S.result = { kind: 'idle', text: `Downloaded ${name}. ${goTap()} ${robotByTag(b.release.tag)} to upload it.` };
     log(`Downloaded ${b.release.title || b.release.tag}`);

@@ -4159,9 +4159,10 @@ function Set-DarkFrame {
             $v = [int]$On
             [void][Scourge.NativeMethods]::DwmSetWindowAttribute($Control.Handle, 20, [ref]$v, 4)
         } else {
-            $theme = $null
-            if ($On) { $theme = 'DarkMode_Explorer' }
-            [void][Scourge.NativeMethods]::SetWindowTheme($Control.Handle, $theme, $null)
+            # A plain $null would arrive as an empty text, which means the old look without any theme.
+            $none = [System.Management.Automation.Language.NullString]::Value
+            if ($On) { [void][Scourge.NativeMethods]::SetWindowTheme($Control.Handle, 'DarkMode_Explorer', $none) }
+            else { [void][Scourge.NativeMethods]::SetWindowTheme($Control.Handle, $none, $none) }
         }
     } catch { }
 }

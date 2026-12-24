@@ -4391,7 +4391,12 @@ function Update-ControlLook {
         Set-Overpaint $Control
         # Windows keeps traces of the dark drawing in a list (cut words, gaps in the picked row), so it starts afresh.
         if ((-not $script:LookOn) -and $Control.IsHandleCreated) {
-            try { [void][System.Windows.Forms.Control].GetMethod('RecreateHandle', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Control, $null) } catch { }
+            # Small first, then its size, as when the window was built: that is how Windows draws the edge by the heads.
+            $at = $Control.Bounds
+            try {
+                $Control.Size = New-Object System.Drawing.Size(10, 10)
+                [void][System.Windows.Forms.Control].GetMethod('RecreateHandle', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Control, $null)
+            } catch { } finally { $Control.Bounds = $at }
         }
     } elseif ($Control -is [System.Windows.Forms.Label]) {
         $Control.ForeColor = & $swap $Control.ForeColor @('Text', 'Muted', 'Accent', 'Good', 'Warn', 'Bad', 'Idle')
@@ -11529,6 +11534,9 @@ if ($SelfTest) {
             # The same words around the lists each time, so they get the same places.
             $words = @($script:Ui.MapCloudNote.Text, $script:Ui.MapRunSummary.Text, $script:Ui.MapRejected.Text)
             $script:Ui.MapCloudNote.Text = ''; $script:Ui.MapRunSummary.Text = 'No run recorded yet.'; $script:Ui.MapRejected.Text = ''
+            $script:CloudFilling = $true
+            $route = $script:Ui.MapRouteBox.SelectedIndex
+            $script:Ui.MapRouteBox.SelectedIndex = -1
             Update-MapLayout
             $testForm.Show(); [System.Windows.Forms.Application]::DoEvents(); $testForm.Refresh()
             $b = New-Object System.Drawing.Bitmap $testForm.Width, $testForm.Height
@@ -11536,6 +11544,8 @@ if ($SelfTest) {
             $testForm.Hide()
             foreach ($lv in @($script:Ui.MapList, $script:Ui.MapTable)) { $lv.Items.Clear() }
             $script:Ui.MapCloudNote.Text = $words[0]; $script:Ui.MapRunSummary.Text = $words[1]; $script:Ui.MapRejected.Text = $words[2]
+            $script:Ui.MapRouteBox.SelectedIndex = $route
+            $script:CloudFilling = $false
             Set-View 'upload'
             $script:MapFilling = $false
             return $b

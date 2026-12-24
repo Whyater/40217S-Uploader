@@ -15,6 +15,7 @@ const SHELL = [
   './styles.css',
   './transport.js',
   './releases.js',
+  './robots.js',
   './record.js',
   './recordui.js',
   './map.html',

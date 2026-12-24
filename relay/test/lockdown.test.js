@@ -1036,3 +1036,44 @@ test("the uploader password never opens /partner/map, and a partner code opens n
   const login2 = await login(env, "archive-pass");
   assert.equal(login2.response.status, 401);
 });
+
+/* ---------- builds for more than one robot ---------- */
+
+const CHRONOS = release("build-874-762d86a", { name: "RED Chronos (Build 874)", body: "Built from 762d86a: RED Chronos\n\nSlot 2: BLUE Chronos", published_at: "2026-12-12T21:26:38Z" });
+const TALON = release("talon-build-12-abc1234", { name: "Talon (Build 12)", body: "Built from abc1234: Talon\n\nRobot: Talon", published_at: "2027-01-05T00:00:00Z" });
+const METEOR = release("build-925-ad50dc5", { name: "Build 925 (ad50dc5)", body: "Built from ad50dc5: Build 925", published_at: "2026-12-16T20:51:43Z" });
+const ODD = release("build-930-abc1234", { name: "Build 930 (abc1234)", body: "Robot: Nova", published_at: "2026-12-20T00:00:00Z" });
+
+// github() above answers the Latest release with fixed notes; this one answers with the release itself.
+// github() numbers files per release, so only one release (`filed`) has any.
+function githubWith(releases, latest, filed = METEOR) {
+  const base = github({ releases, assets: { [filed.tag_name]: { "release.json": `json of ${filed.tag_name}` } } });
+  return async (url, options) => (String(url) === `${REPO_API}/releases/latest` ? Response.json(latest) : base.stub(url, options));
+}
+
+test("/builds says which robot each build is for, and leaves it out when the notes don't", async () => {
+  const stub = githubWith([TALON, ODD, METEOR, CHRONOS, release("nova-build-3-abc1234")], METEOR);
+  const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), lockedEnv())).json());
+  assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [
+    ["talon-build-12-abc1234", "Talon"], ["build-930-abc1234", undefined], ["build-925-ad50dc5", "Meteor"], ["build-874-762d86a", "Chronos"]]);
+  assert.equal(body.latest, "build-925-ad50dc5");
+});
+
+test("another robot's build marked Latest by mistake never reaches the uploaders that take Latest", async () => {
+  for (const wrong of [TALON, CHRONOS]) {
+    const stub = githubWith([TALON, ODD, METEOR, CHRONOS], wrong);
+    const env = lockedEnv();
+    const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), env)).json());
+    assert.equal(body.latest, "build-925-ad50dc5", wrong.tag_name);
+    const asset = await withFetch(stub, () => worker.fetch(call("/asset?tag=latest&name=release.json", { headers: authed }), env));
+    assert.deepEqual([asset.headers.get("X-Build-Tag"), await asset.text()], ["build-925-ad50dc5", "json of build-925-ad50dc5"]);
+  }
+});
+
+test("/asset serves a Talon build by its tag and refuses robots it does not know", async () => {
+  const stub = githubWith([TALON], METEOR, TALON);
+  const ask = (tag) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=release.json`, { headers: authed }), lockedEnv()));
+  const ok = await ask("talon-build-12-abc1234");
+  assert.deepEqual([ok.status, await ok.text()], [200, "json of talon-build-12-abc1234"]);
+  assert.equal((await ask("nova-build-12-abc1234")).status, 400);
+});

@@ -340,7 +340,7 @@ test('a build with a program name shows it and uploads slot 1 under it', async (
   assert.equal(buildTitle('build-601-427398c', 'Mine'), 'Mine (Build 601)');
   const modes = slotModes(mk('build-601-427398c', 'Built from 427398c: Chronos'));
   assert.equal(modes[0].name, 'Chronos');
-  assert.equal(modes[1].name, 'Scourge Auton Test');
+  assert.equal(modes[1].name, 'Chronos 2');
 });
 
 test('a Slot 2 line in the notes body names slot 2 only for builds with a program name', async () => {
@@ -352,9 +352,9 @@ test('a Slot 2 line in the notes body names slot 2 only for builds with a progra
   const modes = slotModes(mk('build-602-abc1234', ex));
   assert.equal(modes[0].name, 'RED Chronos');
   assert.equal(modes[1].name, 'BLUE Chronos');
-  // No line: default.
+  // No line: slot 1's name with a 2, so nothing on Chronos is called Scourge.
   assert.equal(slot2Name('Built from abc1234: RED Chronos'), null);
-  assert.equal(slotModes(mk('build-602-abc1234', 'Built from abc1234: RED Chronos'))[1].name, 'Scourge Auton Test');
+  assert.equal(slotModes(mk('build-602-abc1234', 'Built from abc1234: RED Chronos'))[1].name, 'RED Chronos 2');
   // Scourge subject: default.
   const sc = 'Built from abc1234: Build 878\n\nSlot 2: X';
   assert.equal(slot2Name(sc), null);

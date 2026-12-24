@@ -51,12 +51,18 @@ jobs:
             exit 1
           fi
           # The Auton Test and Drive Test programs (same cold package, own hot package) come as a pair.
+          # The other robots have two slots, so they bring auton-test-hot.package.bin (slot 2) alone.
           mode_count=0
           for f in auton-test-hot.package.bin drive-test-hot.package.bin; do
             if [ -e "$f" ]; then mode_count=$((mode_count + 1)); fi
           done
-          if [ "$mode_count" -ne 0 ] && [ "$mode_count" -ne 2 ]; then
-            echo "::error::Test-mode assets must be provided as both files"
+          if jq -e '.tag | type == "string" and startswith("build-")' release.json > /dev/null; then
+            if [ "$mode_count" -ne 0 ] && [ "$mode_count" -ne 2 ]; then
+              echo "::error::Test-mode assets must be provided as both files"
+              exit 1
+            fi
+          elif [ -e drive-test-hot.package.bin ] || [ -e cascade-hot.package.bin ] || [ -e autopath-hot.package.bin ] || [ "$tester_count" -ne 0 ]; then
+            echo "::error::Only the first robot has slots 3 and 4 and a tester"
             exit 1
           fi
           # The slot 4 program is optional on its own: cascade-hot.package.bin (Cascade Only) since the
@@ -93,6 +99,7 @@ jobs:
           fi
           if [ -f auton-test-hot.package.bin ]; then
             for f in auton-test-hot.package.bin drive-test-hot.package.bin; do
+              [ -f "$f" ] || continue
               if ! jq -e --arg f "$f" '.sha256[$f] | type == "string" and test("^[0-9A-Fa-f]{64}$")' release.json > /dev/null; then
                 echo "::error::release.json sha256 is missing or invalid for $f"
                 exit 1
@@ -116,15 +123,32 @@ jobs:
             echo "::error::release.json tag has unexpected characters"
             exit 1
           fi
+          # Which robot this is for (web/robots.js, the same rule the uploaders use). A build that doesn't say is
+          # refused here, because no uploader would put it on a robot.
+          robot=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { robotOf } from "./web/robots.js";
+            process.stdout.write(robotOf(JSON.parse(readFileSync("release.json", "utf8"))) ?? "");')
+          if [ -z "$robot" ]; then
+            echo "::error::release.json does not say which robot it is for (add a line like \"Robot: Talon\" to the notes, and check the tag)"
+            exit 1
+          fi
+          # A plain build- tag is one the uploaders from before the robot picker would offer.
+          if [ "$robot" != Meteor ] && [[ "$tag" == build-* ]]; then
+            echo "::error::A $robot build needs its robot's name in front of the tag, like talon-build-12-abc1234"
+            exit 1
+          fi
           {
             echo "tag=$tag"
+            echo "robot=$robot"
           } >> "$GITHUB_OUTPUT"
-          echo "Release tag: $tag"
+          echo "Release tag: $tag ($robot)"
 
       - name: Create the release (skip if the tag already has one)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ROBOT: ${{ steps.meta.outputs.robot }}
         run: |
           set -euo pipefail
           tag=$(jq -r '.tag' release.json)
@@ -136,14 +160,18 @@ jobs:
           fi
           assets=(hot.package.bin cold.package.bin project.pros release.json)
           if [ -f tester-hot.package.bin ]; then assets+=(tester-hot.package.bin tester-cold.package.bin tester-project.pros); fi
-          if [ -f auton-test-hot.package.bin ]; then assets+=(auton-test-hot.package.bin drive-test-hot.package.bin); fi
+          if [ -f auton-test-hot.package.bin ]; then assets+=(auton-test-hot.package.bin); fi
+          if [ -f drive-test-hot.package.bin ]; then assets+=(drive-test-hot.package.bin); fi
           if [ -f autopath-hot.package.bin ]; then assets+=(autopath-hot.package.bin); fi
           if [ -f cascade-hot.package.bin ]; then assets+=(cascade-hot.package.bin); fi
+          # Uploaders from before the robot picker put the Latest build on the first robot, so only its builds get the flag.
+          latest=false
+          if [ "$ROBOT" = Meteor ]; then latest=true; fi
           gh release create "$tag" "${assets[@]}" \
             --target "$GITHUB_SHA" \
             --title "$title" \
             --notes "$notes" \
-            --latest
+            --latest="$latest"
           echo "Created release $tag"
 
   windows-test:

@@ -3,7 +3,8 @@ import { readTab, planAdd, buildInput, summaryText, formatBytes, acceptHeight, M
 import { listFiles, putFiles, removeFile, loadCloud, saveCloud, clearCloud, state as storeState } from './mapstore.js';
 import { acceptPlanSend, cleanResponse, describe, replyToPlanPage, sendPlan, syncCloud } from './mapcloud.js';
 import { goToLogin } from './net.js';
-import { storedTag } from './releases.js';
+import { storedTag, getRobot } from './releases.js';
+import { mapRobotNote } from './robots.js';
 import { initShare } from './mapshare.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,6 +16,7 @@ const el = {
   empty: $('map-empty'), bar: $('map-bar'), summary: $('map-summary'),
   manage: $('map-manage'), list: $('map-list'), volatile: $('map-volatile'),
   msgs: $('map-msgs'), card: $('map-card'), frame: $('map-frame'),
+  robot: $('map-robot'), robotText: $('map-robot-text'),
   cloud: $('map-cloud'), cloudDetail: $('map-cloud-detail'),
   cloudMsgs: $('map-cloud-msgs'), refresh: $('map-refresh'),
 };
@@ -49,8 +51,16 @@ function showTab(tab, { focus = false, save = true } = {}) {
   el.viewUpload.hidden = tab !== 'upload';
   el.viewMap.hidden = tab !== 'map';
   if (save) saveTab(tab);
-  if (tab === 'map') { syncMap(); openCloud({ force: false }); }
+  if (tab === 'map') { syncMap(); openCloud({ force: false }); renderRobotNote(); }
   window.scrollTo(0, 0);
+}
+
+// The map only has Meteor's routes, whatever robot the Upload tab is on.
+async function renderRobotNote() {
+  let note = '';
+  try { note = mapRobotNote(await getRobot()); } catch { /* unreadable storage reads as Meteor */ }
+  el.robotText.textContent = note;
+  el.robot.hidden = !note;
 }
 
 for (const b of el.tabBtns) {

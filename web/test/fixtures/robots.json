@@ -1,0 +1,199 @@
+[
+ {
+  "case": "published release",
+  "tag": "build-925-ad50dc5",
+  "title": "Build 925 (ad50dc5)",
+  "notes": "Built from ad50dc5: Build 925",
+  "published_at": "2026-12-16T20:51:43Z",
+  "robot": "Meteor"
+ },
+ {
+  "case": "published release",
+  "tag": "build-437-a4bd37d",
+  "title": "Build 437 (a4bd37d)",
+  "notes": "Built from a4bd37d: Build 437",
+  "published_at": "2026-11-18T15:54:02Z",
+  "robot": "Meteor"
+ },
+ {
+  "case": "published release",
+  "tag": "build-21-13433f1",
+  "title": "Build 21 (13433f1)",
+  "notes": "Built from robot code commit 13433f1",
+  "published_at": "2026-10-26T19:08:17Z",
+  "robot": "Meteor"
+ },
+ {
+  "case": "published release",
+  "tag": "build-8-f166f1e",
+  "title": "Build 8 (f166f1e)",
+  "notes": "Built from robot code commit f166f1e",
+  "published_at": "2026-10-23T04:34:56Z",
+  "robot": "Meteor"
+ },
+ {
+  "case": "published release",
+  "tag": "build-601-427398c",
+  "title": "Chronos (Build 601)",
+  "notes": "Built from 427398c: Chronos",
+  "published_at": "2026-12-05T23:59:12Z",
+  "robot": "Chronos"
+ },
+ {
+  "case": "published release",
+  "tag": "build-874-762d86a",
+  "title": "RED Chronos (Build 874)",
+  "notes": "Built from 762d86a: RED Chronos\n\nSlot 2: BLUE Chronos\n\nReplaces Chronos FWD (Build 875). Auto: toggle to our color, then forward only 5 in. Driver control: auto-spins the toggle to our color (R2 still spins by hand). Optical LED kept on. Not run on a robot.",
+  "published_at": "2026-12-12T21:26:38Z",
+  "robot": "Chronos"
+ },
+ {
+  "case": "published release",
+  "tag": "build-875-d155c04",
+  "title": "Chronos FWD (Build 875)",
+  "notes": "Built from d155c04: Chronos FWD\n\nReplaces Chronos Build 877. Slot 1: toggle to red, slot 2: toggle to blue, then forward only until 1 in (never backward, BRAKE not HOLD). Not run on a robot.",
+  "published_at": "2026-12-12T21:01:46Z",
+  "robot": "Chronos"
+ },
+ {
+  "case": "published release",
+  "tag": "build-877-eb0aff9",
+  "title": "Chronos (Build 877)",
+  "notes": "Built from eb0aff9: Chronos\n\nSlot 1: toggle to red, then 1 in forward. Slot 2: toggle to blue, then 1 in forward. Not run on a robot.",
+  "published_at": "2026-12-12T20:56:58Z",
+  "robot": "Chronos"
+ },
+ {
+  "case": "a Talon release as its build step will write it",
+  "tag": "talon-build-12-abc1234",
+  "title": "Talon (Build 12)",
+  "notes": "Built from abc1234: Talon\n\nRobot: Talon\nSlot 2: Talon Skills\n\nFirst build.",
+  "robot": "Talon"
+ },
+ {
+  "case": "a later Chronos release",
+  "tag": "chronos-build-930-abc1234",
+  "title": "Chronos (Build 930)",
+  "notes": "Built from abc1234: Chronos\n\nRobot: Chronos",
+  "robot": "Chronos"
+ },
+ {
+  "case": "the robot line wins over the name",
+  "tag": "build-930-abc1234",
+  "title": "Build 930 (abc1234)",
+  "notes": "Built from abc1234: Build 930\n\nRobot: Chronos",
+  "robot": "Chronos"
+ },
+ {
+  "case": "any case, spaces, Windows line ends",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: New thing\r\n\r\n  robot:  TALON  \r\n",
+  "robot": "Talon"
+ },
+ {
+  "case": "tag alone, no notes, no title",
+  "tag": "talon-build-12-abc1234",
+  "title": "",
+  "notes": "",
+  "robot": "Talon"
+ },
+ {
+  "case": "no notes: the title is read",
+  "tag": "build-601-427398c",
+  "title": "Chronos (Build 601)",
+  "notes": "",
+  "robot": "Chronos"
+ },
+ {
+  "case": "no notes: the first robot's title",
+  "tag": "build-925-ad50dc5",
+  "title": "Build 925 (ad50dc5)",
+  "notes": "",
+  "robot": "Meteor"
+ },
+ {
+  "case": "notes that name no robot beat a title that does",
+  "tag": "build-930-abc1234",
+  "title": "Chronos (Build 930)",
+  "notes": "Built from abc1234: Practice arm",
+  "robot": ""
+ },
+ {
+  "case": "a robot this app does not know",
+  "tag": "build-930-abc1234",
+  "title": "Build 930 (abc1234)",
+  "notes": "Built from abc1234: Build 930\n\nRobot: Nova",
+  "robot": ""
+ },
+ {
+  "case": "an empty robot line",
+  "tag": "build-930-abc1234",
+  "title": "Build 930 (abc1234)",
+  "notes": "Built from abc1234: Build 930\n\nRobot:",
+  "robot": ""
+ },
+ {
+  "case": "two robot lines that differ",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: Build 930\nRobot: Talon\nRobot: Chronos",
+  "robot": ""
+ },
+ {
+  "case": "two robot lines that agree",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: Build 930\nRobot: Talon\nRobot: talon",
+  "robot": "Talon"
+ },
+ {
+  "case": "two robots in the name",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: Chronos Talon",
+  "robot": ""
+ },
+ {
+  "case": "tag and notes disagree",
+  "tag": "talon-build-12-abc1234",
+  "title": "Talon (Build 12)",
+  "notes": "Built from abc1234: Build 12",
+  "robot": ""
+ },
+ {
+  "case": "tag and robot line disagree",
+  "tag": "chronos-build-12-abc1234",
+  "title": "Talon (Build 12)",
+  "notes": "Built from abc1234: Talon\n\nRobot: Talon",
+  "robot": ""
+ },
+ {
+  "case": "part of a word is not a robot",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: Chronosphere",
+  "robot": ""
+ },
+ {
+  "case": "a mention further down is not a claim",
+  "tag": "build-930-abc1234",
+  "title": "x",
+  "notes": "Built from abc1234: Build 930\n\nTested next to the Robot: Talon stand",
+  "robot": "Meteor"
+ },
+ {
+  "case": "nothing to go on",
+  "tag": "build-930-abc1234",
+  "title": "build-930-abc1234",
+  "notes": "",
+  "robot": ""
+ },
+ {
+  "case": "not a build tag at all",
+  "tag": "nova-build-3-abc1234",
+  "title": "Nova (Build 3)",
+  "notes": "Built from abc1234: Build 3",
+  "robot": ""
+ }
+]

@@ -3,8 +3,9 @@ import {
   slotModes, shortTag, buildTitle, buildCatalog, olderList, validateKeepName, idleUploadText, progressText,
   runSlotUploads, resultText, lostText, erasedSlots,
   checkLatest, downloadByTag, loadBuild, loadBuildByTag, listStored, setPicked,
-  getKept, setKept, removeKept, KEPT_RESET_TEXT, KEPT_UNREADABLE_TEXT, loadFullBuilds, loadPublished, cleanupStored,
+  getRobot, setRobot, robotByTag, getKept, setKept, removeKept, KEPT_RESET_TEXT, KEPT_UNREADABLE_TEXT, loadFullBuilds, loadPublished, cleanupStored,
 } from './releases.js';
+import { DEFAULT_ROBOT, nothingPublished, uploadStop } from './robots.js';
 import { queryBrain, uploadProgram } from './protocol/index.js';
 import { Recorder, requestRecordPort, knownRecordPort } from './record.js';
 import { recordRules, idleLine, lineKind, RECORD_HELP } from './recordui.js';
@@ -14,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   net: $('net'), netText: $('net-text'),
   unsupported: $('unsupported'),
+  robots: $('robots'), robotBtns: [...document.querySelectorAll('#robots [role="radio"]')],
   buildTitle: $('build-title'), buildDetail: $('build-detail'),
   newer: $('newer'), newerText: $('newer-text'),
   getLatest: $('get-latest'),
@@ -34,6 +36,8 @@ const el = {
 };
 
 const S = {
+  robot: DEFAULT_ROBOT,
+  none: false,      // the list was read and this robot has no builds in it
   build: null,
   busy: false,
   recording: false, // from the tap on Record Results until the recording ends
@@ -46,7 +50,7 @@ const S = {
   kept: {},          // tag -> name, or null when unreadable
   fullBuilds: null,  // [{tag, note}] or null when unknown
   published: null,   // [{tag, date, assets}] newest first, or null
-  newestTag: null,   // the build bundled with this site
+  newestTag: null,   // the picked robot's newest published build
   catalogError: '',
   keepMode: 'add',
   pct: null,        // upload percent while busy
@@ -58,7 +62,12 @@ const supported = () => S.sup.serial || S.sup.usb;
 // The Mac app says "click"; a touch screen taps.
 const tap = () => (window.matchMedia && matchMedia('(pointer: coarse)').matches ? 'tap' : 'click');
 const TESTER = { slot: 8, name: 'Scourge Tester', files: ['tester-hot.package.bin', 'tester-cold.package.bin', 'tester-project.pros'] };
-const testerOk = () => !!S.build && TESTER.files.every((f) => S.build.files[f] && S.build.files[f].length);
+const testerOk = () => !!S.build && !stopText() && TESTER.files.every((f) => S.build.files[f] && S.build.files[f].length);
+
+// Why the loaded build can't go on the picked robot, or ''.
+const stopText = () => (S.build ? uploadStop(S.build.release, S.robot) : '');
+// Robot Tests are Meteor's: its tester program and its result files.
+const hasTests = () => S.robot === DEFAULT_ROBOT;
 
 /* ---------- build text (same wording as the Mac app) ---------- */
 
@@ -71,7 +80,7 @@ function buildSummary(rel) {
   if (m) sha = m[1].slice(0, 7);
   else if ((m = /^Built from ([0-9a-fA-F]+):\s*(.*)$/.exec(first))) { sha = m[1].slice(0, 7); subject = m[2]; }
   if (!sha) {
-    const t = /^build-\d{1,9}-([0-9a-fA-F]{7,40})$/.exec(tag);
+    const t = /^(?:[a-z]+-)?build-\d{1,9}-([0-9a-fA-F]{7,40})$/.exec(tag);
     if (t) sha = t[1].slice(0, 7);
   }
   const short = shortTag(tag);
@@ -177,12 +186,13 @@ const goTap = () => (tap() === 'tap' ? 'Tap' : 'Click');
 function idleStatus() {
   if (!supported()) return ['bad', "This browser can't connect to the brain. Open this page in Chrome on Android, or Chrome or Edge on a computer."];
   if (S.downloading) return ['work', 'Downloading robot code…'];
+  if (!S.build && S.none) return ['idle', nothingPublished(S.robot)];
   if (!S.build) return ['idle', `${goTap()} Get Latest to download a build first.`];
   return ['idle', idleUploadText(S.build, buildLabel())];
 }
 
 function renderSlots() {
-  const rows = slotModes(S.build);
+  const rows = slotModes(S.build, S.robot);
   el.slots.replaceChildren(...rows.map((m) => {
     const li = document.createElement('li');
     li.dataset.present = S.build ? String(m.present) : 'true';
@@ -191,7 +201,7 @@ function renderSlots() {
     n.textContent = `Slot ${m.slot}`;
     const what = document.createElement('span');
     what.className = 'slot-what';
-    what.textContent = `${m.label}, ${!S.build || m.present ? m.name : 'Not in this build'}`;
+    what.textContent = [m.label, !S.build || m.present ? m.name : 'Not in this build'].filter(Boolean).join(', ');
     li.append(n, what);
     return li;
   }));
@@ -203,7 +213,7 @@ function optionText(item) {
 }
 
 function renderPicker() {
-  const groups = buildCatalog({ newestTag: S.newestTag, fullBuilds: S.fullBuilds, stored: S.stored, kept: S.kept });
+  const groups = buildCatalog({ robot: S.robot, newestTag: S.newestTag, fullBuilds: S.fullBuilds, stored: S.stored, kept: S.kept });
   const current = S.build ? S.build.release.tag : '';
   const nodes = [];
   for (const g of groups) {
@@ -217,16 +227,20 @@ function renderPicker() {
     }
     nodes.push(og);
   }
-  if (!groups.length) {
+  // A build that turned out to be another robot's is in none of these lists. Show it as itself, not as the first row.
+  const listed = groups.some((g) => g.items.some((i) => i.tag === current));
+  if (!groups.length || (current && !listed)) {
     const o = document.createElement('option');
-    o.value = '';
-    o.textContent = 'No build yet';
-    nodes.push(o);
+    o.value = current;
+    o.textContent = current ? buildLabel() : (S.none ? `No ${S.robot} build yet` : 'No build yet');
+    nodes.unshift(o);
   }
-  const older = document.createElement('option');
-  older.value = '__older__';
-  older.textContent = 'Older Build…';
-  nodes.push(older);
+  if (!S.none) {
+    const older = document.createElement('option');
+    older.value = '__older__';
+    older.textContent = 'Older Build…';
+    nodes.push(older);
+  }
   el.pick.replaceChildren(...nodes);
   el.pick.value = current;
   if (el.pick.value !== current) el.pick.selectedIndex = 0;
@@ -243,8 +257,24 @@ function renderKeepMenu() {
   if (el.keepBtn.disabled) closeKeepMenu();
 }
 
+// Off while something is going to or coming from the brain. A download may run: it is filed under its own robot.
+const robotLocked = () => S.busy || S.recording;
+
+function renderRobots() {
+  el.robots.dataset.robot = S.robot;
+  el.robots.dataset.off = String(robotLocked());
+  for (const b of el.robotBtns) {
+    const on = b.dataset.robot === S.robot;
+    b.setAttribute('aria-checked', String(on));
+    b.tabIndex = on ? 0 : -1;
+    b.disabled = robotLocked();
+  }
+}
+
 function render() {
   const busy = S.busy || S.downloading;
+  const stop = stopText();
+  renderRobots();
 
   // Build panel
   if (S.build) {
@@ -252,6 +282,9 @@ function render() {
     el.buildTitle.hidden = true;
     el.buildDetail.textContent = sum.detail;
     el.buildDetail.hidden = !sum.detail;
+  } else if (S.none) {
+    el.buildTitle.hidden = true;
+    el.buildDetail.hidden = true;
   } else {
     el.buildTitle.hidden = false;
     el.buildTitle.textContent = 'No build downloaded yet';
@@ -265,7 +298,7 @@ function render() {
   el.getLatest.disabled = busy;
   el.getLatest.textContent = S.downloading ? 'Downloading…' : 'Get Latest';
   renderPicker();
-  el.pick.disabled = busy;
+  el.pick.disabled = busy || (S.none && !S.build);
   renderKeepMenu();
   renderSlots();
 
@@ -273,6 +306,7 @@ function render() {
   if (!supported() && S.conn === 'idle') setConn('unavailable');
 
   // Robot Tests
+  el.tests.hidden = !hasTests();
   const rules = recordRules({
     uploading: S.busy, downloading: S.downloading, recording: S.recording, stopping: S.stopping,
     supported: supported(), testerOk: testerOk(), hasBuild: !!S.build, canSend: recorder.canSend,
@@ -287,12 +321,12 @@ function render() {
 
   // Status + button
   if (!S.busy) {
-    const [k, t] = S.result ? [S.result.kind, S.result.text] : idleStatus();
+    const [k, t] = stop && !S.downloading ? ['bad', stop] : S.result ? [S.result.kind, S.result.text] : idleStatus();
     setStatus(k, t);
   }
   el.upload.dataset.working = S.busy ? 'true' : 'false';
   el.uploadLabel.textContent = S.busy ? `Uploading…${S.pct == null ? '' : ' ' + Math.round(S.pct) + '%'}` : 'Upload to Robot';
-  el.upload.disabled = rules.upload;
+  el.upload.disabled = rules.upload || !!stop;
 }
 
 function renderNet() {
@@ -318,16 +352,49 @@ async function loadLists() {
 }
 
 // Run after a good download. Deletes nothing while a list is unknown.
-async function tidy() {
-  const gone = await cleanupStored({ newestTag: S.newestTag });
+async function tidy(robot, newestTag) {
+  const gone = await cleanupStored({ robot, newestTag });
   if (gone.length) log(`Removed stored builds: ${gone.join(', ')}`);
   await refreshLibrary();
 }
 
+// The picked robot's own build from this device, or none.
+async function loadPicked() {
+  const robot = S.robot;
+  let b = null;
+  try { b = await loadBuild(robot); } catch (e) { log(`Could not read the stored build: ${e.message || e}`, 'error'); }
+  if (S.robot === robot) S.build = b || (S.build && !stopText() ? S.build : null);
+}
+
+async function pickRobot(robot) {
+  if (robotLocked() || robot === S.robot) return;
+  S.robot = robot;
+  Object.assign(S, { build: null, newestTag: null, newerTag: null, none: false, result: null, catalogError: '' });
+  closeKeepMenu();
+  render();
+  try { await setRobot(robot); } catch (e) { log(`Could not remember the robot: ${e.message || e}`, 'error'); }
+  log(`Robot: ${robot}`);
+  await loadPicked();
+  render();
+  await checkForNew();
+}
+for (const b of el.robotBtns) b.addEventListener('click', () => pickRobot(b.dataset.robot));
+el.robots.addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!step || robotLocked()) return;
+  e.preventDefault();
+  const names = el.robotBtns.map((b) => b.dataset.robot);
+  const i = (names.indexOf(S.robot) + step + names.length) % names.length;
+  el.robotBtns[i].focus();
+  pickRobot(names[i]);
+});
+
 async function useBuild(tag) {
+  const robot = S.robot;
   const b = await loadBuildByTag(tag);
   if (!b) throw new Error("Couldn't read that build from this device. Download it again.");
   await setPicked(tag);
+  if (S.robot !== robot) return; // the picker moved on meanwhile
   S.build = b;
   S.result = null;
   log(`Picked ${b.release.title || tag}`);
@@ -341,30 +408,36 @@ async function publishedList(force) {
 
 async function downloadTag(tag) {
   if (S.busy || S.downloading) return;
+  const [robot, newestTag] = [S.robot, S.newestTag]; // the picker may move while this runs
   S.downloading = true;
   S.result = null;
   S.catalogError = '';
+  let got = null;
   render();
   try {
     log(`Downloading ${buildTitle(tag, '')}`);
     const b = await downloadByTag(tag, {
       onProgress: ({ file, done, total }) => log(`Downloaded ${file} (${done} of ${total})`),
     });
-    S.build = b;
     S.offline = false;
     renderNet();
     if (S.newerTag === b.release.tag) S.newerTag = null;
-    await tidy();
-    S.result = { kind: 'good', text: `Downloaded ${buildTitle(b.release.tag, keptName(b.release.tag))}. Ready to upload.` };
+    await tidy(robot, newestTag);
+    const name = buildTitle(b.release.tag, keptName(b.release.tag));
+    if (S.robot === robot) {
+      S.build = b; // if it is another robot's after all, the stop says so
+      got = b.release.tag;
+      S.result = { kind: 'good', text: `Downloaded ${name}. Ready to upload.` };
+    } else S.result = { kind: 'idle', text: `Downloaded ${name}. ${goTap()} ${robotByTag(b.release.tag)} to upload it.` };
     log(`Downloaded ${b.release.title || b.release.tag}`);
   } catch (e) {
     const msg = (e && e.message) || 'The download failed.';
     S.result = { kind: 'bad', text: `Could not download the code. ${msg}` };
-    S.catalogError = msg;
+    if (S.robot === robot) S.catalogError = msg;
     log(`Download failed: ${msg}`, 'error');
   } finally {
     S.downloading = false;
-    try { S.build = (await loadBuild()) || S.build; } catch { /* keep what we have */ }
+    if (!got) await loadPicked();
     render();
   }
 }
@@ -382,9 +455,17 @@ async function getLatest() {
 el.getLatest.addEventListener('click', getLatest);
 
 async function checkForNew({ download = false } = {}) {
+  const robot = S.robot;
   try {
-    const r = await checkLatest();
-    if (r.offline && r.error) {
+    const r = await checkLatest(robot);
+    if (S.robot !== robot) return; // picked another robot meanwhile; that one has its own check
+    S.none = !!r.none;
+    if (r.none) {
+      S.offline = false;
+      renderNet();
+      S.newestTag = null;
+      log(nothingPublished(robot));
+    } else if (r.offline && r.error) {
       // Online but something (often public Wi-Fi sign-in) answered instead of the server.
       S.result = { kind: 'warn', text: S.build ? `${r.error} You can still upload the build you already have.` : r.error };
       log(`Update check failed: ${r.error}`, 'error');
@@ -397,7 +478,8 @@ async function checkForNew({ download = false } = {}) {
       log('Offline, skipped update check');
     } else {
       S.newestTag = (r.release && r.release.tag) || null;
-      if (!S.build || download) {
+      // Only Meteor downloads by itself the first time. Looking at another robot costs nothing until Get Latest.
+      if (!S.downloading && ((!S.build && robot === DEFAULT_ROBOT) || download)) {
         log(S.build ? 'Downloading the newest build' : 'No build stored, downloading');
         S.newerTag = null;
         render();
@@ -413,6 +495,7 @@ async function checkForNew({ download = false } = {}) {
       }
     }
   } catch (e) {
+    if (S.robot !== robot) return;
     const msg = (e && e.message) || 'Could not check for new code.';
     S.result = { kind: 'warn', text: S.build ? `${msg} You can still upload the build you already have.` : msg };
     log(`Update check failed: ${msg}`, 'error');
@@ -463,7 +546,7 @@ async function openOlder(force) {
   }
   el.olderMsg.hidden = true;
   if (S.fullBuilds === null) { try { S.fullBuilds = (await loadFullBuilds()).builds; } catch { /* leave unknown */ } }
-  const rows = olderList({ published: list, fullBuilds: S.fullBuilds, stored: S.stored, kept: S.kept });
+  const rows = olderList({ robot: S.robot, published: list, fullBuilds: S.fullBuilds, stored: S.stored, kept: S.kept });
   el.olderList.replaceChildren(...rows.map((r) => {
     const li = document.createElement('li');
     const text = document.createElement('div');
@@ -703,8 +786,9 @@ function onStage({ stage, sent, total }) {
 
 // Every program the picked build has, in slot order, sharing one library.
 async function onUpload() {
-  if (S.busy || S.downloading || S.recording || !S.build) return;
+  if (S.busy || S.downloading || S.recording || !S.build || stopText()) return;
   const build = S.build;
+  const robot = S.robot;
   const label = buildLabel();
   await withBrain(`Uploading ${label}. Keep the cable plugged in.`, label, async (port) => {
     const res = await runSlotUploads(build, async (mode, ctx) => {
@@ -715,6 +799,7 @@ async function onUpload() {
       });
       log(`Slot ${mode.slot} finished`);
     }, {
+      robot,
       onStart: ({ i, n, mode }) => { setStatus('work', progressText(label, i, n, mode)); },
     });
     if (res.failed) {
@@ -728,7 +813,7 @@ async function onUpload() {
 el.upload.addEventListener('click', onUpload);
 
 async function onTester() {
-  if (S.busy || S.downloading || S.recording || !testerOk()) return;
+  if (S.busy || S.downloading || S.recording || !hasTests() || !testerOk()) return;
   const build = S.build;
   el.tests.open = true;
   const label = 'Scourge Tester';
@@ -850,7 +935,8 @@ async function start() {
   log(`Browser support: serial ${S.sup.serial ? 'yes' : 'no'}, usb ${S.sup.usb ? 'yes' : 'no'}`);
   setConn(supported() ? 'idle' : 'unavailable');
   renderNet();
-  try { S.build = await loadBuild(); } catch (e) { log(`Could not read the stored build: ${e.message || e}`, 'error'); }
+  try { S.robot = await getRobot(); } catch { /* unreadable storage: Meteor */ }
+  await loadPicked();
   if (S.build) log(`Stored build: ${S.build.release.title || S.build.release.tag}`);
   await refreshLibrary();
   render();

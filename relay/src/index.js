@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { DEFAULT_ROBOT, listedRobot, robotOf } from "../../web/robots.js";
 
 const REPOSITORY = "Whyater/40217S-Robot-Data";
 const MAX_REQUEST_BYTES = 1_000_000;
@@ -776,9 +777,10 @@ async function handleSim(request, env, tag) {
 // Uploader repo is private. Only team members reach it (the installer is the one public file).
 const ASSET_REPOSITORY = "Whyater/40217S-Uploader";
 const GH_API = "https://api.github.com";
-const ASSET_TAG = /^build-\d{1,9}-[0-9a-f]{7}$/;
+// build-925-ad50dc5, or with another robot's name in front: talon-build-12-abc1234.
+const ASSET_TAG = /^(?:(?:chronos|talon)-)?build-\d{1,9}-[0-9a-f]{7}$/;
 // Robot build releases in the build list (the Mac uploader's releases are tagged mac-uploader-<version>).
-const ROBOT_RELEASE_TAG = /^build-\d+-[0-9a-f]{7,40}$/;
+const ROBOT_RELEASE_TAG = /^(?:(?:chronos|talon)-)?build-\d+-[0-9a-f]{7,40}$/;
 const ASSET_NAMES = new Set([
   "release.json", "hot.package.bin", "cold.package.bin", "project.pros",
   "tester-hot.package.bin", "tester-cold.package.bin", "tester-project.pros",
@@ -893,6 +895,8 @@ const repoText = (env, path, maxBytes) => cachedText(env, `contents/${path}`, as
 });
 
 // The tag GitHub marks Latest, when it is a robot build. { tag } (tag may be null) or null when GitHub failed.
+// Uploaders from before the robot picker put this build on Meteor without asking, so another robot's build that
+// was marked Latest by mistake is passed over for Meteor's last published one.
 async function latestTag(env) {
   const text = await cachedText(env, "releases/latest", async () => {
     let response;
@@ -904,8 +908,15 @@ async function latestTag(env) {
     if (response.status === 404) return JSON.stringify({ tag: null });
     if (!response.ok) return null;
     try {
-      const tag = (await response.json())?.tag_name;
-      return JSON.stringify({ tag: typeof tag === "string" && ROBOT_RELEASE_TAG.test(tag) ? tag : null });
+      const release = await response.json();
+      const tag = release?.tag_name;
+      if (typeof tag !== "string" || !ROBOT_RELEASE_TAG.test(tag)) return JSON.stringify({ tag: null });
+      if (listedRobot({ tag, notes: release.body, title: release.name }) !== DEFAULT_ROBOT) {
+        const releases = await releaseList(env);
+        if (!releases) return null;
+        return JSON.stringify({ tag: releases.find((r) => r.robot === DEFAULT_ROBOT)?.tag ?? null });
+      }
+      return JSON.stringify({ tag });
     } catch {
       return null;
     }
@@ -913,7 +924,8 @@ async function latestTag(env) {
   return text === null ? null : JSON.parse(text);
 }
 
-// Robot build releases, newest first, without notes. Null when GitHub failed.
+// Robot build releases, newest first, without notes. robot is there when the notes say whose build it is.
+// Null when GitHub failed.
 async function releaseList(env) {
   const text = await cachedText(env, "releases", async () => {
     const releases = [];
@@ -929,10 +941,12 @@ async function releaseList(env) {
       if (!Array.isArray(list)) return null;
       for (const r of list) {
         if (!r || r.draft === true || typeof r.tag_name !== "string" || !ROBOT_RELEASE_TAG.test(r.tag_name)) continue;
+        const robot = robotOf({ tag: r.tag_name, notes: r.body, title: r.name });
         releases.push({
           tag: r.tag_name,
           name: typeof r.name === "string" && r.name ? r.name.slice(0, 200) : r.tag_name,
           published_at: typeof r.published_at === "string" ? r.published_at : null,
+          ...(robot ? { robot } : {}),
         });
       }
       if (list.length < 100) break;

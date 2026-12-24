@@ -135,7 +135,7 @@
 /* The three robots: three buttons of one width on one ground. The picture lies in the middle and fades out before it
    reaches an edge; the bar of light belongs to its own button. */
 [data-look="on"] .robots {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, calc((100% - 12px) / 3)); /* for browsers without round() */
   grid-template-columns: repeat(3, round(down, (100% - 12px) / 3, 2px));
   justify-content: space-between;
   gap: 0;

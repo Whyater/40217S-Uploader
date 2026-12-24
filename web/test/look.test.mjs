@@ -11,7 +11,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (n) => readFileSync(join(ROOT, n), 'utf8');
 
 // Runs look.js the way the page's <head> does, on a pretend page.
-function page({ stored = {}, broken = false, failPictures = false, frame = null } = {}) {
+function page({ stored = {}, broken = false, failPictures = false, frame = null, picker = null, toggle = null } = {}) {
   const root = { dataset: {} };
   const metas = [{ content: '#ECECEC' }, { content: '#1E1E1E' }];
   const asked = [];
@@ -20,16 +20,20 @@ function page({ stored = {}, broken = false, failPictures = false, frame = null 
     getItem(k) { if (broken) throw new Error('blocked'); return k in store ? store[k] : null; },
     setItem(k, v) { if (broken) throw new Error('blocked'); store[k] = String(v); },
   };
+  let parsed; let seen;
+  class MutationObserver { constructor(fn) { seen = fn; } observe() {} }
   const document = {
     documentElement: root,
     querySelectorAll: (q) => (q === 'meta[name="theme-color"]' ? metas : []),
-    getElementById: (id) => (id === 'map-frame' ? frame : null),
+    getElementById: (id) => ({ 'map-frame': frame, robots: picker, look: toggle })[id] || null,
+    readyState: 'loading',
+    addEventListener: (type, fn) => { if (type === 'DOMContentLoaded') parsed = fn; },
     fonts: { load: async (f) => { asked.push(f); if (failPictures) throw new Error('no font'); } },
   };
   class Image { set src(u) { asked.push(u); } async decode() { if (failPictures) throw new Error('no picture'); } }
   const g = {};
-  new Function('globalThis', 'document', 'localStorage', 'Image', read('look.js'))(g, document, localStorage, Image);
-  return { look: g.scourgeLook, root, metas, asked, store };
+  new Function('globalThis', 'document', 'localStorage', 'Image', 'MutationObserver', read('look.js'))(g, document, localStorage, Image, MutationObserver);
+  return { look: g.scourgeLook, root, metas, asked, store, parsed: () => parsed(), drawn: (robot) => { picker.dataset.robot = robot; seen(); } };
 }
 
 test('a new device starts with the themes on, as Meteor', () => {
@@ -59,6 +63,34 @@ test('picking a robot changes the theme and is remembered for the next start', (
   p.look.robot('Chronos');
   assert.equal(p.root.dataset.robot, 'Chronos');
   assert.equal(page({ stored: p.store }).root.dataset.robot, 'Chronos');
+});
+
+test('it follows any version of the app: the robot is read off the picker, the switch is wired here', async () => {
+  let flip;
+  const toggle = { checked: true, addEventListener: (type, fn) => { flip = fn; } };
+  const p = page({ stored: { 'scourge-look': 'off' }, picker: { dataset: { robot: 'Meteor' } }, toggle });
+  p.parsed();
+  assert.equal(toggle.checked, false, 'the switch shows what is remembered');
+  p.drawn('Chronos');
+  assert.equal(p.root.dataset.robot, 'Chronos');
+  toggle.checked = true;
+  flip();
+  assert.equal(p.root.dataset.look, 'on');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(p.root.dataset.art, 'on', 'the app has drawn itself, so pictures may come');
+});
+
+test('a page without the switch or the picker is no trouble', () => page().parsed());
+
+test('the picked robot has its ground with the first pictures, the others follow for later and offline', async () => {
+  const p = page({ stored: { 'scourge-look-robot': 'Chronos' } });
+  await p.look.ready();
+  assert.ok(p.asked.indexOf('look/chronos-ground.jpg') < p.asked.indexOf('look/meteor-ground.jpg'));
+  assert.ok(p.asked.includes('look/fireball-ground.jpg'));
+});
+
+test('without round() the robot buttons still have a gap', () => {
+  assert.match(css, /grid-template-columns: repeat\(3, calc\(\(100% - 12px\) \/ 3\)\);/);
 });
 
 test('blocked storage: the switch still works for this visit', async () => {

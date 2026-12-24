@@ -28,4 +28,5 @@ if (process.argv.includes('--check')) {
   writeFileSync(at('ScourgeUploader.ps1'), next);
   writeFileSync(at('uploader.json'), manifestText.replace(manifest.sha256, sha256).replace(`"${manifest.version}"`, `"${version}"`));
   console.log(`${version} ${sha256}`);
+  if (next !== ps) console.log('The pictures in ScourgeUploader.ps1 changed. Raise UploaderVersion there and run this again, or no computer updates.');
 }

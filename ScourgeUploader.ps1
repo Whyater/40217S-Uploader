@@ -4386,9 +4386,13 @@ function Update-ControlLook {
         $Control.OwnerDraw = $script:LookOn
         $Control.BackColor = $c.Back
         $Control.ForeColor = $c.Text
-        foreach ($it in $Control.Items) { foreach ($sub in $it.SubItems) { $sub.ForeColor = & $swap $sub.ForeColor @('Text', 'Muted', 'Good', 'Warn', 'Bad'); $sub.BackColor = $c.Back } }
+        foreach ($it in $Control.Items) { foreach ($sub in $it.SubItems) { $sub.ForeColor = & $swap $sub.ForeColor @('Text', 'Muted', 'Good', 'Warn', 'Bad'); $sub.BackColor = [System.Drawing.Color]::Empty } }
         Set-DarkFrame $Control $script:LookOn
         Set-Overpaint $Control
+        # Windows keeps traces of the dark drawing in a list (cut words, gaps in the picked row), so it starts afresh.
+        if ((-not $script:LookOn) -and $Control.IsHandleCreated) {
+            try { [void][System.Windows.Forms.Control].GetMethod('RecreateHandle', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Control, $null) } catch { }
+        }
     } elseif ($Control -is [System.Windows.Forms.Label]) {
         $Control.ForeColor = & $swap $Control.ForeColor @('Text', 'Muted', 'Accent', 'Good', 'Warn', 'Bad', 'Idle')
         if ($Control.BackColor.A -eq 255) { $Control.BackColor = & $swap $Control.BackColor @('Line') }
@@ -4435,10 +4439,12 @@ function Set-Look {
 }
 
 # At the start of the app. A look that can't be put on must not stop the app: the plain window is used.
-function Start-Look {
-    if (-not (Read-LookPick)) { return }
+function Start-Look { if (Read-LookPick) { Show-Look } }
+
+function Show-Look {
     try { Set-Look $true } catch {
         $why = $_.Exception.Message
+        $script:LookOn = $false
         try { Set-Look $false } catch { }
         Add-LogText ('The robot themes could not be shown, so the plain window is used: ' + $why)
     }
@@ -4640,6 +4646,9 @@ $script:Plan = @{
 $script:PlanView = $null
 # -SelfTest sets this to lay the Route Map out for a short screen (0 = the screen decides).
 $script:MapMaxHeight = 0
+# How many pixels high the Upload view may get in -SelfTest (0 = no limit). The app asks the screen (Get-WindowRoom).
+$script:WindowRoom = 0
+$script:ScrollWidth = 0
 # Which of Update-PlanLayout's room-saving steps the last layout needed (0 = none).
 $script:PlanLayoutLevel = 0
 
@@ -4829,6 +4838,7 @@ function New-MainForm {
     $ui.Log.BackColor = $c.LogBack
     $ui.Log.Font = $f.Mono
     $ui.Log.Visible = $false
+    $ui.Log.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-DarkFrame $s $true } })
     $ui.PasswordLink = New-Object System.Windows.Forms.LinkLabel
     $ui.PasswordLink.Text = 'Change team password'
     $ui.PasswordLink.AutoSize = $true
@@ -4871,6 +4881,8 @@ function New-MainForm {
     foreach ($rb in $ui.RobotButtons) { $rb.Add_Click({ param($s, $e) Invoke-Safe { Select-Robot ([string]$s.Text) } }) }
     $ui.GetButton.Add_Click({ Invoke-Safe { Start-Download } })
     $ui.UploadButton.Add_Click({ Invoke-Safe { Start-Upload } })
+    # Scrolling moves it, and then the ground picture behind everything has to stay at the foot of the window.
+    $ui.UploadButton.Add_LocationChanged({ if ($script:LookOn) { $script:Ui.Form.Invalidate($true) } })
     $ui.TesterButton.Add_Click({ Invoke-Safe { Start-TesterUpload } })
     $ui.RecordButton.Add_Click({ Invoke-Safe { if ($script:Recording) { Stop-Recording } else { Start-Recording } } })
     $ui.SendButton.Add_Click({ Invoke-Safe { Send-Results } })
@@ -4963,6 +4975,7 @@ function Update-Layout {
     $form = $ui.Form
     if ($null -eq $form) { return }
     if ($script:View -eq 'map') { Update-MapLayout; return }
+    $scrolled = Reset-FormScroll
     $W = Px 480
     $M = Px 24
     $inner = $W - 2 * $M
@@ -5110,25 +5123,60 @@ function Update-Layout {
     $ui.DetailsLink.Location = New-Object System.Drawing.Point($M, $y)
     $ui.PasswordLink.Location = New-Object System.Drawing.Point(($M + $inner - $ui.PasswordLink.PreferredSize.Width), $y)
     $y += $ui.DetailsLink.PreferredSize.Height
+    $ui.LookSwitch.Visible = $script:DetailsShown
     $ui.Log.Visible = $script:DetailsShown
     if ($script:DetailsShown) {
         $y += Px 8
+        $ui.LookSwitch.Location = New-Object System.Drawing.Point($M, $y)
+        $y += $ui.LookSwitch.PreferredSize.Height + (Px 8)
         $ui.Log.SetBounds($M, $y, $inner, (Px 176))
         $y += Px 176
-    }
-    $ui.LookSwitch.Visible = $script:DetailsShown
-    if ($script:DetailsShown) {
-        $y += Px 8
-        $ui.LookSwitch.Location = New-Object System.Drawing.Point($M, $y)
-        $y += $ui.LookSwitch.PreferredSize.Height
     }
     $y += Px 16
 
     $size = New-Object System.Drawing.Size($W, $y)
     # What this layout wants, before Windows trims a window that is taller than the screen.
     $script:UploadLayoutSize = $size
-    if ($form.ClientSize -ne $size) { $form.ClientSize = $size }
-    $form.ResumeLayout($false)
+    # On a short screen the foot of the window would lie below its edge, out of reach. It scrolls there instead.
+    $room = Get-WindowRoom
+    $tall = (($room -gt 0) -and ($y -gt $room))
+    if ($tall) {
+        $bar = [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+        $form.AutoScrollMinSize = New-Object System.Drawing.Size(0, $y)
+        $size = New-Object System.Drawing.Size(($W + $bar), $room)
+        $form.AutoScroll = $true
+        if (($form.ClientSize.Height -ne $room) -or ($script:ScrollWidth -ne $size.Width)) { $form.ClientSize = $size; $script:ScrollWidth = $size.Width }
+        $form.ResumeLayout($true)
+        $form.AutoScrollPosition = New-Object System.Drawing.Point(0, $scrolled)
+        Move-FormOnScreen
+    } else {
+        $script:ScrollWidth = 0
+        if ($form.ClientSize -ne $size) { $form.ClientSize = $size }
+        $form.ResumeLayout($false)
+    }
+    # The ground picture hangs on the lower edge, so it has to be drawn again wherever that edge went.
+    if ($script:LookOn) { $form.Invalidate($true) }
+}
+
+# How many pixels of content fit on this screen above the taskbar, or 0 for no limit. -SelfTest sets its own.
+function Get-WindowRoom {
+    if ($SelfTest) { return $script:WindowRoom }
+    try {
+        $form = $script:Ui.Form
+        return ([System.Windows.Forms.Screen]::FromControl($form).WorkingArea.Height - ($form.Height - $form.ClientSize.Height))
+    } catch { return 0 }
+}
+
+# Back to the top and without the scroll bar. Everything is placed from there. Returns how far down it was.
+function Reset-FormScroll {
+    $form = $script:Ui.Form
+    if (-not $form.AutoScroll) { return 0 }
+    $down = -$form.AutoScrollPosition.Y
+    $form.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
+    $form.AutoScroll = $false
+    $form.AutoScrollMinSize = [System.Drawing.Size]::Empty
+    $form.AutoScroll = $false
+    return $down
 }
 
 # ---------------------------------------------------------------------------
@@ -5163,6 +5211,7 @@ function New-MapListView {
     $lv.Add_DrawItem({ param($s, $e) $e.DrawDefault = $true })
     $lv.Add_DrawSubItem({ param($s, $e) $e.DrawDefault = $true })
     $lv.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-DarkFrame $s $true; Set-Overpaint $s } })
+    $lv.Add_ColumnWidthChanged({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
     $lv.OwnerDraw = $script:LookOn
     for ($i = 0; $i -lt $Columns.Length; $i++) { [void]$lv.Columns.Add($Columns[$i], $Widths[$i]) }
     Set-DoubleBuffered $lv
@@ -5446,7 +5495,6 @@ function Select-Robot {
     if ((-not (Get-KnownRobot $Robot)) -or ($Robot -ceq $script:Robot) -or (Test-RobotLocked)) { return }
     $mapWas = Get-MapTag
     $script:Robot = $Robot
-    if ($script:LookOn) { Set-Look $true }
     $script:LatestTag = ''
     $script:NoBuilds = $false
     try { Write-RobotName -Path (Get-RobotFile) -Robot $Robot } catch { Add-LogText ('Could not remember the picked robot: ' + $_.Exception.Message) }
@@ -5456,6 +5504,8 @@ function Select-Robot {
     if ((Get-MapTag) -cne $mapWas) { Switch-CloudBuild }
     # A running download keeps the status line until it ends.
     if (-not $script:Busy) { Set-Status (Get-PickStatusText) 'info' }
+    # Drawing comes last: by now everything is the new robot's, and nothing that goes wrong here can change that.
+    if ($script:LookOn) { Show-Look }
     Start-ReleaseCheck
 }
 
@@ -5464,6 +5514,7 @@ function Select-Robot {
 function Update-MapLayout {
     $ui = $script:Ui
     $form = $ui.Form
+    [void](Reset-FormScroll)
     $W = Px 880
     $H = Px 640
     try {
@@ -8072,6 +8123,8 @@ function Set-DetailsVisible {
     $script:DetailsShown = $Show
     if ($Show) { $script:Ui.DetailsLink.Text = 'Hide details' } else { $script:Ui.DetailsLink.Text = 'Show details' }
     Update-Layout
+    # Where the window scrolls, what was just opened is at its foot: show that.
+    if ($Show -and $script:Ui.Form.AutoScroll) { $script:Ui.Form.AutoScrollPosition = New-Object System.Drawing.Point(0, $script:UploadLayoutSize.Height) }
 }
 
 # The line under the Record button. Tester results keep their wording; an autopath
@@ -11458,6 +11511,32 @@ if ($SelfTest) {
             Write-Host ('  Screenshot saved: ' + $env:SCOURGE_SCREENSHOT)
             $testForm.Hide()
         }
+        # The Route Map's lists with a few rows, as a picture. Taken now, before any look was ever on, for the check below.
+        $listShot = {
+            $script:MapFilling = $true
+            Set-View 'map' -NoLoad
+            foreach ($lv in @($script:Ui.MapList, $script:Ui.MapTable)) {
+                $lv.Items.Clear()
+                foreach ($words in @(@('AWP left', 'Dec 16, 1:51 PM', '412'), @('Skills, a long name here', 'Dec 12, 9:26 PM', '1880'), @('second Pin on the Goal', '2.4', '11'))) {
+                    $it = New-Object System.Windows.Forms.ListViewItem($words[0])
+                    $it.UseItemStyleForSubItems = $false
+                    [void]$it.SubItems.Add($words[1]); [void]$it.SubItems.Add($words[2])
+                    $it.SubItems[1].ForeColor = $script:Colors.Bad
+                    [void]$lv.Items.Add($it)
+                }
+                $lv.Items[0].Selected = $true
+            }
+            $testForm.Show(); [System.Windows.Forms.Application]::DoEvents(); $testForm.Refresh()
+            $b = New-Object System.Drawing.Bitmap $testForm.Width, $testForm.Height
+            $testForm.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $testForm.Width, $testForm.Height))
+            $testForm.Hide()
+            foreach ($lv in @($script:Ui.MapList, $script:Ui.MapTable)) { $lv.Items.Clear() }
+            Set-View 'upload'
+            $script:MapFilling = $false
+            return $b
+        }
+        $listsBefore = $null
+        if ($env:SCOURGE_SCREENSHOT) { $listsBefore = & $listShot }
         # The build drop-down: NEWEST, FULL BUILDS, KEPT and ON THIS COMPUTER rows, then Older build.... A pick
         # moves the title, the upload folder, and the saved pick to that build; keep, rename, and stop keeping
         # go through kept.json. The Route Map reload, the name dialog, and the downloads are replaced by
@@ -12253,6 +12332,15 @@ if ($SelfTest) {
             & $press 'Fireball'; [void](& $take 'check')
             & $expectR (($script:Robot -ceq 'Fireball') -and ($script:Colors.Fill -eq (Get-LookColors 'Fireball').Fill)) 'picking Fireball should bring its look'
             & $press 'Chronos'; [void](& $take 'check')
+            # Drawing that fails: the robot, its build and what the window says change all the same, and the next pick works.
+            $realLook = ${function:Set-Look}
+            try {
+                ${function:Set-Look} = { param([bool]$On, [switch]$Save) throw 'no drawing today' }
+                & $press 'Fireball'; [void](& $take 'check')
+                & $expectR (($script:Robot -ceq 'Fireball') -and (-not $script:SelectedTag) -and ((& $rowText) -like '*Fireball Skills*') -and ($ui.RobotButtons[2].AccessibleName -ceq 'Fireball, picked robot') -and (-not $script:LookOn)) ('a look that cannot be drawn should not stop a pick: ' + $script:Robot + ', build ' + $script:SelectedTag + ', ' + (& $rowText))
+                & $press 'Chronos'; [void](& $take 'check')
+                & $expectR (($script:Robot -ceq 'Chronos') -and ($script:SelectedTag -ceq $b874)) ('the pick after that should work, got ' + $script:Robot + ' on ' + $script:SelectedTag)
+            } finally { ${function:Set-Look} = $realLook }
             Set-Look $false
 
             # The longest robot name, with nothing published: no name cut short, and a picture of it.
@@ -12375,7 +12463,7 @@ if ($SelfTest) {
             # The hidden map view keeps the last places it was given, so it is laid out the same way before both looks.
             Set-View 'map' -NoLoad; Set-View 'upload'
             & $expectL ((-not $script:LookOn) -and ($script:Colors.Back.ToArgb() -eq [System.Drawing.Color]::White.ToArgb())) 'the window should be built plain'
-            & $expectL ((& $ownVisible $ui.LookSwitch) -and ($ui.LookSwitch.Text -ceq 'Robot Themes') -and ($ui.LookSwitch.Top -ge $ui.Log.Bottom)) 'the switch should be in Details, under the log'
+            & $expectL ((& $ownVisible $ui.LookSwitch) -and ($ui.LookSwitch.Text -ceq 'Robot Themes') -and ($ui.LookSwitch.Top -ge $ui.DetailsLink.Bottom) -and ($ui.LookSwitch.Bottom -le $ui.Log.Top)) 'the switch should be in Details, above the log'
             $plainFacts = & $facts
             $plainSize = $script:UploadLayoutSize
             $plainPixels = ''
@@ -12507,6 +12595,72 @@ if ($SelfTest) {
                 $plainShot.Dispose()
                 $b.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-look-off.png'), [System.Drawing.Imaging.ImageFormat]::Png)
                 $b.Dispose()
+            }
+
+            # The Route Map view with rows in its lists, against the same picture from before any look.
+            if ($null -ne $listsBefore) {
+                $listsAfter = & $listShot
+                $dirName = Split-Path $env:SCOURGE_SCREENSHOT -Parent
+                $listsBefore.Save((Join-Path $dirName 'uploader-look-lists-before.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+                $listsAfter.Save((Join-Path $dirName 'uploader-look-lists-off.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+                & $expectL ((& $pixels $listsAfter) -ceq (& $pixels $listsBefore)) 'switched off, the Route Map view does not look the same as before'
+                $listsAfter.Dispose()
+            }
+
+            # Short screens: a laptop of 768 pixels, and 1080 at 125 and 150 percent. Meteor, a build with its links, Details
+            # open, plain and with the look: the switch has to be in view, and the top a scroll away.
+            if ($env:SCOURGE_SCREENSHOT) {
+                $savedLinksL = $script:KeepLinksShown
+                $testForm.Show()
+                foreach ($screen in @(@(768, 1.0), @(1080, 1.25), @(1080, 1.5))) {
+                    foreach ($themed in @($false, $true)) {
+                        $script:Scale = $screen[1]
+                        $script:Robot = 'Meteor'
+                        $script:BuildPickerShown = $true; $script:KeepLinksShown = $true
+                        # Less the taskbar and the title bar.
+                        $room = $screen[0] - (Px 48) - (Px 39)
+                        $script:WindowRoom = 0
+                        Set-DetailsVisible $false
+                        Set-Look $themed
+                        $name = '' + $screen[0] + ' px at ' + $screen[1] + 'x, ' + $(if ($themed) { 'theme' } else { 'plain' })
+                        if (-not $themed) {
+                            $cut = @(foreach ($pair in @(@('Upload', $ui.UploadButton), @('Robot tests', $ui.RecordButton), @('Send results', $ui.SendButton), @('brain line', $ui.ConnLabel), @('status', $ui.Status), @('Show details', $ui.DetailsLink))) { if ($pair[1].Bottom -gt $room) { $pair[0] } })
+                            $cutText = 'nothing'
+                            if ($cut.Count -gt 0) { $cutText = $cut -join ', ' }
+                            Write-Host ('  ' + $name + ': room ' + $room + ', the window wants ' + $script:UploadLayoutSize.Height + ' with Details closed. Below the edge without scrolling: ' + $cutText)
+                        }
+                        $script:WindowRoom = $room
+                        Set-DetailsVisible $true
+                        [System.Windows.Forms.Application]::DoEvents()
+                        $edge = [math]::Min($room, $testForm.ClientSize.Height)
+                        & $expectL (($ui.LookSwitch.Top -ge 0) -and ($ui.LookSwitch.Bottom -le $edge)) ($name + ': the switch is at ' + $ui.LookSwitch.Bounds + ' in a window that shows ' + $edge)
+                        & $expectL ($ui.LookSwitch.Bottom -le $ui.Log.Top) ($name + ': the switch should be above the log')
+                        $testForm.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
+                        & $expectL (($ui.Header.Top -eq 0) -and ($ui.Header.Width -le $testForm.ClientSize.Width) -and (-not $testForm.HorizontalScroll.Visible)) ($name + ': the top should be a scroll away, and nothing to the side')
+                        # A new status line must not throw the reader back to the top.
+                        Set-DetailsVisible $true
+                        $was = $ui.LookSwitch.Top
+                        Update-Layout
+                        & $expectL ($ui.LookSwitch.Top -eq $was) ($name + ': laying out again moved the page from ' + $was + ' to ' + $ui.LookSwitch.Top)
+                        Set-View 'map' -NoLoad
+                        & $expectL (-not $testForm.AutoScroll) ($name + ': the Route Map should not scroll')
+                        Set-View 'upload'
+                    }
+                }
+                $script:Scale = $savedScaleL; $script:WindowRoom = 0
+                $script:BuildPickerShown = $savedPickerL; $script:KeepLinksShown = $savedLinksL
+                Set-Look $true
+                # The ground is drawn again when the window changes its height.
+                $script:Redrawn = 0
+                $count = { $script:Redrawn++ }
+                $testForm.add_Invalidated($count)
+                Set-DetailsVisible $false
+                $testForm.remove_Invalidated($count)
+                & $expectL ($script:Redrawn -gt 0) 'closing Details should draw the ground picture again'
+                Set-DetailsVisible $true
+                Set-Look $false
+                & $expectL (-not $testForm.AutoScroll) 'with room for everything the window should not scroll'
+                $testForm.Hide()
             }
 
             # The switch: at once, remembered, and on where nothing or nonsense is stored.

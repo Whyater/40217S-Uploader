@@ -1,9 +1,11 @@
 // The robots' looks (look.css) and the switch in Details that turns them off. A plain script in the page's head, so a
 // remembered robot or a remembered "off" is there before anything is drawn. Nothing in the app needs any of this:
-// blocked storage, a missing picture or a missing font only means a plainer page.
+// blocked storage, a missing picture or a missing font only means a plainer page. The app knows nothing of this file
+// either: the switch is wired here, and the robot is read off the picker, so any version of the app goes with it.
 (function () {
   const ROBOTS = ['Meteor', 'Chronos', 'Fireball'];
-  const PICTURES = ['meteor', 'chronos', 'fireball'].map((r) => `look/${r}.jpg`);
+  const ground = (robot) => `look/${robot.toLowerCase()}-ground.jpg`;
+  const PICTURES = ROBOTS.map((r) => `look/${r.toLowerCase()}.jpg`);
   const DARK = '(prefers-color-scheme: dark)';
   const root = document.documentElement;
   const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -38,14 +40,19 @@
     } catch { /* the map keeps the phone's setting */ }
   }
 
+  const load = async (src) => { const i = new Image(); i.src = src; await i.decode(); };
+
   // Pictures and font, all at once so nothing pops in one by one.
   async function art() {
     if (!on || !works || root.dataset.art) return;
     await Promise.allSettled([
-      ...PICTURES.map(async (src) => { const i = new Image(); i.src = src; await i.decode(); }),
+      ...[...PICTURES, ground(root.dataset.robot)].map(load),
       (async () => { await document.fonts.load('600 14px "Archivo"'); })(),
     ]);
-    if (on) root.dataset.art = 'on';
+    if (!on) return;
+    root.dataset.art = 'on';
+    // The other two grounds, so a robot picked later, or offline, has its own at once.
+    for (const r of ROBOTS) if (r !== root.dataset.robot) load(ground(r)).catch(() => {});
   }
 
   const remembered = read('scourge-look-robot');
@@ -59,4 +66,22 @@
     ready() { works = true; return art(); },
     map,
   };
+
+  // The app marks the picked robot on the picker each time it draws itself. The first time says that it works.
+  function wire() {
+    const look = globalThis.scourgeLook;
+    const toggle = document.getElementById('look');
+    if (toggle) {
+      toggle.checked = on;
+      toggle.addEventListener('change', () => look.set(toggle.checked));
+    }
+    const picker = document.getElementById('robots');
+    if (!picker) return;
+    new MutationObserver(() => {
+      if (ROBOTS.includes(picker.dataset.robot)) look.robot(picker.dataset.robot);
+      look.ready();
+    }).observe(picker, { attributes: true, attributeFilter: ['data-robot'] });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
+  else wire();
 }());

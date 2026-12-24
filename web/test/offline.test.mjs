@@ -42,7 +42,7 @@ function device() {
   const boot = () => {
     const handlers = {};
     const self = { location: { href: `${ORIGIN}/sw.js`, origin: ORIGIN }, addEventListener: (t, f) => { handlers[t] = f; }, clients: { get: async () => ({ url: `${ORIGIN}/` }), claim: async () => {} }, skipWaiting: async () => {} };
-    new Function('self', 'caches', 'fetch', 'URL', 'Request', 'setTimeout', read('sw.js'))(self, d.caches, fetchFn, URL, Req, (f) => { const t = setTimeout(f, 50); t.unref?.(); return t; });
+    new Function('self', 'caches', 'fetch', 'URL', 'Request', 'setTimeout', read('sw.js'))(self, d.caches, fetchFn, URL, Req, (f) => setTimeout(f, 50));
     return handlers;
   };
   const life = async (type) => { let p; d.sw[type]({ waitUntil: (x) => { p = x; } }); await p; };

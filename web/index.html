@@ -45,6 +45,12 @@
     <section class="panel" aria-label="Robot code">
       <div class="build">
         <div class="build-text">
+          <div class="seg robots" id="robots" role="radiogroup" aria-label="Robot" data-robot="Meteor">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="seg-btn" role="radio" data-robot="Meteor" aria-checked="true">Meteor</button>
+            <button type="button" class="seg-btn" role="radio" data-robot="Chronos" aria-checked="false" tabindex="-1">Chronos</button>
+            <button type="button" class="seg-btn" role="radio" data-robot="Fireball" aria-checked="false" tabindex="-1">Fireball</button>
+          </div>
           <p class="headline" id="build-title">No build downloaded yet</p>
           <div class="pick-row">
             <label class="sr-only" for="build-pick">Build</label>
@@ -127,6 +133,10 @@
     </div>
 
     <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map" hidden>
+      <p class="notice secondary" id="map-robot" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
+        <span id="map-robot-text"></span>
+      </p>
       <section class="panel" id="map-cloud" aria-label="Route map download" hidden>
         <div class="build">
           <div class="build-text">

@@ -47,7 +47,7 @@ You need a USB-C OTG adapter (or a USB-C to micro-USB data cable) between the ph
 1. While you have internet, open [scourge-results.scourge.workers.dev](https://scourge-results.scourge.workers.dev/) in Chrome. It asks for the **team password**. Once you are in, it downloads the latest code and checks every file's SHA-256 hash.
 2. Open Chrome's menu and tap **Add to Home screen** (or **Install app**). The uploader then opens like an app and works offline.
 3. At the robot, plug the phone into the brain (not the controller) and turn the brain on.
-4. Open the uploader, check the build in the drop-down, and tap **Upload to Robot**. It puts all four programs on slots 1 to 4 (see [Modes](#modes)). The first time, Chrome and Android ask you to allow the brain. Keep the cable in until it says it's done.
+4. Open the uploader, check the build in the drop-down, and tap **Upload to Robot**. It puts every program the build has on its slot (see [Modes](#modes)). The first time, Chrome and Android ask you to allow the brain. Keep the cable in until it says it's done.
 
 The web version uploads the same files the same way PROS does, including the same compressed library, so switching between the phone and a laptop doesn't make the brain erase the other modes. It has the same build drop-down as the laptop apps (see [Pick a build](#pick-a-build)), with builds kept in the browser's storage on that phone, and the same **Robot Tests** section: **Record Results** reads the robot over the same USB cable, and **Send Results** sends them like the laptop. Recording and sending on the phone have not been tried on a robot yet.
 
@@ -74,28 +74,36 @@ A password like a team name is easy to guess, and the panel says so, but it is a
 1. Plug a USB data cable into the **brain** (not the controller) and turn the brain on.
 2. Open **Scourge Uploader**.
 3. If it says newer code is available, click **Get latest code**. On the very first launch it downloads the code for you.
-4. Check the build in the drop-down (see [Pick a build](#pick-a-build)).
-5. Click **Upload to robot** and keep the cable plugged in until it finishes. It uploads all four programs one after another, to slots 1 to 4 (see [Modes](#modes)). If one fails, it stops and says which slots finished; click **Upload to robot** again to finish.
+4. Check the robot (see [Pick a robot](#pick-a-robot)) and the build in the drop-down (see [Pick a build](#pick-a-build)).
+5. Click **Upload to robot** and keep the cable plugged in until it finishes. It uploads every program the build has, one after another: for Meteor four, to slots 1 to 4 (see [Modes](#modes)). If one fails, it stops and says which slots finished; click **Upload to robot** again to finish.
 
 When it is done, the programs show on the brain. Run one from the brain screen. The message names the build that went on, for example "Uploaded Build 308 to slots 1, 2, 3, and 4."
 
+### Pick a robot
+
+There is code for three robots: **Meteor** (the first robot, picked until you change it), **Chronos**, and **Fireball**. All three uploaders have the same three buttons at the top of the build section, and remember which one you picked. Everything below them follows: the builds, the newest one, kept builds, **Get latest code**, and the slot list. Each robot also remembers its own picked build. Picking a robot downloads nothing until you click **Get latest code**.
+
+**A build made for another robot never uploads.** The app reads which robot a build is for from the build itself. If that is not the robot you picked, **Upload to robot** is off and the status line says which one to pick. A build that does not say is not uploaded either.
+
+Meteor has slots 1 to 4 and the **Robot tests** section. Chronos and Fireball have slots 1 and 2. The Route Map shows Meteor's routes whichever robot is picked. A robot with nothing published yet says so, and has nothing to upload.
+
 ### Pick a build
 
-Every push to the robot code publishes a build, so one work session can make several in a row. The last build of a session is a **full build**. The Windows, Mac and web apps keep these builds on the device:
+Every push to the robot code publishes a build, so one work session can make several in a row. The last build of a session is a **full build**. The Windows, Mac and web apps keep these builds of the picked robot on the device:
 
-- **Newest**: the newest published build. If it is not a full build, the drop-down calls it a test build.
+- **Newest**: the newest published build (for Chronos and Fireball, the newest full build when there is one). If it is not a full build, the drop-down calls it a test build.
 - **Full builds**: the last three full builds, each with a note on what it changed. They are listed in [`full-builds.json`](full-builds.json). A full build that cannot be downloaded still counts as one of the three.
 - **Kept**: any build you chose to keep (see below).
 
-**Get latest code** downloads any of these it does not have yet and removes the other builds, so after one online click you can upload any of them with no internet. The build you are using is never removed. The **Robot code** section shows a drop-down in place of the build title, grouped as above, with each build's number, build time, and note, for example "Build 313   Nov 7, 10:36 AM   RECF: right Goal + roller". Pick one and the title, **Upload to robot**, **Put tester on robot** and the Route Map prediction all switch to that build. The app remembers your pick. If you pick an older build on purpose, **Get latest code** leaves it picked; if you were on the newest, it moves up to the new newest. Going back to an older build puts older code on the brain, so check the build number in the drop-down before you click **Upload to robot**.
+**Get latest code** downloads any of these it does not have yet and removes that robot's other builds (none for a robot with no full builds listed), so after one online click you can upload any of them with no internet. The build you are using is never removed. The **Robot code** section shows a drop-down in place of the build title, grouped as above, with each build's number, build time, and note, for example "Build 313   Nov 7, 10:36 AM   RECF: right Goal + roller". Pick one and the title, **Upload to robot**, **Put tester on robot** and the Route Map prediction all switch to that build. The app remembers your pick. If you pick an older build on purpose, **Get latest code** leaves it picked; if you were on the newest, it moves up to the new newest. Going back to an older build puts older code on the brain, so check the build number in the drop-down before you click **Upload to robot**.
 
 **Keep a build.** Pick it, click **Keep this build...** under its details, and give it a name of up to 40 characters, for example "Practice auton". The name shows in the drop-down, the status line, and the upload message, always with the number: "Practice auton (Build 308)". **Rename...** changes the name, and **Stop keeping** lets **Get latest code** remove the build again. Kept builds belong to that laptop or phone.
 
-**Older build...** at the bottom of the drop-down lists every published build. Pick one and the app downloads it, checks it against that build's own SHA-256 hashes, and uses it. It stays until the next **Get latest code** unless you keep it. The list comes from the GitHub API, which answers 60 requests an hour from one internet address without a login (a school network shares one). When that runs out, the app falls back to the releases feed, which lists only the newest few builds.
+**Older build...** at the bottom of the drop-down lists every published build of the picked robot. Pick one and the app downloads it, checks it against that build's own SHA-256 hashes, and uses it. It stays until the next **Get latest code** unless you keep it. The list comes from the team's server, so it needs internet.
 
 ## Modes
 
-The same robot code is built four ways, and **Upload to robot** puts all four on the brain, each in its own slot.
+Meteor's code is built four ways, and **Upload to robot** puts all four on the brain, each in its own slot. (Chronos has two programs, listed by name. Fireball has Competition in slot 1 and Skills in slot 2.)
 
 | Mode | Slot | What it does |
 | --- | --- | --- |
@@ -165,7 +173,7 @@ The brain buttons still work as a backup. The left button picks RED, then LEFT, 
 
 ## Measure the robot
 
-The uploader has a **Robot tests** section. It puts a separate program on the brain that measures the robot, so the programmer can set real numbers instead of guesses.
+With Meteor picked, the uploader has a **Robot tests** section. It puts a separate program on the brain that measures the robot, so the programmer can set real numbers instead of guesses.
 
 1. Click **Put tester on robot**. This puts a program called "Scourge Tester" on slot 8. It does not replace the match program.
 2. Plug the USB cable into the brain (or the controller) and click **Record results**. The button becomes **Stop recording**, and the app shows how many values it recorded. You can't upload while it is recording.
@@ -226,7 +234,7 @@ The robot source code is private. Each time the programmer pushes to the main br
 
 The web version is in `web/`. The relay Worker (`relay/`) serves it behind the team password, and `.github/workflows/deploy-relay.yml` deploys it, so the web app and the server it talks to share one address. GitHub Pages is no longer used. Every call goes to that same server (`/builds`, `/asset`, `/map`, `/plans`, `/results`, `/partners`), signed in by a session cookie, and **Older Build...** lists builds from `/builds` and downloads them through `/asset`. A separate workflow (`.github/workflows/publish-web.yml`) only runs the web tests. Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the routes ticked for that partner and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
 
-The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `selected.json` remembers the pick, `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
+The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `robot.json` remembers the picked robot, `selected.json` Meteor's picked build, `selected-chronos.json` and `selected-fireball.json` the others', `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
 
 ## Status
 

@@ -347,8 +347,17 @@ input:focus-visible { outline-offset: 0; }
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
-.seg-btn[aria-selected="true"] { font-weight: 600; }
+.seg-btn[aria-selected="true"], .seg-btn[aria-checked="true"] { font-weight: 600; }
+.seg-btn:disabled { cursor: default; }
 .seg-btn:focus-visible { outline-offset: -2px; }
+
+/* Which robot: the first thing in the build box, above the builds it decides. */
+.robots { grid-template-columns: repeat(3, 1fr); margin-bottom: 6px; }
+.robots .seg-thumb { width: calc((100% - 4px) / 3); }
+.robots .seg-btn { padding: 0 6px; }
+.robots[data-robot="Chronos"] .seg-thumb { transform: translateX(100%); }
+.robots[data-robot="Fireball"] .seg-thumb { transform: translateX(200%); }
+.robots[data-off="true"] { opacity: 0.5; }
 
 /* Route Map */
 .page[data-tab="map"] { max-width: 1120px; }

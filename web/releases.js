@@ -3,6 +3,7 @@
 // they replace anything.
 
 import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
+import { DEFAULT_ROBOT, isBuildTag, knownRobot, listedRobot, uploadStop } from './robots.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -13,6 +14,13 @@ export const MODES = [
 
 // Older releases shipped a real Auto Pathing program in slot 4.
 export const LEGACY_SLOT4 = { id: 'autopath', label: 'Auto Pathing', slot: 4, name: 'Scourge Auto Pathing', hot: 'autopath-hot.package.bin' };
+
+// The other robots' slots. Slot 2 is the same file for every robot. Chronos never had names for its slots, only
+// for its programs, so its labels are empty.
+const OTHER_SLOTS = {
+  Chronos: [{ ...MODES[0], label: '', name: 'Chronos' }, { ...MODES[1], label: '', name: 'Chronos 2' }],
+  Fireball: [{ ...MODES[0], name: 'Fireball' }, { ...MODES[1], label: 'Skills', name: 'Fireball Skills' }],
+};
 
 const REQUIRED = ['hot.package.bin', 'cold.package.bin', 'project.pros'];
 
@@ -69,23 +77,27 @@ export function modeAvailable(build, modeId) {
   return !!build.files[mode.hot] && !!build.files['cold.package.bin'] && !!build.files['project.pros'];
 }
 
-// The four slots a build would fill, in slot order. present: false means the
-// build has no program for that slot.
-export function slotModes(build) {
+// The slots a build would fill, in slot order: four for Meteor, two for the others. present: false means
+// the build has no program for that slot. With no build, `robot` says whose slots to list.
+export function slotModes(build, robot = build ? listedRobot(build.release) : DEFAULT_ROBOT) {
   // A build with its own program name (Chronos) puts that name on slot 1.
   const notes = build && build.release && build.release.notes;
+  const [one, two] = OTHER_SLOTS[robot] || MODES;
   const own = programName(notes);
-  const first = own ? { ...MODES[0], name: own } : MODES[0];
+  const first = own ? { ...one, name: own } : one;
   const s2 = slot2Name(notes);
-  const second = s2 ? { ...MODES[1], name: s2 } : MODES[1];
-  const modes = [first, second, MODES[2], slot4Mode(build)];
+  const second = { ...two };
+  if (s2) second.name = s2;
+  // No name of its own: slot 1's, numbered, so a Chronos program is never called Scourge on the brain.
+  else if (robot === 'Chronos' && own) second.name = `${own.slice(0, 18).trim()} 2`;
+  const modes = OTHER_SLOTS[robot] ? [first, second] : [first, second, MODES[2], slot4Mode(build)];
   return modes.map((m) => ({ ...m, present: !!build && modeAvailable(build, m.id) }));
 }
 
 /* ---------- build names and catalog (pure) ---------- */
 
 export function buildNumber(tag) {
-  const m = /^build-(\d+)(?=-|$)/.exec(String(tag || ''));
+  const m = /^(?:[a-z]+-)?build-(\d+)(?=-|$)/.exec(String(tag || ''));
   return m ? Number(m[1]) : null;
 }
 
@@ -123,16 +135,54 @@ export function slot2Name(notes) {
   return null;
 }
 
-// Program names by tag, filled whenever a release's notes are read, so lists
-// can show "Chronos (Build 601)" for builds that are not loaded.
+// What is known about builds by tag, filled whenever a release's notes (or the published list) are read, so
+// lists can show "Chronos (Build 601)" and the right robot for builds that are not loaded.
 const PROGRAM_NAMES = new Map();
+const LISTED = new Map(); // tag -> robot
+const READ = new Set(); // tags whose robot came from the build's own notes, which beat the list
+const TIMES = new Map(); // tag -> when it was published, or built while the list has not been read
+const PUBLISHED = new Set(); // tags whose time is the published one
 export function rememberProgram(tag, notes) {
   if (typeof tag !== 'string' || !tag) return;
   const name = programName(notes);
   if (name) PROGRAM_NAMES.set(tag, name);
 }
+function rememberRelease(rel) {
+  if (!rel || typeof rel.tag !== 'string' || !rel.tag) return;
+  rememberProgram(rel.tag, rel.notes);
+  LISTED.set(rel.tag, listedRobot(rel));
+  READ.add(rel.tag);
+  if (typeof rel.built_at === 'string' && !PUBLISHED.has(rel.tag)) TIMES.set(rel.tag, rel.built_at);
+}
+// One row of the server's list: no notes, but a name like "RED Chronos (Build 874)" and usually the robot.
+function rememberListed(row) {
+  if (!READ.has(row.tag)) LISTED.set(row.tag, knownRobot(row.robot) || listedRobot({ tag: row.tag, title: row.name }));
+  if (typeof row.published_at === 'string') { TIMES.set(row.tag, row.published_at); PUBLISHED.add(row.tag); }
+  const m = /^(.*\S)\s*\(Build \d+\)$/.exec(typeof row.name === 'string' ? row.name : '');
+  if (m && PROGRAM_NAME_RE.test(m[1]) && !PROGRAM_NAMES.has(row.tag)) PROGRAM_NAMES.set(row.tag, m[1]);
+}
+// Whose list a tag shows in. Only for lists: an upload is decided by the build's own notes (uploadStop).
+export const robotByTag = (tag) => LISTED.get(tag) || listedRobot({ tag });
 
 const byNumberDesc = (a, b) => (buildNumber(b.tag) ?? -1) - (buildNumber(a.tag) ?? -1);
+// Meteor's numbers only go up. Chronos 874 was built after 875 and 877, so the other robots go by time first.
+const timeOf = (tag) => Date.parse(TIMES.get(tag) || '') || 0;
+const newestFirst = (robot) => (robot === DEFAULT_ROBOT ? byNumberDesc : (a, b) => timeOf(b.tag) - timeOf(a.tag) || byNumberDesc(a, b));
+const ofRobot = (list, robot) => list.filter((x) => robotByTag(x.tag) === robot);
+
+/**
+ * The build Get Latest gets. Meteor: the one the server lists as Latest. The others: their newest full build, else
+ * their last published build. They never go by the Latest flag, which installed older uploaders take as theirs.
+ */
+export function newestFor(robot, { latest, published, fullBuilds }) {
+  const rows = (published || []).filter((p) => robotByTag(p.tag) === robot).sort(newestFirst(robot));
+  if (robot === DEFAULT_ROBOT) {
+    if (!latest) return null;
+    return robotByTag(latest) === robot ? latest : (rows[0] || {}).tag || null;
+  }
+  const fulls = ofRobot(fullBuilds || [], robot).sort(newestFirst(robot));
+  return ((fulls[0] || rows[0]) || {}).tag || null;
+}
 
 export function validateKeepName(s) {
   const raw = String(s == null ? '' : s);
@@ -159,13 +209,16 @@ const FULL_KEPT = 3;
 /**
  * Groups for the build picker, in order: Newest, Full Builds, Kept, Also on This Device.
  * fullBuilds: [{tag, note}] or null when unknown. kept: {tag: name} or null.
- * A build shows once, in the first group that claims it.
+ * A build shows once, in the first group that claims it. Only the picked robot's builds show.
  */
-export function buildCatalog({ newestTag, fullBuilds, stored = [], kept = null }) {
+export function buildCatalog({ robot = DEFAULT_ROBOT, newestTag, fullBuilds, stored = [], kept = null }) {
   const keptMap = kept || {};
-  const storedSet = new Set(stored);
-  const fullKnown = Array.isArray(fullBuilds);
-  const fullByTag = new Map((fullKnown ? fullBuilds : []).map((f) => [f.tag, f]));
+  const mine = (t) => robotByTag(t) === robot;
+  const order = newestFirst(robot);
+  const storedSet = new Set(stored.filter(mine));
+  const fullList = ofRobot(fullBuilds || [], robot);
+  const fullKnown = Array.isArray(fullBuilds) && (robot === DEFAULT_ROBOT || fullList.length > 0);
+  const fullByTag = new Map(fullList.map((f) => [f.tag, f]));
   const shown = new Set();
   const make = (tag, label) => ({
     tag, label: label || '', stored: storedSet.has(tag), kept: Object.prototype.hasOwnProperty.call(keptMap, tag),
@@ -174,24 +227,24 @@ export function buildCatalog({ newestTag, fullBuilds, stored = [], kept = null }
   const groups = [];
   const add = (id, title, items) => { if (items.length) groups.push({ id, title, items }); items.forEach((i) => shown.add(i.tag)); };
 
-  if (newestTag) {
+  if (newestTag && mine(newestTag)) {
     add('newest', 'Newest', [make(newestTag, fullKnown && !fullByTag.has(newestTag) ? 'test build' : '')]);
   }
-  const fulls = (fullKnown ? [...fullBuilds] : []).filter((f) => f.tag !== newestTag).sort(byNumberDesc).slice(0, FULL_SHOWN);
+  const fulls = fullList.filter((f) => f.tag !== newestTag).sort(order).slice(0, FULL_SHOWN);
   add('full', 'Full Builds', fulls.map((f) => make(f.tag, f.note || 'full build')));
-  const keptTags = Object.keys(keptMap).filter((t) => !shown.has(t)).sort((a, b) => byNumberDesc({ tag: a }, { tag: b }));
+  const keptTags = Object.keys(keptMap).filter((t) => mine(t) && !shown.has(t)).sort((a, b) => order({ tag: a }, { tag: b }));
   add('kept', 'Kept', keptTags.map((t) => make(t, '')));
-  const others = [...storedSet].filter((t) => !shown.has(t)).sort((a, b) => byNumberDesc({ tag: a }, { tag: b }));
+  const others = [...storedSet].filter((t) => !shown.has(t)).sort((a, b) => order({ tag: a }, { tag: b }));
   add('device', 'Also on This Device', others.map((t) => make(t, '')));
   return groups;
 }
 
-// Every published build newest first, for the Older Build list.
-export function olderList({ published, fullBuilds, stored = [], kept = null }) {
+// The picked robot's published builds, newest first, for the Older Build list.
+export function olderList({ robot = DEFAULT_ROBOT, published, fullBuilds, stored = [], kept = null }) {
   const noteOf = new Map((Array.isArray(fullBuilds) ? fullBuilds : []).map((f) => [f.tag, f.note || 'full build']));
   const storedSet = new Set(stored);
   const keptMap = kept || {};
-  return (published || []).map((p) => ({
+  return ofRobot(published || [], robot).map((p) => ({
     tag: p.tag, date: p.date || '', title: buildTitle(p.tag, keptMap[p.tag]),
     note: noteOf.get(p.tag) || '', stored: storedSet.has(p.tag),
   }));
@@ -200,14 +253,17 @@ export function olderList({ published, fullBuilds, stored = [], kept = null }) {
 /**
  * Tags to delete after a good download. Keeps the newest, the 3 newest full
  * builds, every kept build and the picked build. Deletes nothing while the
- * newest build, the full-builds list or the kept list is unknown.
+ * newest build, the full-builds list or the kept list is unknown. Only `robot`'s builds can go, and none while
+ * the list names no full build of a robot other than Meteor.
  */
-export function cleanupPlan({ stored, newestTag, fullBuilds, kept, picked }) {
+export function cleanupPlan({ robot = DEFAULT_ROBOT, stored, newestTag, fullBuilds, kept, picked }) {
   if (!newestTag || !Array.isArray(fullBuilds) || !kept || typeof kept !== 'object') return [];
+  const fulls = ofRobot(fullBuilds, robot);
+  if (robot !== DEFAULT_ROBOT && !fulls.length) return [];
   const keep = new Set([newestTag, ...Object.keys(kept)]);
   if (picked) keep.add(picked);
-  [...fullBuilds].sort(byNumberDesc).slice(0, FULL_KEPT).forEach((f) => keep.add(f.tag));
-  return stored.filter((t) => !keep.has(t));
+  fulls.sort(newestFirst(robot)).slice(0, FULL_KEPT).forEach((f) => keep.add(f.tag));
+  return stored.filter((t) => robotByTag(t) === robot && !keep.has(t));
 }
 
 /* ---------- multi-slot upload (pure sequencing) ---------- */
@@ -224,7 +280,7 @@ export const progressText = (label, i, n, mode) =>
   `Uploading ${label}, ${i} of ${n}: ${mode.name} (slot ${mode.slot})\u2026 Keep the cable plugged in.`;
 
 export const skippedText = (mode) =>
-  `Slot ${mode.slot} skipped: this build has no ${mode.label} version, so slot ${mode.slot} still has its old program.`;
+  `Slot ${mode.slot} skipped: this build has no ${mode.label ? `${mode.label} version` : `slot ${mode.slot} program`}, so slot ${mode.slot} still has its old program.`;
 
 export function idleUploadText(build, label) {
   const slots = slotModes(build).filter((m) => m.present).map((m) => m.slot);
@@ -246,8 +302,11 @@ export function erasedSlots(files) {
  * Upload every program the build has, in slot order, stopping at the first
  * failure. uploadOne(mode, { erased(files) }) does one slot.
  * Returns { done, failed, notUploaded, skipped, lost }.
+ * With `robot` (the picked one), a build for any other robot is refused before anything is sent.
  */
-export async function runSlotUploads(build, uploadOne, { onStart } = {}) {
+export async function runSlotUploads(build, uploadOne, { onStart, robot } = {}) {
+  const stop = robot === undefined ? '' : uploadStop(build && build.release, robot);
+  if (stop) throw new Error(stop);
   const plan = slotModes(build);
   const todo = plan.filter((m) => m.present);
   const skipped = plan.filter((m) => !m.present);
@@ -270,7 +329,7 @@ export async function runSlotUploads(build, uploadOne, { onStart } = {}) {
       done.push(mode.slot);
       alive.add(mode.slot);
     } catch (e) {
-      failed = { slot: mode.slot, label: mode.label, message: (e && e.message) || 'The upload failed.', error: e };
+      failed = { slot: mode.slot, label: mode.label || mode.name, message: (e && e.message) || 'The upload failed.', error: e };
       break;
     }
   }
@@ -309,7 +368,6 @@ const POINTER_CACHE = 'scourge-build-pointer';
 const POINTER_KEY = 'active';
 const LEGACY_CACHE = 'scourge-build-v1';
 const BUILDS_URL = '/builds';
-const FULL_TAG = /^build-\d{1,9}-[0-9a-f]{7}$/;
 // The tag the server calls Latest goes into a URL, so it only has to be a plain name.
 const isTag = (t) => typeof t === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(t);
 const SERVER_DOWN = "Couldn't reach the team's server. Check your connection and try again.";
@@ -358,7 +416,7 @@ async function readBuild(cacheName) {
     const metaRes = await cache.match('release.json');
     if (!metaRes) return null;
     const release = await metaRes.json();
-    if (release) rememberProgram(release.tag, release.notes);
+    rememberRelease(release);
     const names = Object.keys((release && release.sha256) || {});
     const files = {};
     for (const name of names) {
@@ -379,7 +437,7 @@ async function readTag(cacheName) {
     const res = await (await caches.open(cacheName)).match('release.json');
     const rel = res ? ((await res.json()) || {}) : {};
     const tag = rel.tag;
-    rememberProgram(tag, rel.notes);
+    rememberRelease(rel);
     return typeof tag === 'string' && tag ? tag : null;
   } catch (e) {
     return null;
@@ -472,42 +530,59 @@ export async function loadBuildByTag(tag) {
   return legacy && legacy.release.tag === tag ? legacy : null;
 }
 
-export async function getPicked() {
-  const t = await metaGet('picked');
+// The robot the Upload tab is on. Meteor until someone picks another.
+export async function getRobot() {
+  return knownRobot(await metaGet('robot')) || DEFAULT_ROBOT;
+}
+export async function setRobot(robot) {
+  await metaPut('robot', robot);
+}
+
+// Each robot keeps its own picked build. Meteor's is under the name from before the robot picker.
+const pickedKey = (robot) => (robot === DEFAULT_ROBOT ? 'picked' : `picked-${robot.toLowerCase()}`);
+
+export async function getPicked(robot = DEFAULT_ROBOT) {
+  const t = await metaGet(pickedKey(robot));
   return t ? t.trim() : null;
 }
 
 export async function setPicked(tag) {
-  await metaPut('picked', tag);
+  await metaPut(pickedKey(robotByTag(tag)), tag);
 }
 
-// The picked build, else the highest-numbered stored one, else the old single build.
-async function activeTag() {
-  const picked = await getPicked();
-  if (picked && (await readTag(cacheNameFor(picked)))) return picked;
-  const tags = (await storedInLibrary()).map((t) => ({ tag: t })).sort(byNumberDesc);
+// The robot's picked build, else its newest stored one. Reading each build's notes first is what sorts them.
+async function activeTag(robot) {
+  const picked = await getPicked(robot);
+  if (picked && (await readTag(cacheNameFor(picked)))) {
+    const own = robotByTag(picked);
+    if (own === robot) return picked;
+    // From before the robot picker there was one pick. If it was another robot's build, it stays that robot's.
+    if (!(await getPicked(own))) { try { await setPicked(picked); } catch (e) { /* that robot opens on its newest */ } }
+  }
+  const tags = ofRobot((await storedInLibrary()).map((t) => ({ tag: t })), robot).sort(newestFirst(robot));
   return tags.length ? tags[0].tag : null;
 }
 
 // Just the tag of the live build, without reading its (large) files. The
-// Route Map tab asks for it on every open.
-export async function storedTag() {
-  const t = await activeTag();
+// Route Map tab asks for it on every open. Only Meteor has routes there, so that is the default.
+export async function storedTag(robot = DEFAULT_ROBOT) {
+  const t = await activeTag(robot);
   if (t) return t;
   for (const name of await legacyOrder()) {
     const tag = await readTag(name);
-    if (tag) return tag;
+    if (tag && robotByTag(tag) === robot) return tag;
   }
   return null;
 }
 
-export async function loadBuild() {
-  const t = await activeTag();
+export async function loadBuild(robot = DEFAULT_ROBOT) {
+  const t = await activeTag(robot);
   if (t) {
     const b = await readBuild(cacheNameFor(t));
     if (b) return b;
   }
-  return legacyBuild();
+  const old = await legacyBuild();
+  return old && listedRobot(old.release) === robot ? old : null;
 }
 
 /* ---------- kept builds ---------- */
@@ -583,7 +658,7 @@ function parseFullBuilds(input) {
   const seen = new Set();
   const builds = [];
   for (const b of j.builds) {
-    if (!b || typeof b.tag !== 'string' || !FULL_TAG.test(b.tag) || seen.has(b.tag)) continue;
+    if (!b || typeof b.tag !== 'string' || !isBuildTag(b.tag) || seen.has(b.tag)) continue;
     seen.add(b.tag);
     builds.push({ tag: b.tag, note: typeof b.note === 'string' ? b.note.trim() : '' });
   }
@@ -613,16 +688,31 @@ export async function cachedFullBuilds() {
   try { return parseFullBuilds(cached); } catch (e) { return null; }
 }
 
-// Every published build, newest first. Throws a plain message.
+// The published builds in a /builds answer, newest first. Remembers which robot each is for.
+function publishedIn(index) {
+  return (Array.isArray(index.releases) ? index.releases : [])
+    // Only robot builds: the Mac uploader's own releases share the repo.
+    .filter((r) => r && isBuildTag(r.tag))
+    .map((r) => { rememberListed(r); return { tag: r.tag, date: r.published_at || '' }; })
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+// Every published build of every robot, newest first. Throws a plain message.
 export async function loadPublished() {
   const j = await loadBuildsIndex();
   if (!Array.isArray(j.releases)) throw new Error(CAPTIVE_MESSAGE);
-  return j.releases
-    // Only robot builds: the Mac uploader's own releases share the repo.
-    .filter((r) => r && typeof r.tag === 'string' && FULL_TAG.test(r.tag))
-    .map((r) => ({ tag: r.tag, date: r.published_at || '' }))
-    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return publishedIn(j);
 }
+
+// The robot's newest build in a /builds answer, or null when it has none.
+function newestIn(index, robot) {
+  let fullBuilds = null;
+  const published = publishedIn(index);
+  try { fullBuilds = parseFullBuilds(index.full_builds); } catch (e) { /* fall back to the published list */ }
+  return newestFor(robot, { latest: isTag(index.latest) ? index.latest : null, published, fullBuilds });
+}
+
+const noneText = (robot) => (robot === DEFAULT_ROBOT ? 'No robot build is published yet.' : `No ${robot} build is published yet.`);
 
 /* ---------- checking and downloading ---------- */
 
@@ -630,16 +720,20 @@ const assetUrl = (tag, name) => `/asset?tag=${encodeURIComponent(tag)}&name=${en
 
 // Offline or unreadable answers never throw: the result has offline: true, and
 // `error` holds a plain message when the cause was something other than no
-// connection (for example a captive portal returning a web page).
-export async function checkLatest() {
-  const have = ((await loadBuild()) || {}).release || null;
+// connection (for example a captive portal returning a web page). none: true means the list was read and this
+// robot has no builds in it.
+export async function checkLatest(robot = DEFAULT_ROBOT) {
+  const have = ((await loadBuild(robot)) || {}).release || null;
   let text;
   try {
     const index = await loadBuildsIndex();
-    if (!isTag(index.latest)) {
-      return { release: have, isNew: false, offline: true, error: 'No robot build is published yet.' };
+    const newest = newestIn(index, robot);
+    if (!newest) {
+      return robot === DEFAULT_ROBOT
+        ? { release: have, isNew: false, offline: true, error: noneText(robot) }
+        : { release: null, isNew: false, offline: false, none: true };
     }
-    const res = await fetch(assetUrl(index.latest, 'release.json'), apiInit({ cache: 'no-store' }));
+    const res = await fetch(assetUrl(newest, 'release.json'), apiInit({ cache: 'no-store' }));
     if (res.status === 401) { goToLogin(); throw new Error(SIGNED_OUT); }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     text = await res.text();
@@ -653,7 +747,7 @@ export async function checkLatest() {
   } catch (e) {
     return { release: have, isNew: false, offline: true, error: CAPTIVE_MESSAGE };
   }
-  if (release && typeof release === 'object') rememberProgram(release.tag, release.notes);
+  rememberRelease(release);
   const stored = await listStored();
   return { release, isNew: !stored.includes(release.tag), offline: false };
 }
@@ -670,7 +764,7 @@ async function downloadBuild({ expectTag, getMeta, getFile }, onProgress) {
     throw new Error(CAPTIVE_MESSAGE);
   }
   if (!release || typeof release !== 'object') throw new Error(CAPTIVE_MESSAGE);
-  rememberProgram(release.tag, release.notes);
+  rememberRelease(release);
   const hashes = release.sha256 || {};
   const names = Object.keys(hashes);
   for (const need of REQUIRED) {
@@ -740,23 +834,24 @@ export function downloadByTag(tag, { onProgress } = {}) {
   }, onProgress);
 }
 
-// The newest build: the one the server lists as Latest.
-export async function downloadLatest(onProgress) {
+// The robot's newest build (newestFor).
+export async function downloadLatest(onProgress, robot = DEFAULT_ROBOT) {
   let index;
   try {
     index = await loadBuildsIndex();
   } catch (e) {
     throw e && (e.message === SIGNED_OUT || e.message === CAPTIVE_MESSAGE) ? e : new Error(OFFLINE_DOWNLOAD);
   }
-  if (!isTag(index.latest)) throw new Error('No robot build is published yet.');
-  return downloadByTag(index.latest, { onProgress });
+  const newest = newestIn(index, robot);
+  if (!newest) throw new Error(noneText(robot));
+  return downloadByTag(newest, { onProgress });
 }
 
 // Run only after a good download. Never deletes while a list is unknown.
-export async function cleanupStored({ newestTag }) {
+export async function cleanupStored({ robot = DEFAULT_ROBOT, newestTag }) {
   try {
-    const [stored, fullBuilds, kept, picked] = [await listStored(), await cachedFullBuilds(), await getKept(), await getPicked()];
-    const doomed = cleanupPlan({ stored, newestTag, fullBuilds, kept, picked });
+    const [stored, fullBuilds, kept, picked] = [await listStored(), await cachedFullBuilds(), await getKept(), await getPicked(robot)];
+    const doomed = cleanupPlan({ robot, stored, newestTag, fullBuilds, kept, picked });
     for (const t of doomed) await caches.delete(cacheNameFor(t));
     return doomed;
   } catch (e) {

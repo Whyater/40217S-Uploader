@@ -59,8 +59,8 @@ jobs:
           if ((($list.version -isnot [int]) -and ($list.version -isnot [long])) -or ($list.version -ne 1)) { Write-Error 'full-builds.json: version must be the number 1'; exit 1 }
           # The app treats a list with no builds as damaged and falls back to its saved copy, so never publish one.
           if (($list.builds -isnot [array]) -or (@($list.builds).Count -eq 0)) { Write-Error 'full-builds.json: builds must be a list with at least one build'; exit 1 }
-          $bad = @(@($list.builds) | Where-Object { ([string]$_.tag) -cnotmatch '^build-\d+-[0-9a-f]{7}$' })
-          if ($bad.Count -gt 0) { Write-Error ('full-builds.json: tags that are not build-N-<7 lowercase hex>: ' + (($bad | ForEach-Object { [string]$_.tag }) -join ', ')); exit 1 }
+          $bad = @(@($list.builds) | Where-Object { ([string]$_.tag) -cnotmatch '^((chronos|fireball)-)?build-\d+-[0-9a-f]{7}$' })
+          if ($bad.Count -gt 0) { Write-Error ('full-builds.json: tags that are not build-N-<7 lowercase hex>, or that with chronos- or fireball- in front: ' + (($bad | ForEach-Object { [string]$_.tag }) -join ', ')); exit 1 }
           Write-Host ('full-builds.json OK: ' + @($list.builds).Count + ' full builds')
 
       - name: Set up environment
@@ -134,7 +134,7 @@ jobs:
             Write-Host '::error::Self-test exited non-zero'
             exit 1
           }
-          foreach ($needed in 'Route Map reader and math: OK', 'Route Map cloud data: OK', 'Route Map plans: OK', 'Route Map tab: OK') {
+          foreach ($needed in 'Route Map reader and math: OK', 'Route Map cloud data: OK', 'Route Map plans: OK', 'Route Map tab: OK', 'Robot picker: OK') {
             if ($out -notmatch [regex]::Escape($needed)) {
               Write-Host ('::error::Self-test output has no "' + $needed + '"')
               exit 1
@@ -154,6 +154,8 @@ jobs:
           path: |
             ${{ runner.temp }}\uploader-window.png
             ${{ runner.temp }}\uploader-window-builds.png
+            ${{ runner.temp }}\uploader-window-chronos.png
+            ${{ runner.temp }}\uploader-window-fireball.png
             ${{ runner.temp }}\uploader-picker.png
             ${{ runner.temp }}\uploader-keep-dialog.png
             ${{ runner.temp }}\uploader-older-dialog.png

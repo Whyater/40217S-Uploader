@@ -262,6 +262,7 @@ const robotLocked = () => S.busy || S.recording;
 
 function renderRobots() {
   el.robots.dataset.robot = S.robot;
+  document.documentElement.dataset.robot = S.robot; // look.css takes its colors from this
   el.robots.dataset.off = String(robotLocked());
   for (const b of el.robotBtns) {
     const on = b.dataset.robot === S.robot;
@@ -928,6 +929,16 @@ signOutBtn.addEventListener('click', async () => {
     signOutNote.textContent = "Couldn't sign out. Check your connection and try again.";
     signOutNote.hidden = false;
   }
+});
+
+// Robot Themes: on unless this device switched it off. Off is styles.css alone.
+const LOOK_KEY = 'scourge-look';
+const lookSwitch = $('look');
+function setLook(on) { document.documentElement.dataset.look = on ? 'on' : 'off'; lookSwitch.checked = on; }
+try { setLook(localStorage.getItem(LOOK_KEY) !== 'off'); } catch { setLook(true); }
+lookSwitch.addEventListener('change', () => {
+  setLook(lookSwitch.checked);
+  try { localStorage.setItem(LOOK_KEY, lookSwitch.checked ? 'on' : 'off'); } catch { /* back to on next time */ }
 });
 
 async function start() {

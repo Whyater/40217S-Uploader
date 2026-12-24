@@ -118,7 +118,7 @@ async function contractCookie(password, exp, ingest = "ingest-1234") {
 // A session token as POST /login hands it out, for the X-Scourge-Session header.
 const authed = { "X-Scourge-Session": (await contractCookie(PASSWORD, Math.floor(Date.now() / 1000) + 3600)).split("=")[1] };
 
-const NEW_ROUTES = ["/login", "/logout", "/session", "/builds", "/manifest?app=windows", "/download?app=windows", "/install.ps1"];
+const NEW_ROUTES = ["/login", "/logout", "/session", "/builds", "/manifest?app=windows", "/download?app=windows", "/install.ps1", "/practice"];
 
 /* ---------- switch off: old behavior, new surfaces 503 ---------- */
 
@@ -1029,7 +1029,7 @@ test("the uploader password never opens /partner/map, and a partner code opens n
   assert.equal((await partnerMap(env, PASSWORD)).status, 401);
   const { cookie } = await login(env);
   assert.equal((await worker.fetch(call("/partner/map", { headers: { Cookie: cookie } }), env)).status, 401);
-  for (const path of ["/session", "/map", "/builds", "/app.js", "/partners"]) {
+  for (const path of ["/session", "/map", "/builds", "/app.js", "/practice.js", "/practice.css", "/practice", "/partners"]) {
     assert.equal((await worker.fetch(call(path, { headers: { "X-Team-Code": "archive-pass" } }), env)).status, 401, path);
     assert.equal((await worker.fetch(call(path, { headers: { "X-Partner-Code": "archive-pass" } }), env)).status, 401, path);
   }
@@ -1076,4 +1076,121 @@ test("/asset serves a Fireball build by its tag and refuses robots it does not k
   const ok = await ask("fireball-build-12-abc1234");
   assert.deepEqual([ok.status, await ok.text()], [200, "json of fireball-build-12-abc1234"]);
   assert.equal((await ask("nova-build-12-abc1234")).status, 400);
+});
+
+/* ---------- the practice page ---------- */
+
+const PAGE_TEXT = "<!doctype html><title>private practice page</title><script>1</script>";
+const PAGE_SHA = "ab".repeat(32);
+const PRACTICE = "/practice";
+
+function practiceEnv(partners = [], page = PAGE_TEXT, metadata = { sha256: PAGE_SHA, updated: "2026-12-24T01:46:00Z" }) {
+  const env = lockedEnv();
+  if (partners.length) env.MAP.store.set("partners", JSON.stringify({ version: 1, teams: partners }));
+  if (page !== null) env.MAP.store.set("practice/page", page);
+  env.MAP.reads = [];
+  env.MAP.getWithMetadata = async (key, options) => {
+    env.MAP.reads.push(key);
+    assert.equal(options.type, "stream");
+    const text = env.MAP.store.get(key);
+    return { value: text === undefined ? null : new Blob([text]).stream(), metadata: text === undefined ? null : metadata };
+  };
+  return env;
+}
+
+test("practice: without a session nobody gets the page, and the store is not even read", async () => {
+  const env = practiceEnv([archive]);
+  const old = Math.floor(Date.now() / 1000) - 10;
+  const outsiders = {
+    "no session": {},
+    "a browser with no session": { Accept: "text/html" },
+    "a made-up session": { "X-Scourge-Session": `v1.${old + 9999}.${"A".repeat(43)}` },
+    "an expired session": { Cookie: await contractCookie(PASSWORD, old) },
+    "a session from before the password changed": { Cookie: await contractCookie("another long password", old + 9999) },
+    "a session made without the ingest token": { Cookie: await contractCookie(PASSWORD, old + 9999, "") },
+    "the uploader password itself": { "X-Scourge-Session": PASSWORD, "X-Team-Code": PASSWORD },
+    "the old team code": { "X-Team-Code": TEAM_CODE },
+    "the ingest token": { Authorization: "Bearer ingest-1234" },
+    "a guessed fingerprint": { "If-None-Match": `"${PAGE_SHA}"` },
+  };
+  for (const [who, headers] of Object.entries(outsiders)) {
+    for (const method of ["GET", "HEAD", "POST", "PUT", "OPTIONS"]) {
+      const response = await worker.fetch(call(PRACTICE, { method, headers }), env);
+      assert.equal(response.status, 401, `${who}, ${method}`);
+      assert.doesNotMatch(await response.text(), /practice/i, who);
+      for (const name of ["ETag", "Last-Modified", "Access-Control-Allow-Origin"]) assert.equal(response.headers.get(name), null, `${who}, ${name}`);
+    }
+  }
+  assert.deepEqual(env.MAP.reads, []);
+});
+
+test("practice: a partner's password opens nothing, however it is sent", async () => {
+  const env = practiceEnv([archive]);
+  const code = "archive-pass";
+  assert.equal((await partnerMap(env, code)).status, 200, "the partner is a real one");
+  for (const headers of [
+    { "X-Partner-Code": code }, { "X-Team-Code": code }, { "X-Scourge-Session": code }, { Cookie: `scourge_session=${code}` },
+    { Authorization: `Bearer ${code}` }, { "X-Partner-Code": code, Accept: "text/html" },
+  ]) {
+    assert.equal((await worker.fetch(call(PRACTICE, { headers }), env)).status, 401, JSON.stringify(headers));
+  }
+  assert.equal((await worker.fetch(call(`${PRACTICE}?code=${code}`), env)).status, 401);
+  assert.equal((await login(env, code)).response.status, 401, "and it does not sign in");
+  assert.deepEqual(env.MAP.reads, []);
+  assert.doesNotMatch(JSON.stringify(await (await partnerMap(env, code)).json()), /practice/i);
+});
+
+test("practice: no other address hands the page out", async () => {
+  const env = practiceEnv([{ ...archive, build: "../practice/page" }]);
+  for (const path of ["/practice/", "/practice/page", "/practice.html", "/PRACTICE", "/%70ractice", "//practice", "/map?build=practice/page", "/map?build=..%2Fpractice%2Fpage",
+    "/map/sim/practice%2Fpage", "/asset?tag=practice&name=page", "/download?app=practice"]) {
+    for (const headers of [{}, { "X-Partner-Code": "archive-pass" }, authed]) {
+      const response = await worker.fetch(call(path, { headers }), env);
+      assert.doesNotMatch(await response.text(), /private practice page/, path);
+    }
+  }
+  assert.doesNotMatch(await (await partnerMap(env)).text(), /private practice page/);
+  assert.deepEqual(env.MAP.reads, []);
+});
+
+test("practice: a team session gets the page, kept by nobody and able to reach nothing", async () => {
+  const env = practiceEnv();
+  for (const headers of [authed, { Cookie: (await login(env)).cookie }]) {
+    const response = await worker.fetch(call(PRACTICE, { headers }), env);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), PAGE_TEXT);
+    assert.equal(response.headers.get("Content-Type"), "text/html; charset=utf-8");
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("ETag"), `"${PAGE_SHA}"`);
+    assert.equal(response.headers.get("Last-Modified"), "Thu, 24 Dec 2026 01:46:00 GMT");
+    assert.equal(response.headers.get("X-Frame-Options"), "SAMEORIGIN");
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), null);
+    const csp = response.headers.get("Content-Security-Policy");
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /frame-ancestors 'self'/);
+    assert.match(csp, /'wasm-unsafe-eval'/);
+    assert.doesNotMatch(csp, /https?:|\*|connect-src[^;]*'self'/, "no address to send anything to");
+  }
+});
+
+test("practice: the page is sent again only when it changed, and a look at its date sends nothing", async () => {
+  const env = practiceEnv();
+  for (const tag of [`"${PAGE_SHA}"`, `W/"${PAGE_SHA}"`, `"other", W/"${PAGE_SHA}"`]) {
+    const response = await worker.fetch(call(PRACTICE, { headers: { ...authed, "If-None-Match": tag } }), env);
+    assert.deepEqual([response.status, await response.text()], [304, ""], tag);
+  }
+  assert.equal((await worker.fetch(call(PRACTICE, { headers: { ...authed, "If-None-Match": '"older"' } }), env)).status, 200);
+  const head = await worker.fetch(call(PRACTICE, { method: "HEAD", headers: authed }), env);
+  assert.deepEqual([head.status, await head.text(), head.headers.get("Last-Modified")], [200, "", "Thu, 24 Dec 2026 01:46:00 GMT"]);
+});
+
+test("practice: not published yet is a 404, a page put there by hand still opens, and nothing can be sent", async () => {
+  assert.equal((await worker.fetch(call(PRACTICE, { headers: authed }), practiceEnv([], null))).status, 404);
+  const bare = await worker.fetch(call(PRACTICE, { headers: authed }), practiceEnv([], PAGE_TEXT, null));
+  assert.deepEqual([bare.status, bare.headers.get("ETag"), bare.headers.get("Last-Modified")], [200, null, null]);
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    const env = practiceEnv();
+    assert.equal((await worker.fetch(call(PRACTICE, { method, headers: authed }), env)).status, 405, method);
+    assert.equal(env.MAP.store.get("practice/page"), PAGE_TEXT);
+  }
 });

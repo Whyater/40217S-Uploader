@@ -4,3 +4,5 @@ CLAUDE.md
 CLAUDE.local.md
 AGENTS.md
 .claude/
+# The practice page is private and never goes in this public repo (relay/publish-practice.sh)
+practice*.html

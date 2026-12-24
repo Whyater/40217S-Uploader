@@ -116,7 +116,7 @@
 [data-look="on"] .notice, [data-look="on"] .line, [data-look="on"] .disc { line-height: var(--line-small); }
 
 /* Boxes: dark glass with the light along the top edge. */
-[data-look="on"] .panel, [data-look="on"] .map-card, [data-look="on"] .dlg, [data-look="on"] .menu, [data-look="on"] .log {
+[data-look="on"] .panel, [data-look="on"] .map-card, [data-look="on"] .practice-card:not([data-filled="true"]), [data-look="on"] .dlg, [data-look="on"] .menu, [data-look="on"] .log {
   border: 1px solid var(--sep);
   border-radius: var(--box);
 }
@@ -205,10 +205,10 @@
 [data-look="on"] .dlg h2 { margin: 0; line-height: 1.3; }
 
 /* Pills: the tabs in their track, the build menu, every button, every field. */
-[data-look="on"] #tabs { padding: 3px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--sep); }
-[data-look="on"] #tabs .seg-thumb { top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 999px; box-shadow: inset 0 0 0 1px var(--edge); }
-[data-look="on"] #tabs .seg-btn { border-radius: 999px; font-stretch: 112%; }
-[data-look="on"] #tabs .seg-btn[aria-selected="false"] { color: var(--text-2); }
+[data-look="on"] #tabs, [data-look="on"] .pads { padding: 3px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--sep); }
+[data-look="on"] #tabs .seg-thumb, [data-look="on"] .pads .seg-thumb { top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 3); border-radius: 999px; box-shadow: inset 0 0 0 1px var(--edge); }
+[data-look="on"] #tabs .seg-btn, [data-look="on"] .pads .seg-btn { border-radius: 999px; font-stretch: 112%; }
+[data-look="on"] #tabs .seg-btn[aria-selected="false"], [data-look="on"] .pads .seg-btn:not(:has(:checked)) { color: var(--text-2); }
 [data-look="on"] select, [data-look="on"] input[type="text"], [data-look="on"] .btn { border: 1px solid var(--sep); border-radius: 999px; box-shadow: none; }
 /* Darker can't be seen on a dark button, so a press lights it. */
 [data-look="on"] .btn:active:not(:disabled):not(.prominent) { filter: brightness(1.45); }

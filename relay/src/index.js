@@ -1285,6 +1285,51 @@ async function handleStatic(request, env, url) {
   return response;
 }
 
+/* ---------- the practice page ---------- */
+
+// The practice tab's page. It is private: it is never in web/ or anywhere else in this repository, only in the MAP
+// namespace under this one key (relay/publish-practice.sh puts it there). Only a team session opens it. A partner
+// password is not looked at here, so it opens nothing.
+const PRACTICE_KEY = "practice/page";
+// The page is one file with everything in it. These rules let it run and let it reach nothing: no address to load
+// from or send to, and only this site may frame it.
+const PRACTICE_CSP = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' data: blob:; worker-src blob:; " +
+  "style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; media-src data: blob:; connect-src data: blob:; " +
+  "base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+const plainEtag = (value) => value.trim().replace(/^W\//, "");
+
+async function handlePractice(request, env) {
+  const auth = await teamAuth(request, env);
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  if (request.method !== "GET" && request.method !== "HEAD") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
+  if (!env?.MAP) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
+  // As a stream, so a page of several megabytes costs the Worker no memory or time.
+  const { value, metadata } = await env.MAP.getWithMetadata(PRACTICE_KEY, { type: "stream" });
+  if (!value) return noStoreJson({ ok: false, error: "not published" }, 404);
+  const headers = {
+    "Content-Type": "text/html; charset=utf-8",
+    // Kept only by the app's own service worker (sw.js), which deletes it at sign-out; never by the browser's cache.
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": PRACTICE_CSP,
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "gamepad=(self), fullscreen=(self), screen-wake-lock=(self)",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "X-Robots-Tag": "noindex, nofollow",
+  };
+  if (/^[0-9a-f]{64}$/.test(metadata?.sha256 ?? "")) headers.ETag = `"${metadata.sha256}"`;
+  const updated = new Date(metadata?.updated ?? NaN);
+  if (!Number.isNaN(updated.getTime())) headers["Last-Modified"] = updated.toUTCString();
+  const known = headers.ETag && (request.headers.get("If-None-Match") ?? "").split(",").some((tag) => plainEtag(tag) === headers.ETag);
+  if (known || request.method === "HEAD") {
+    await value.cancel();
+    return new Response(null, { status: known ? 304 : 200, headers });
+  }
+  return new Response(value, { status: 200, headers });
+}
+
 /* ---------- alliance partners ---------- */
 
 function corsJson(payload, status, cors) {
@@ -1714,7 +1759,7 @@ async function handleResults(request, env) {
 }
 
 // The routes added with the lockdown. Before UPLOADER_PASSWORD is set they answer 503.
-const LOCKDOWN_ROUTES = new Set(["/login", "/logout", "/session", "/builds", "/manifest", "/download", "/install.ps1"]);
+const LOCKDOWN_ROUTES = new Set(["/login", "/logout", "/session", "/builds", "/manifest", "/download", "/install.ps1", "/practice"]);
 
 async function route(request, env, url) {
   const path = url.pathname;
@@ -1751,6 +1796,7 @@ async function route(request, env, url) {
     if (path === "/builds") return handleBuilds(request, env);
     if (path === "/manifest") return handleManifest(request, url, env);
     if (path === "/download") return handleDownload(request, url, env);
+    if (path === "/practice") return handlePractice(request, env);
     return handleInstallScript(request, env);
   }
   // The hosted web app. Without the assets binding (an older deploy) there is nothing here, as before.

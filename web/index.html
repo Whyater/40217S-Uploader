@@ -12,6 +12,7 @@
   <link rel="icon" href="icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="practice.css">
   <link rel="stylesheet" href="look.css">
   <script src="look.js"></script>
 </head>
@@ -31,6 +32,7 @@
       <span class="seg-thumb" aria-hidden="true"></span>
       <button type="button" class="seg-btn" role="tab" id="tab-upload" data-tab="upload" aria-controls="view-upload" aria-selected="true">Upload</button>
       <button type="button" class="seg-btn" role="tab" id="tab-map" data-tab="map" aria-controls="view-map" aria-selected="false" tabindex="-1">Route Map</button>
+      <button type="button" class="seg-btn" role="tab" id="tab-practice" data-tab="practice" aria-controls="view-practice" aria-selected="false" tabindex="-1">Practice</button>
     </div>
 
     <div class="view" id="view-upload" role="tabpanel" aria-labelledby="tab-upload">
@@ -212,6 +214,53 @@
       </div>
     </div>
 
+    <div class="view" id="view-practice" role="tabpanel" aria-labelledby="tab-practice" hidden>
+      <div class="practice-bar">
+        <p class="callout secondary" id="practice-note" role="status">Opening the simulator…</p>
+        <button type="button" class="btn bordered accent-text" id="practice-full" disabled>Full Screen</button>
+        <button type="button" class="btn bordered accent-text" id="practice-retry" hidden>Try Again</button>
+      </div>
+      <div class="practice-card" id="practice-card" data-state="loading">
+        <button type="button" class="btn bordered" id="practice-exit" hidden>Close Full Screen</button>
+      </div>
+      <section class="panel practice-steps" aria-labelledby="practice-steps-title">
+        <div class="practice-pick">
+          <h2 class="headline" id="practice-steps-title">Set up the controller</h2>
+          <div class="seg pads" id="pads" role="radiogroup" aria-label="Controller">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="vex" checked>VEX V5</label>
+            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="playstation">PlayStation</label>
+            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="xbox">Xbox</label>
+          </div>
+        </div>
+        <div data-pad="vex">
+          <ol>
+            <li><span>Turn the controller off, then plug it into this computer with a USB data cable. Leave it on the charging screen.</span></li>
+            <li><span>Press any button on it except Power. The line above Start changes to “Controller found”.</span></li>
+            <li><span>Click Controller in the simulator. Push the left stick all the way up and hold it until it says “Try everything”.</span></li>
+            <li><span>Press all 12 buttons and move both sticks. The right name should light up each time. Click Done, then press A to drive.</span></li>
+          </ol>
+          <p class="caption secondary">Unplug it before you upload with the Mac or Windows app: they would try to reach the robot through it.</p>
+        </div>
+        <div data-pad="playstation">
+          <ol>
+            <li><span>PS4 or PS5 controller. With a cable: plug it in with a USB data cable. Without: turn it off, hold the PS button and Create (Share on PS4) until the light flashes, then pick it in the computer’s Bluetooth settings.</span></li>
+            <li><span>Press any button on it. The line above Start changes to “Controller ready”.</span></li>
+            <li><span>Press Circle to drive. The buttons go by their place on the VEX controller: Circle is A, Cross is B, Square is Y, Triangle is X.</span></li>
+          </ol>
+        </div>
+        <div data-pad="xbox">
+          <ol>
+            <li><span>Xbox One or Series X|S controller. Turn it on, hold the small pair button on its top edge until the Xbox button flashes fast, then pick it in the computer’s Bluetooth settings. On Windows a USB cable works too.</span></li>
+            <li><span>Press any button on it. The line above Start changes to “Controller ready”.</span></li>
+            <li><span>Press B to drive. The buttons go by their place on the VEX controller, not by their letter: B is A, A is B, X is Y, Y is X.</span></li>
+          </ol>
+          <p class="caption secondary">The first Xbox One controllers have no Bluetooth. On a Mac those need Chrome and a cable.</p>
+        </div>
+        <p class="caption secondary">No real controller has been tried with this page yet, only made-up signals. If a button does the wrong thing, click Controller, click that button’s name, let go of everything, then hold the right one. The keyboard works too. The simulator never touches the brain, and it closes when you leave this tab.</p>
+      </section>
+    </div>
+
     <footer class="foot">
       <button type="button" class="link" id="sign-out">Sign Out</button>
       <p class="caption secondary" id="sign-out-note" role="status" hidden></p>
@@ -243,5 +292,6 @@
   </dialog>
   <script type="module" src="app.js"></script>
   <script type="module" src="maptab.js"></script>
+  <script type="module" src="practice.js"></script>
 </body>
 </html>

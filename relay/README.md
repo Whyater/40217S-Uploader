@@ -21,7 +21,7 @@ The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
   `/map`, `/plans` and `/partners` take `X-Team-Code` equal to `TEAM_CODE`, and
   browsers may call them from `https://whyater.github.io`. The routes added
   with the lockdown (`/login`, `/logout`, `/session`, `/builds`, `/manifest`,
-  `/download`, `/install.ps1`) and every web app path answer
+  `/download`, `/install.ps1`, `/practice`) and every web app path answer
   `503 {"ok":false,"error":"not set up"}`. Deploying this code with the secret
   unset changes nothing for today's users.
 - Set means lockdown. One password, `UPLOADER_PASSWORD`, opens the whole
@@ -184,6 +184,25 @@ The Worker serves `web/` as static files and runs before every request.
   once, checked, and that decoded path is what the Worker asks `web/` for.
 - Signed-in pages are sent with `Cache-Control: no-store`, other files with
   `private, no-cache`, so no shared cache keeps them.
+
+### The practice page (lockdown only, team auth)
+
+- `GET /practice`: the page the web app's Practice tab shows. It is private, so
+  it is not in `web/` or anywhere in this repository: it lives in the `MAP`
+  namespace under the key `practice/page`, and only this route reads that key.
+  Without a session every request is a `401` and the store is not read. Partner
+  passwords open nothing here. `404` when no page is stored, `304` when the
+  browser already has this one. `HEAD` answers with its date only.
+- The answer is `no-store` and carries a content security policy that lets the
+  page run but load from and send to no address, and lets only this site frame
+  it. The web app's service worker keeps a copy for offline use and deletes it
+  at sign-out or when the session has ended.
+
+To publish or replace the page, from the computer with the `wrangler` login:
+`relay/publish-practice.sh <page.html>`. Nothing has to be deployed. KV can take
+about a minute to show the new one everywhere. The file must stay outside this
+repository; the script refuses one inside it, `.gitignore` skips
+`practice*.html`, and a test fails if a page like it is ever added.
 
 ### Builds and app downloads (lockdown only, team auth)
 

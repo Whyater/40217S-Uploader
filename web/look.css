@@ -8,8 +8,8 @@
   font-stretch: 100% 125%;
   font-display: swap;
   /* The font sits half a pixel high in its line; this puts capitals in the middle of a button. */
-  ascent-override: 91.4%;
-  descent-override: 17.4%;
+  ascent-override: 89.2%;
+  descent-override: 19.6%;
 }
 
 :root[data-look="on"] {
@@ -210,6 +210,8 @@
 [data-look="on"] #tabs .seg-btn { border-radius: 999px; font-stretch: 112%; }
 [data-look="on"] #tabs .seg-btn[aria-selected="false"] { color: var(--text-2); }
 [data-look="on"] select, [data-look="on"] input[type="text"], [data-look="on"] .btn { border: 1px solid var(--sep); border-radius: 999px; box-shadow: none; }
+/* Darker can't be seen on a dark button, so a press lights it. */
+[data-look="on"] .btn:active:not(:disabled):not(.prominent) { filter: brightness(1.45); }
 [data-look="on"] select { padding: 0 36px 0 16px; background-position: right 15px center; }
 [data-look="on"] input[type="text"] { padding: 0 16px; }
 [data-look="on"] select option, [data-look="on"] select optgroup { background: var(--panel-top); color: var(--text); }

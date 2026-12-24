@@ -7,7 +7,7 @@ import { ROBOTS, robotOf, listedRobot, isBuildTag, uploadStop } from '../robots.
 const cases = JSON.parse(readFileSync(new URL('./fixtures/robots.json', import.meta.url), 'utf8'));
 
 test('three robots, Meteor first', () => {
-  assert.deepEqual(ROBOTS, ['Meteor', 'Chronos', 'Talon']);
+  assert.deepEqual(ROBOTS, ['Meteor', 'Chronos', 'Fireball']);
 });
 
 for (const c of cases) {
@@ -22,13 +22,13 @@ test('robotOf survives missing and odd input', () => {
 
 test('a build that names no robot is listed by its tag, Meteor for plain tags', () => {
   assert.equal(listedRobot({ tag: 'build-930-abc1234', notes: 'Built from abc1234: Practice arm' }), 'Meteor');
-  assert.equal(listedRobot({ tag: 'talon-build-12-abc1234', notes: 'Built from abc1234: Build 12' }), 'Talon');
+  assert.equal(listedRobot({ tag: 'fireball-build-12-abc1234', notes: 'Built from abc1234: Build 12' }), 'Fireball');
   assert.equal(listedRobot({ tag: 'build-601-427398c', title: 'Chronos (Build 601)' }), 'Chronos');
 });
 
 test('build tags: plain, or with a robot this app knows', () => {
-  for (const t of ['build-1-abcdef0', 'talon-build-3-abcdef0', 'chronos-build-930-abcdef0']) assert.equal(isBuildTag(t), true, t);
-  for (const t of ['nova-build-3-abcdef0', 'meteor-build-3-abcdef0', 'build-3-ABCDEF0', 'build-3-abcdef', 'talon-3-abcdef0', 'mac-uploader-1.12.2', 'xtalon-build-3-abcdef0', '', null]) assert.equal(isBuildTag(t), false, String(t));
+  for (const t of ['build-1-abcdef0', 'fireball-build-3-abcdef0', 'chronos-build-930-abcdef0']) assert.equal(isBuildTag(t), true, t);
+  for (const t of ['nova-build-3-abcdef0', 'meteor-build-3-abcdef0', 'build-3-ABCDEF0', 'build-3-abcdef', 'fireball-3-abcdef0', 'mac-uploader-1.12.2', 'xfireball-build-3-abcdef0', '', null]) assert.equal(isBuildTag(t), false, String(t));
 });
 
 test('the stop says in plain words which robot the build is for', () => {

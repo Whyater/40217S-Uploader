@@ -777,10 +777,10 @@ async function handleSim(request, env, tag) {
 // Uploader repo is private. Only team members reach it (the installer is the one public file).
 const ASSET_REPOSITORY = "Whyater/40217S-Uploader";
 const GH_API = "https://api.github.com";
-// build-925-ad50dc5, or with another robot's name in front: talon-build-12-abc1234.
-const ASSET_TAG = /^(?:(?:chronos|talon)-)?build-\d{1,9}-[0-9a-f]{7}$/;
+// build-925-ad50dc5, or with another robot's name in front: fireball-build-12-abc1234.
+const ASSET_TAG = /^(?:(?:chronos|fireball)-)?build-\d{1,9}-[0-9a-f]{7}$/;
 // Robot build releases in the build list (the Mac uploader's releases are tagged mac-uploader-<version>).
-const ROBOT_RELEASE_TAG = /^(?:(?:chronos|talon)-)?build-\d+-[0-9a-f]{7,40}$/;
+const ROBOT_RELEASE_TAG = /^(?:(?:chronos|fireball)-)?build-\d+-[0-9a-f]{7,40}$/;
 const ASSET_NAMES = new Set([
   "release.json", "hot.package.bin", "cold.package.bin", "project.pros",
   "tester-hot.package.bin", "tester-cold.package.bin", "tester-project.pros",

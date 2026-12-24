@@ -1040,7 +1040,7 @@ test("the uploader password never opens /partner/map, and a partner code opens n
 /* ---------- builds for more than one robot ---------- */
 
 const CHRONOS = release("build-874-762d86a", { name: "RED Chronos (Build 874)", body: "Built from 762d86a: RED Chronos\n\nSlot 2: BLUE Chronos", published_at: "2026-12-12T21:26:38Z" });
-const TALON = release("talon-build-12-abc1234", { name: "Talon (Build 12)", body: "Built from abc1234: Talon\n\nRobot: Talon", published_at: "2027-01-05T00:00:00Z" });
+const FIREBALL = release("fireball-build-12-abc1234", { name: "Fireball (Build 12)", body: "Built from abc1234: Fireball\n\nRobot: Fireball", published_at: "2027-01-05T00:00:00Z" });
 const METEOR = release("build-925-ad50dc5", { name: "Build 925 (ad50dc5)", body: "Built from ad50dc5: Build 925", published_at: "2026-12-16T20:51:43Z" });
 const ODD = release("build-930-abc1234", { name: "Build 930 (abc1234)", body: "Robot: Nova", published_at: "2026-12-20T00:00:00Z" });
 
@@ -1052,16 +1052,16 @@ function githubWith(releases, latest, filed = METEOR) {
 }
 
 test("/builds says which robot each build is for, and leaves it out when the notes don't", async () => {
-  const stub = githubWith([TALON, ODD, METEOR, CHRONOS, release("nova-build-3-abc1234")], METEOR);
+  const stub = githubWith([FIREBALL, ODD, METEOR, CHRONOS, release("nova-build-3-abc1234")], METEOR);
   const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), lockedEnv())).json());
   assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [
-    ["talon-build-12-abc1234", "Talon"], ["build-930-abc1234", undefined], ["build-925-ad50dc5", "Meteor"], ["build-874-762d86a", "Chronos"]]);
+    ["fireball-build-12-abc1234", "Fireball"], ["build-930-abc1234", undefined], ["build-925-ad50dc5", "Meteor"], ["build-874-762d86a", "Chronos"]]);
   assert.equal(body.latest, "build-925-ad50dc5");
 });
 
 test("another robot's build marked Latest by mistake never reaches the uploaders that take Latest", async () => {
-  for (const wrong of [TALON, CHRONOS]) {
-    const stub = githubWith([TALON, ODD, METEOR, CHRONOS], wrong);
+  for (const wrong of [FIREBALL, CHRONOS]) {
+    const stub = githubWith([FIREBALL, ODD, METEOR, CHRONOS], wrong);
     const env = lockedEnv();
     const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), env)).json());
     assert.equal(body.latest, "build-925-ad50dc5", wrong.tag_name);
@@ -1070,10 +1070,10 @@ test("another robot's build marked Latest by mistake never reaches the uploaders
   }
 });
 
-test("/asset serves a Talon build by its tag and refuses robots it does not know", async () => {
-  const stub = githubWith([TALON], METEOR, TALON);
+test("/asset serves a Fireball build by its tag and refuses robots it does not know", async () => {
+  const stub = githubWith([FIREBALL], METEOR, FIREBALL);
   const ask = (tag) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=release.json`, { headers: authed }), lockedEnv()));
-  const ok = await ask("talon-build-12-abc1234");
-  assert.deepEqual([ok.status, await ok.text()], [200, "json of talon-build-12-abc1234"]);
+  const ok = await ask("fireball-build-12-abc1234");
+  assert.deepEqual([ok.status, await ok.text()], [200, "json of fireball-build-12-abc1234"]);
   assert.equal((await ask("nova-build-12-abc1234")).status, 400);
 });

@@ -1,13 +1,13 @@
 // Which robot a build is for. The web app and the relay both use this file, and the Windows and Mac apps
 // follow the same rule and are checked against the same cases (test/fixtures/robots.json).
 
-export const ROBOTS = ['Meteor', 'Chronos', 'Talon'];
+export const ROBOTS = ['Meteor', 'Chronos', 'Fireball'];
 export const DEFAULT_ROBOT = 'Meteor';
 
 // The first robot's builds are tagged build-925-ad50dc5. The others carry their name in front
-// (talon-build-12-abc1234): their run numbers can't be mistaken for the first robot's, and uploaders from
+// (fireball-build-12-abc1234): their run numbers can't be mistaken for the first robot's, and uploaders from
 // before the robot picker skip them. Four Chronos builds from before this rule have plain tags.
-const TAG = /^(?:(chronos|talon)-)?build-(\d{1,9})-[0-9a-f]{7}$/;
+const TAG = /^(?:(chronos|fireball)-)?build-(\d{1,9})-[0-9a-f]{7}$/;
 
 export const isBuildTag = (tag) => typeof tag === 'string' && TAG.test(tag);
 

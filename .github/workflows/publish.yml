@@ -130,12 +130,12 @@ jobs:
             import { robotOf } from "./web/robots.js";
             process.stdout.write(robotOf(JSON.parse(readFileSync("release.json", "utf8"))) ?? "");')
           if [ -z "$robot" ]; then
-            echo "::error::release.json does not say which robot it is for (add a line like \"Robot: Talon\" to the notes, and check the tag)"
+            echo "::error::release.json does not say which robot it is for (add a line like \"Robot: Fireball\" to the notes, and check the tag)"
             exit 1
           fi
           # A plain build- tag is one the uploaders from before the robot picker would offer.
           if [ "$robot" != Meteor ] && [[ "$tag" == build-* ]]; then
-            echo "::error::A $robot build needs its robot's name in front of the tag, like talon-build-12-abc1234"
+            echo "::error::A $robot build needs its robot's name in front of the tag, like fireball-build-12-abc1234"
             exit 1
           fi
           {
@@ -164,7 +164,7 @@ jobs:
             number=${tag#build-}; number=${number%%-*}
             newest=$(gh release list --limit 200 --json tagName --jq '[.[].tagName | capture("^build-(?<n>[0-9]+)-").n | tonumber] | max // 0')
             if [ "$number" -lt "$newest" ]; then
-              echo "::error::$tag is older than build $newest. A build for another robot needs that robot's name in front of the tag, like talon-build-12-abc1234"
+              echo "::error::$tag is older than build $newest. A build for another robot needs that robot's name in front of the tag, like fireball-build-12-abc1234"
               exit 1
             fi
           fi

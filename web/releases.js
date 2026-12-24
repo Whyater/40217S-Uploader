@@ -19,7 +19,7 @@ export const LEGACY_SLOT4 = { id: 'autopath', label: 'Auto Pathing', slot: 4, na
 // for its programs, so its labels are empty.
 const OTHER_SLOTS = {
   Chronos: [{ ...MODES[0], label: '', name: 'Chronos' }, { ...MODES[1], label: '', name: 'Chronos 2' }],
-  Talon: [{ ...MODES[0], name: 'Talon' }, { ...MODES[1], label: 'Skills', name: 'Talon Skills' }],
+  Fireball: [{ ...MODES[0], name: 'Fireball' }, { ...MODES[1], label: 'Skills', name: 'Fireball Skills' }],
 };
 
 const REQUIRED = ['hot.package.bin', 'cold.package.bin', 'project.pros'];

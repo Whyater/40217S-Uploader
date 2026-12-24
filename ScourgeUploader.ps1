@@ -4,7 +4,7 @@
 #   * The programmer pushes code to GitHub. A GitHub Action builds it and posts a
 #     "release" with three core files: hot.package.bin, cold.package.bin,
 #     project.pros. Newer releases may also carry the three Scourge Tester files.
-#   * There is code for more than one robot (Meteor, Chronos, Talon). The window shows one robot's
+#   * There is code for more than one robot (Meteor, Chronos, Fireball). The window shows one robot's
 #     builds at a time, and a build made for another robot is never uploaded.
 #   * This app keeps a few builds, each in <InstallDir>\builds\<tag>: the newest one, the
 #     last three "full builds" (the final build of a work session, listed in full-builds.json),
@@ -112,9 +112,9 @@ $script:OtherModes = @{
         @{ Label = '';            Asset = 'hot.package.bin';            Slot = 1; Name = 'Chronos' },
         @{ Label = '';            Asset = 'auton-test-hot.package.bin'; Slot = 2; Name = 'Chronos 2' }
     )
-    Talon = @(
-        @{ Label = 'Competition'; Asset = 'hot.package.bin';            Slot = 1; Name = 'Talon' },
-        @{ Label = 'Skills';      Asset = 'auton-test-hot.package.bin'; Slot = 2; Name = 'Talon Skills' }
+    Fireball = @(
+        @{ Label = 'Competition'; Asset = 'hot.package.bin';            Slot = 1; Name = 'Fireball' },
+        @{ Label = 'Skills';      Asset = 'auton-test-hot.package.bin'; Slot = 2; Name = 'Fireball Skills' }
     )
 }
 # The robot picked in the Robot code section (robot.json). Everything on the Upload view follows it;
@@ -124,7 +124,7 @@ $script:UploaderVersion = '2.13.0'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
-# file is Meteor's pick; Chronos and Talon have selected-chronos.json and selected-talon.json next to it.
+# file is Meteor's pick; Chronos and Fireball have selected-chronos.json and selected-fireball.json next to it.
 # Set-SelectedBuild points the three paths below at the picked build; until one is picked they
 # name the old single-build place, where an install that could not be moved forward still has its build.
 # CI publishes a build for every push, so one work session can make several. The last one of a
@@ -954,11 +954,11 @@ $SharedCode = {
     # -SelfTest can use them too.
     # ------------------------------------------------------------------
 
-    # "build-313-3c15a66" -> 313, and so is "talon-build-313-3c15a66". Any other tag -> -1, which sorts
+    # "build-313-3c15a66" -> 313, and so is "fireball-build-313-3c15a66". Any other tag -> -1, which sorts
     # after every numbered build.
     function Get-BuildNumber {
         param([string]$Tag)
-        if ($Tag -match '^(?:(?:chronos|talon)-)?build-(\d{1,9})-[0-9a-fA-F]+$') { return [int]$Matches[1] }
+        if ($Tag -match '^(?:(?:chronos|fireball)-)?build-(\d{1,9})-[0-9a-fA-F]+$') { return [int]$Matches[1] }
         return -1
     }
 
@@ -966,7 +966,7 @@ $SharedCode = {
     # tag from a hand-edited file should still read as "Build 3".
     function Get-TagNumber {
         param([string]$Tag)
-        if ($Tag -match '^(?:(?:chronos|talon)-)?build-(\d+)-') { return $Matches[1] }
+        if ($Tag -match '^(?:(?:chronos|fireball)-)?build-(\d+)-') { return $Matches[1] }
         return ''
     }
 
@@ -977,9 +977,9 @@ $SharedCode = {
     # upload. Get-ListedRobot is whose list it shows in, and falls back to the tag.
     # ------------------------------------------------------------------
 
-    function Get-RobotNames { return @('Meteor', 'Chronos', 'Talon') }
+    function Get-RobotNames { return @('Meteor', 'Chronos', 'Fireball') }
 
-    # " TALON " -> "Talon". Any other name -> ''. Compared byte for byte apart from case, so a name with
+    # " FIREBALL " -> "Fireball". Any other name -> ''. Compared byte for byte apart from case, so a name with
     # an invisible character in it is not taken for a robot.
     function Get-KnownRobot {
         param([string]$Name)
@@ -988,17 +988,17 @@ $SharedCode = {
     }
 
     # Meteor's builds are tagged build-925-ad50dc5. The others carry their name in front
-    # (talon-build-12-abc1234), so their run numbers can't be mistaken for Meteor's. Four Chronos builds
+    # (fireball-build-12-abc1234), so their run numbers can't be mistaken for Meteor's. Four Chronos builds
     # from before that have plain tags.
     function Test-BuildTag {
         param([string]$Tag)
-        return ($Tag -cmatch '^(?:(?:chronos|talon)-)?build-[0-9]{1,9}-[0-9a-f]{7}\z')
+        return ($Tag -cmatch '^(?:(?:chronos|fireball)-)?build-[0-9]{1,9}-[0-9a-f]{7}\z')
     }
 
     # The robot named in the tag itself, or ''.
     function Get-RobotInTag {
         param([string]$Tag)
-        if ((Test-BuildTag $Tag) -and ($Tag -cmatch '^(chronos|talon)-')) { return (Get-KnownRobot $Matches[1]) }
+        if ((Test-BuildTag $Tag) -and ($Tag -cmatch '^(chronos|fireball)-')) { return (Get-KnownRobot $Matches[1]) }
         return ''
     }
 
@@ -1237,10 +1237,10 @@ $SharedCode = {
         return @{ Status = 'ok'; Source = 'relay'; Builds = @(Sort-Builds $list); Partial = $false; ApiError = ''; Error = '' }
     }
 
-    # A full-builds.json tag: build-<number>-<7 lowercase hex>, with chronos- or talon- in front for those robots.
+    # A full-builds.json tag: build-<number>-<7 lowercase hex>, with chronos- or fireball- in front for those robots.
     function Test-FullBuildTag {
         param([string]$Tag)
-        return ($Tag -cmatch '^(?:(?:chronos|talon)-)?build-\d+-[0-9a-f]{7}$')
+        return ($Tag -cmatch '^(?:(?:chronos|fireball)-)?build-\d+-[0-9a-f]{7}$')
     }
 
     # Reads full-builds.json: {"version":1,"builds":[{"tag":"build-313-3c15a66","note":"..."}, ...]}.
@@ -7647,7 +7647,7 @@ function Update-BuildInfo {
         if (-not $title) { $title = 'Build ' + $tag }
         $ui.BuildTitle.Text = $title
         $sha = [string]$parts.Sha
-        if (-not $sha -and ($tag -match '^(?:(?:chronos|talon)-)?build-\d+-([0-9a-fA-F]+)$')) {
+        if (-not $sha -and ($tag -match '^(?:(?:chronos|fireball)-)?build-\d+-([0-9a-fA-F]+)$')) {
             $sha = $Matches[1]
             if ($sha.Length -gt 7) { $sha = $sha.Substring(0, 7) }
         }
@@ -10606,11 +10606,11 @@ if ($SelfTest) {
             & $expectR (-not $env:GITHUB_WORKSPACE) 'shared cases: web\test\fixtures\robots.json was not found in the checkout'
             Write-Host '  Robot rule: shared cases skipped (no checkout beside this copy)'
         }
-        & $expectR ((@(Get-RobotNames) -join ',') -ceq 'Meteor,Chronos,Talon') 'there should be three robots, Meteor first'
-        & $expectR (((Get-ListedRobot -Tag 'build-930-abc1234' -Notes 'Built from abc1234: Practice arm') -ceq 'Meteor') -and ((Get-ListedRobot -Tag 'talon-build-12-abc1234' -Notes 'Built from abc1234: Build 12') -ceq 'Talon') -and ((Get-ListedRobot -Tag 'build-601-427398c' -Title 'Chronos (Build 601)') -ceq 'Chronos')) 'a build that does not say is listed by its tag, Meteor for a plain one'
-        foreach ($tagR in @('build-1-abcdef0', 'talon-build-3-abcdef0', 'chronos-build-930-abcdef0')) { & $expectR ((Test-BuildTag $tagR) -and (Test-FullBuildTag $tagR) -and ((Get-BuildNumber $tagR) -ge 1)) ($tagR + ' should be a build tag') }
-        foreach ($tagR in @('nova-build-3-abcdef0', 'meteor-build-3-abcdef0', 'build-3-ABCDEF0', 'build-3-abcdef', 'talon-3-abcdef0', 'mac-uploader-1.12.2', 'xtalon-build-3-abcdef0', '', "build-3-abcdef0`n")) { & $expectR (-not (Test-BuildTag $tagR)) ('"' + $tagR + '" should not be a build tag') }
-        & $expectR (((Get-BuildNumber 'talon-build-12-abc1234') -eq 12) -and ((Get-BuildNumber 'nova-build-12-abc1234') -eq -1) -and ((Get-BuildNumberOnly 'talon-build-12-abc1234') -ceq 'Build 12') -and ((Get-BuildTagLabel 'chronos-build-930-abc1234') -ceq 'build 930')) 'a tag with a robot in front should read as its build number'
+        & $expectR ((@(Get-RobotNames) -join ',') -ceq 'Meteor,Chronos,Fireball') 'there should be three robots, Meteor first'
+        & $expectR (((Get-ListedRobot -Tag 'build-930-abc1234' -Notes 'Built from abc1234: Practice arm') -ceq 'Meteor') -and ((Get-ListedRobot -Tag 'fireball-build-12-abc1234' -Notes 'Built from abc1234: Build 12') -ceq 'Fireball') -and ((Get-ListedRobot -Tag 'build-601-427398c' -Title 'Chronos (Build 601)') -ceq 'Chronos')) 'a build that does not say is listed by its tag, Meteor for a plain one'
+        foreach ($tagR in @('build-1-abcdef0', 'fireball-build-3-abcdef0', 'chronos-build-930-abcdef0')) { & $expectR ((Test-BuildTag $tagR) -and (Test-FullBuildTag $tagR) -and ((Get-BuildNumber $tagR) -ge 1)) ($tagR + ' should be a build tag') }
+        foreach ($tagR in @('nova-build-3-abcdef0', 'meteor-build-3-abcdef0', 'build-3-ABCDEF0', 'build-3-abcdef', 'fireball-3-abcdef0', 'mac-uploader-1.12.2', 'xfireball-build-3-abcdef0', '', "build-3-abcdef0`n")) { & $expectR (-not (Test-BuildTag $tagR)) ('"' + $tagR + '" should not be a build tag') }
+        & $expectR (((Get-BuildNumber 'fireball-build-12-abc1234') -eq 12) -and ((Get-BuildNumber 'nova-build-12-abc1234') -eq -1) -and ((Get-BuildNumberOnly 'fireball-build-12-abc1234') -ceq 'Build 12') -and ((Get-BuildTagLabel 'chronos-build-930-abc1234') -ceq 'build 930')) 'a tag with a robot in front should read as its build number'
 
         # The stop's words.
         $c877n = 'Built from eb0aff9: Chronos'
@@ -10618,13 +10618,13 @@ if ($SelfTest) {
         & $expectR ((Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot 'Meteor') -ceq 'Build 877 is for Chronos, but Meteor is picked. Pick Chronos to upload it.') ('the stop read: ' + (Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot 'Meteor'))
         & $expectR ((Get-UploadStopText -Tag 'build-930-abc1234' -Notes 'Built from abc1234: Practice arm' -Robot 'Meteor') -ceq "Build 930 doesn't say which robot it is for, so it can't be uploaded.") 'a build that names no robot should be stopped with that reason'
         & $expectR (((Get-UploadStopText -Tag '' -Robot 'Meteor') -ne '') -and ((Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot '') -ne '')) 'no build and no robot should both be stopped'
-        & $expectR ((Get-MapRobotNote 'Talon') -ceq "These routes are Meteor's. Talon has none here yet.") 'the Route Map line for Talon'
+        & $expectR ((Get-MapRobotNote 'Fireball') -ceq "These routes are Meteor's. Fireball has none here yet.") 'the Route Map line for Fireball'
         & $expectR ((Get-MapRobotNote 'Meteor') -ceq '') 'the Route Map has no line for Meteor'
 
         # Real releases. Chronos 874 was published after 875 and 877, so numbers do not order Chronos.
         $relR = @(
-            @{ tag = 'talon-build-12-abc1234'; name = 'Talon (Build 12)'; published_at = '2027-01-05T00:00:00Z'; robot = 'Talon'; notes = "Built from abc1234: Talon`n`nRobot: Talon`nSlot 2: Talon Skills`n`nx" },
-            @{ tag = 'talon-build-13-abc1235'; name = 'Talon (Build 13)'; published_at = '2027-01-06T00:00:00Z'; robot = 'Talon'; notes = "Built from abc1235: Talon`n`nRobot: Talon" },
+            @{ tag = 'fireball-build-12-abc1234'; name = 'Fireball (Build 12)'; published_at = '2027-01-05T00:00:00Z'; robot = 'Fireball'; notes = "Built from abc1234: Fireball`n`nRobot: Fireball`nSlot 2: Fireball Skills`n`nx" },
+            @{ tag = 'fireball-build-13-abc1235'; name = 'Fireball (Build 13)'; published_at = '2027-01-06T00:00:00Z'; robot = 'Fireball'; notes = "Built from abc1235: Fireball`n`nRobot: Fireball" },
             @{ tag = 'build-925-ad50dc5'; name = 'Build 925 (ad50dc5)'; published_at = '2026-12-16T20:51:43Z'; robot = 'Meteor'; notes = 'Built from ad50dc5: Build 925' },
             @{ tag = 'build-923-1234567'; name = 'Build 923 (1234567)'; published_at = '2026-12-16T18:00:00Z'; robot = 'Meteor'; notes = 'Built from 1234567: Build 923' },
             @{ tag = 'build-877-eb0aff9'; name = 'Chronos (Build 877)'; published_at = '2026-12-12T20:56:58Z'; robot = 'Chronos'; notes = $c877n },
@@ -10648,17 +10648,17 @@ if ($SelfTest) {
         $facts = Get-BuildFacts -Stored @() -Published $pub
         & $expectR ((& $tagsOf (Select-RobotBuilds -Builds $pub -Robot 'Chronos' -Facts $facts)) -ceq 'build-874-762d86a,build-875-d155c04,build-877-eb0aff9,build-601-427398c') ('Chronos goes by time, got ' + (& $tagsOf (Select-RobotBuilds -Builds $pub -Robot 'Chronos' -Facts $facts)))
         & $expectR ((& $tagsOf (Select-RobotBuilds -Builds $pub -Robot 'Meteor' -Facts $facts)) -ceq 'build-925-ad50dc5,build-923-1234567,build-437-a4bd37d,build-300-aaaaaaa') 'Meteor goes by number and holds no Chronos build'
-        & $expectR ((& $tagsOf (Select-RobotBuilds -Builds $pub -Robot 'Talon' -Facts $facts)) -ceq 'talon-build-13-abc1235,talon-build-12-abc1234') 'Talon has its own two builds'
+        & $expectR ((& $tagsOf (Select-RobotBuilds -Builds $pub -Robot 'Fireball' -Facts $facts)) -ceq 'fireball-build-13-abc1235,fireball-build-12-abc1234') 'Fireball has its own two builds'
         $newestOf = { param([string]$R, [string]$Lat = 'build-925-ad50dc5', $Full = $gotFull.Builds, $Rows = $pub) Get-NewestFor -Robot $R -Latest $Lat -Published $Rows -FullBuilds $Full -Facts (Get-BuildFacts -Stored @() -Published $Rows) }
         & $expectR ((& $newestOf 'Meteor') -ceq 'build-925-ad50dc5') 'Meteor''s newest is the one marked Latest'
         & $expectR ((& $newestOf 'Meteor' 'build-437-a4bd37d') -ceq 'build-437-a4bd37d') 'the Latest mark decides for Meteor, even on an older number'
         & $expectR ((& $newestOf 'Meteor' 'build-874-762d86a') -ceq 'build-925-ad50dc5') 'a Chronos build marked Latest by mistake must not become Meteor''s newest'
         & $expectR ((& $newestOf 'Meteor' '') -ceq '') 'no Latest means no newest for Meteor'
         & $expectR ((& $newestOf 'Chronos') -ceq 'build-874-762d86a') ('Chronos''s newest should be 874, not 877, got ' + (& $newestOf 'Chronos'))
-        & $expectR ((& $newestOf 'Talon') -ceq 'talon-build-13-abc1235') 'Talon''s newest is its last published build'
-        & $expectR ((& $newestOf 'Talon' '' (@($gotFull.Builds) + @(@{ Tag = 'talon-build-12-abc1234'; Note = 'x'; BuiltAt = '' }))) -ceq 'talon-build-12-abc1234') 'a full build beats a newer push'
-        $noTalon = @($pub | Where-Object { $_.Tag -notlike 'talon-*' })
-        & $expectR ((& $newestOf 'Talon' '' $gotFull.Builds $noTalon) -ceq '') 'a robot with no builds has no newest'
+        & $expectR ((& $newestOf 'Fireball') -ceq 'fireball-build-13-abc1235') 'Fireball''s newest is its last published build'
+        & $expectR ((& $newestOf 'Fireball' '' (@($gotFull.Builds) + @(@{ Tag = 'fireball-build-12-abc1234'; Note = 'x'; BuiltAt = '' }))) -ceq 'fireball-build-12-abc1234') 'a full build beats a newer push'
+        $noFireball = @($pub | Where-Object { $_.Tag -notlike 'fireball-*' })
+        & $expectR ((& $newestOf 'Fireball' '' $gotFull.Builds $noFireball) -ceq '') 'a robot with no builds has no newest'
         # A relay from before the picker names no robots: the titles still sort them.
         $script:RelayAnswer = @{ Status = 'ok'; Http = 200; Text = (& $buildsText $relR -NoRobots -Full $fullMeteor); Error = '' }
         $oldPub = @((Get-FullBuilds -RelayBase 'https://x.example' -Code 'x' -CachePath '').Published)
@@ -10676,9 +10676,9 @@ if ($SelfTest) {
         & $expectR ((& $textOf $rc) -ceq 'newest:build-874-762d86a:newest kept:build-877-eb0aff9:First Chronos other:build-875-d155c04: other:build-601-427398c: older') ('Chronos''s list was ' + (& $textOf $rc))
         $rm = & $rowsOf 'Meteor' 'build-925-ad50dc5'
         & $expectR ((& $textOf $rm) -ceq ('newest:build-925-ad50dc5:newest full:build-437-a4bd37d:Old one ' + [char]0x00B7 + ' note build-437-a4bd37d other:build-923-1234567: other:build-300-aaaaaaa: older')) ('Meteor''s list was ' + (& $textOf $rm))
-        $rt = & $rowsOf 'Talon' '' @()
-        & $expectR ((& $textOf $rt) -ceq 'older') ('Talon with nothing stored should list no build, got ' + (& $textOf $rt))
-        & $expectR (((& $textOf (& $rowsOf 'Meteor' 'talon-build-930-abc1234')) -notlike '*930*') -and ((& $textOf (& $rowsOf 'Chronos' 'build-925-ad50dc5')) -notlike '*925*')) 'a wrong newest must not put another robot''s build in the list'
+        $rt = & $rowsOf 'Fireball' '' @()
+        & $expectR ((& $textOf $rt) -ceq 'older') ('Fireball with nothing stored should list no build, got ' + (& $textOf $rt))
+        & $expectR (((& $textOf (& $rowsOf 'Meteor' 'fireball-build-930-abc1234')) -notlike '*930*') -and ((& $textOf (& $rowsOf 'Chronos' 'build-925-ad50dc5')) -notlike '*925*')) 'a wrong newest must not put another robot''s build in the list'
         $rw = & $rowsOf 'Meteor' 'build-925-ad50dc5' $storedR 'build-877-eb0aff9'
         & $expectR (($rw[0].Tag -ceq 'build-877-eb0aff9') -and ($rw[0].Group -ceq 'picked') -and $rw[0].Stored -and ($rw[1].Tag -ceq 'build-925-ad50dc5')) 'a picked build of another robot should show as itself on top, not as the first row'
 
@@ -10703,20 +10703,20 @@ if ($SelfTest) {
         $slotsR = { param([string]$No, [string]$R) (@(Get-BuildSlots -Root (Join-Path $diskR ('builds\' + $byNo[$No].tag)) -Robot $R | ForEach-Object { [string]$_.Mode.Slot + '/' + $_.Mode.Label + '/' + $_.Mode.Name + '/' + $_.Present }) -join ' ') }
         & $expectR ((& $slotsR '874' 'Chronos') -ceq '1//RED Chronos/True 2//BLUE Chronos/True') ('874''s slots were ' + (& $slotsR '874' 'Chronos'))
         & $expectR ((& $slotsR '875' 'Chronos') -ceq '1//Chronos FWD/True 2//Chronos FWD 2/True') ('875''s slots were ' + (& $slotsR '875' 'Chronos'))
-        & $expectR ((& $slotsR '12' 'Talon') -ceq '1/Competition/Talon/True 2/Skills/Talon Skills/True') ('Talon''s slots were ' + (& $slotsR '12' 'Talon'))
+        & $expectR ((& $slotsR '12' 'Fireball') -ceq '1/Competition/Fireball/True 2/Skills/Fireball Skills/True') ('Fireball''s slots were ' + (& $slotsR '12' 'Fireball'))
         & $expectR ((& $slotsR '925' 'Meteor') -ceq '1/Competition/Scourge/True 2/Auton Test/Scourge Auton Test/True 3/Drive Test/Scourge Drive Test/False 4/Cascade Only/Scourge Cascade/False') ('Meteor''s slots were ' + (& $slotsR '925' 'Meteor'))
-        & $expectR ((@(Get-BuildSlots -Root (Join-Path $diskR 'nothing') -Robot 'Talon' | ForEach-Object { $_.Mode.Name }) -join '|') -ceq 'Talon|Talon Skills') 'with no build Talon''s slots still say what goes where'
+        & $expectR ((@(Get-BuildSlots -Root (Join-Path $diskR 'nothing') -Robot 'Fireball' | ForEach-Object { $_.Mode.Name }) -join '|') -ceq 'Fireball|Fireball Skills') 'with no build Fireball''s slots still say what goes where'
         & $expectR ((Get-SkippedSlotText @{ Label = ''; Slot = 2; Name = 'Chronos 2' }) -ceq 'Slot 2 skipped: this build has no slot 2 program, so slot 2 still has its old program.') 'a slot with no label is named by its number'
-        & $expectR (((Get-BuildDisplayName 'build-874-762d86a') -ceq 'RED Chronos (Build 874)') -and ((Get-BuildDisplayName 'talon-build-12-abc1234') -ceq 'Talon (Build 12)')) 'builds should carry their program names'
+        & $expectR (((Get-BuildDisplayName 'build-874-762d86a') -ceq 'RED Chronos (Build 874)') -and ((Get-BuildDisplayName 'fireball-build-12-abc1234') -ceq 'Fireball (Build 12)')) 'builds should carry their program names'
 
         # Each robot keeps its own pick. The old single file stays Meteor's.
         Initialize-Builds
         & $expectR (($script:Robot -ceq 'Meteor') -and ($script:SelectedTag -ceq 'build-925-ad50dc5')) 'the first start is Meteor on its newest build'
         Set-SelectedBuild 'build-437-a4bd37d' -Save
         $script:Robot = 'Chronos'; Set-SelectedBuild 'build-875-d155c04' -Save
-        $script:Robot = 'Talon'; Set-SelectedBuild 'talon-build-12-abc1234' -Save
-        & $expectR (((Read-SelectedTag (Join-Path $diskR 'selected.json')) -ceq 'build-437-a4bd37d') -and ((Read-SelectedTag (Join-Path $diskR 'selected-chronos.json')) -ceq 'build-875-d155c04') -and ((Read-SelectedTag (Join-Path $diskR 'selected-talon.json')) -ceq 'talon-build-12-abc1234')) 'each robot should have its own pick file'
-        & $expectR (((Get-RobotPick 'Meteor') -ceq 'build-437-a4bd37d') -and ((Get-RobotPick 'Chronos') -ceq 'build-875-d155c04') -and ((Get-RobotPick 'Talon') -ceq 'talon-build-12-abc1234')) 'each robot''s pick should come back'
+        $script:Robot = 'Fireball'; Set-SelectedBuild 'fireball-build-12-abc1234' -Save
+        & $expectR (((Read-SelectedTag (Join-Path $diskR 'selected.json')) -ceq 'build-437-a4bd37d') -and ((Read-SelectedTag (Join-Path $diskR 'selected-chronos.json')) -ceq 'build-875-d155c04') -and ((Read-SelectedTag (Join-Path $diskR 'selected-fireball.json')) -ceq 'fireball-build-12-abc1234')) 'each robot should have its own pick file'
+        & $expectR (((Get-RobotPick 'Meteor') -ceq 'build-437-a4bd37d') -and ((Get-RobotPick 'Chronos') -ceq 'build-875-d155c04') -and ((Get-RobotPick 'Fireball') -ceq 'fireball-build-12-abc1234')) 'each robot''s pick should come back'
         Write-RobotName -Path (Join-Path $diskR 'robot.json') -Robot 'Chronos'
         Initialize-Builds
         & $expectR (($script:Robot -ceq 'Chronos') -and ($script:SelectedTag -ceq 'build-875-d155c04')) ('the robot and its pick should be remembered, got ' + $script:Robot + ' ' + $script:SelectedTag)
@@ -10747,7 +10747,7 @@ if ($SelfTest) {
         $chAll = @('build-874-762d86a', 'build-875-d155c04', 'build-877-eb0aff9')
         & $expectR ((Get-TagAfterDownload -Before @('build-875-d155c04', 'build-877-eb0aff9') -After $chAll -Selected 'build-875-d155c04' -Robot 'Chronos' -Facts $facts) -ceq 'build-874-762d86a') 'someone on Chronos''s newest (875 over 877) should move up to 874'
         & $expectR ((Get-TagAfterDownload -Before @('build-875-d155c04', 'build-877-eb0aff9') -After $chAll -Selected 'build-877-eb0aff9' -Robot 'Chronos' -Facts $facts) -ceq 'build-877-eb0aff9') 'a Chronos build picked on purpose should stay'
-        & $expectR ((Get-TagAfterDownload -Before @() -After @('talon-build-12-abc1234', 'talon-build-13-abc1235') -Selected '' -Robot 'Talon' -Facts $facts -Latest 'talon-build-12-abc1234') -ceq 'talon-build-12-abc1234') 'a first Talon download should pick the build Get latest code fetched'
+        & $expectR ((Get-TagAfterDownload -Before @() -After @('fireball-build-12-abc1234', 'fireball-build-13-abc1235') -Selected '' -Robot 'Fireball' -Facts $facts -Latest 'fireball-build-12-abc1234') -ceq 'fireball-build-12-abc1234') 'a first Fireball download should pick the build Get latest code fetched'
         $msgR = Get-DownloadStatusText -Status 'downloaded' -Downloaded @('build-874-762d86a') -After $chAll -Selected 'build-874-762d86a' -KeptNames @{ 'build-874-762d86a' = 'RED Chronos' } -Newest 'build-874-762d86a'
         & $expectR (($msgR.Text -ceq 'Downloaded RED Chronos (Build 874). Ready to upload.') -and ($msgR.Kind -eq 'success')) ('the Chronos download line was: ' + $msgR.Text)
 
@@ -10777,15 +10777,15 @@ if ($SelfTest) {
         $here = { param([string]$Inst) (@(Get-StoredBuilds $Inst | ForEach-Object { [string](Get-BuildNumber $_.Tag) } | Sort-Object { [int]$_ }) -join ',') }
         $i1 = Join-Path $robotRoot 'get1'
         New-Item -ItemType Directory -Path $i1 -Force | Out-Null
-        Write-SelectedTag -Path (Join-Path $i1 'selected-talon.json') -Tag 'talon-build-12-abc1234'
+        Write-SelectedTag -Path (Join-Path $i1 'selected-fireball.json') -Tag 'fireball-build-12-abc1234'
         $g1 = & $getR $i1 'Meteor' @('300', '601', '877', '12')
         & $expectR (($g1.Status -eq 'downloaded') -and ((& $here $i1) -ceq '12,437,601,877,925') -and ((@($g1.Evicted) -join ',') -ceq 'build-300-aaaaaaa') -and ($script:AskedR[0] -ceq 'latest')) ('Meteor''s cleanup should remove only 300, left ' + (& $here $i1))
         $g2 = & $getR $i1 'Chronos' @('300')
         & $expectR (($g2.Status -eq 'downloaded') -and ($g2.Release.Tag -ceq 'build-874-762d86a') -and ((& $here $i1) -ceq '12,300,437,601,874,877,925') -and (@($g2.Evicted).Count -eq 0) -and ($script:AskedR -notcontains 'latest')) ('Chronos should get 874, never ask for latest, and remove nothing with no Chronos full builds listed, got ' + $g2.Status + ' ' + (& $here $i1) + ' asked ' + ($script:AskedR -join ','))
         $g3 = & $getR $i1 'Chronos' @() @('build-925-ad50dc5', 'build-874-762d86a', 'build-875-d155c04')
         & $expectR (((@($g3.Evicted | Sort-Object) -join ',') -ceq 'build-601-427398c,build-877-eb0aff9') -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('with Chronos full builds listed only old Chronos builds go, left ' + (& $here $i1))
-        $g4 = & $getR $i1 'Talon' @() $fullMeteor @($relR | Where-Object { $_.robot -ne 'Talon' })
-        & $expectR (($g4.Status -eq 'empty') -and ($script:AskedR.Count -eq 0) -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('Talon with nothing published should say so and change nothing, got ' + $g4.Status)
+        $g4 = & $getR $i1 'Fireball' @() $fullMeteor @($relR | Where-Object { $_.robot -ne 'Fireball' })
+        & $expectR (($g4.Status -eq 'empty') -and ($script:AskedR.Count -eq 0) -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('Fireball with nothing published should say so and change nothing, got ' + $g4.Status)
         $script:LatestR = 'build-874-762d86a'
         $g5 = & $getR (Join-Path $robotRoot 'get5') 'Meteor' @()
         & $expectR (($g5.Release.Tag -ceq 'build-925-ad50dc5')) ('a Chronos build marked Latest must not come down for Meteor, got ' + $g5.Release.Tag)
@@ -10796,7 +10796,7 @@ if ($SelfTest) {
         & $expectR (($g6.Release.Tag -ceq 'build-923-1234567') -and (@($g6.Evicted).Count -eq 0) -and ((& $here (Join-Path $robotRoot 'get6')) -ceq '300,601,923')) ('a build listed under the wrong robot should remove nothing, left ' + (& $here (Join-Path $robotRoot 'get6')))
         foreach ($down in @(@{ Status = 'unauthorized'; Want = 'unauthorized' }, @{ Status = 'offline'; Want = 'offline' }, @{ Status = 'error'; Want = 'error' })) {
             $script:RelayAnswer = @{ Status = $down.Status; Http = 0; Text = ''; Error = 'x' }
-            $g7 = Save-LatestRelease -RelayBase 'https://x.example' -Code 'x' -InstallDir $i1 -AssetNames $script:AssetNames -Robot 'Talon'
+            $g7 = Save-LatestRelease -RelayBase 'https://x.example' -Code 'x' -InstallDir $i1 -AssetNames $script:AssetNames -Robot 'Fireball'
             & $expectR ($g7.Status -eq $down.Want) ('an unread list is not an empty one: ' + $down.Status + ' came back as ' + $g7.Status)
         }
 
@@ -10809,7 +10809,7 @@ if ($SelfTest) {
             $f877 = Join-Path $diskR 'builds\build-877-eb0aff9'
             $v877 = Join-Path $f877 'version.json'
             $base = @{ ProsExe = 'x'; ProjectDir = $f877; Slot = 1; Name = 'x'; Timeout = 5 }
-            foreach ($bad in @(@{ Robot = 'Meteor'; VersionFile = $v877 }, @{ Robot = 'Talon'; VersionFile = $v877 }, @{ VersionFile = $v877 }, @{ Robot = 'Chronos' }, @{ Robot = 'Chronos'; VersionFile = (Join-Path $diskR 'gone.json') })) {
+            foreach ($bad in @(@{ Robot = 'Meteor'; VersionFile = $v877 }, @{ Robot = 'Fireball'; VersionFile = $v877 }, @{ VersionFile = $v877 }, @{ Robot = 'Chronos' }, @{ Robot = 'Chronos'; VersionFile = (Join-Path $diskR 'gone.json') })) {
                 $argsR = $base.Clone(); foreach ($k in $bad.Keys) { $argsR[$k] = $bad[$k] }
                 $ranR = & $sendR $argsR
                 $outR = Get-UploadOutcome -Run $ranR -Slot 1
@@ -11462,7 +11462,7 @@ if ($SelfTest) {
             Update-BuildInfo
             Update-RobotButtons
             Set-Status 'x' 'info'
-            & $expectR ((@($ui.RobotButtons | ForEach-Object { $_.Text }) -join ',') -ceq 'Meteor,Chronos,Talon') 'the window should have the three robot buttons in order'
+            & $expectR ((@($ui.RobotButtons | ForEach-Object { $_.Text }) -join ',') -ceq 'Meteor,Chronos,Fireball') 'the window should have the three robot buttons in order'
             & $expectR (($script:Robot -ceq 'Meteor') -and ($script:SelectedTag -ceq $b925) -and (& $ownVisible $ui.TesterButton) -and $ui.TesterButton.Enabled -and $ui.UploadButton.Enabled) 'the first start should be Meteor with its tests and upload on'
             & $expectR ((& $rowText) -ceq 'Slot 1 Competition Scourge | Slot 2 Auton Test Scourge Auton Test | Slot 3 Drive Test Scourge Drive Test | Slot 4 Cascade Only Scourge Cascade') ('Meteor''s slot list was: ' + (& $rowText))
             & $expectR ((& $rowTags) -ceq ($b925 + ',' + $b923 + ',' + $bOdd + ',older')) ('Meteor''s drop-down was: ' + (& $rowTags))
@@ -11492,22 +11492,22 @@ if ($SelfTest) {
             & $expectR (($null -ne $jobC) -and ($jobC.Args.Robot -ceq 'Chronos') -and ($script:BotJobs.Count -eq 0)) 'picking a robot should only look for newer code, for that robot'
             & $expectR (((Get-MapTag) -ceq $b925) -and ($script:BotSwitch -eq 0)) ('the Route Map should stay on Meteor''s 925, got ' + (Get-MapTag))
 
-            # Talon: no builds. Until the list was read the words stay as they are offline.
-            & $press 'Talon'
-            & $expectR (($script:SelectedTag -ceq '') -and ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled -and (-not (& $ownVisible $ui.KeepLink))) 'Talon with nothing here should have Upload and Keep off and Get latest code on'
-            & $expectR ((& $rowText) -ceq 'Slot 1 Competition Talon | Slot 2 Skills Talon Skills') ('Talon''s slot list was: ' + (& $rowText))
+            # Fireball: no builds. Until the list was read the words stay as they are offline.
+            & $press 'Fireball'
+            & $expectR (($script:SelectedTag -ceq '') -and ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled -and (-not (& $ownVisible $ui.KeepLink))) 'Fireball with nothing here should have Upload and Keep off and Get latest code on'
+            & $expectR ((& $rowText) -ceq 'Slot 1 Competition Fireball | Slot 2 Skills Fireball Skills') ('Fireball''s slot list was: ' + (& $rowText))
             $jobT = & $take 'check'
             & $jobC.OnDone @{ Status = 'ok'; Robot = 'Chronos'; Release = @{ Tag = $b874 }; FullStatus = 'none'; Published = $null }
-            & $expectR (($script:LatestTag -ceq '') -and (-not $script:NoticeShown)) 'an answer about Chronos must not reach Talon''s screen'
-            & $jobT.OnDone @{ Status = 'offline'; Robot = 'Talon'; Error = 'x'; FullStatus = 'none'; Published = $null }
-            & $expectR ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') 'offline must not read as "no Talon build yet"'
+            & $expectR (($script:LatestTag -ceq '') -and (-not $script:NoticeShown)) 'an answer about Chronos must not reach Fireball''s screen'
+            & $jobT.OnDone @{ Status = 'offline'; Robot = 'Fireball'; Error = 'x'; FullStatus = 'none'; Published = $null }
+            & $expectR ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') 'offline must not read as "no Fireball build yet"'
             $rowsB = @(@{ Tag = $b925; BuiltAt = '2026-12-16T20:51:43Z'; Robot = 'Meteor'; Name = '' }, @{ Tag = $b874; BuiltAt = '2026-12-12T21:26:38Z'; Robot = 'Chronos'; Name = 'RED Chronos' }, @{ Tag = $b875; BuiltAt = '2026-12-12T21:01:46Z'; Robot = 'Chronos'; Name = 'Chronos FWD' }, @{ Tag = $b877; BuiltAt = '2026-12-12T20:56:58Z'; Robot = 'Chronos'; Name = 'Chronos' })
-            & $jobT.OnDone @{ Status = 'empty'; Robot = 'Talon'; FullStatus = 'none'; Published = $rowsB }
-            & $expectR (($ui.BuildTitle.Text -ceq 'No Talon build yet') -and ($ui.Status.Text -ceq 'No Talon build is published yet, so there is nothing to upload.') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('with no Talon build published it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
+            & $jobT.OnDone @{ Status = 'empty'; Robot = 'Fireball'; FullStatus = 'none'; Published = $rowsB }
+            & $expectR (($ui.BuildTitle.Text -ceq 'No Fireball build yet') -and ($ui.Status.Text -ceq 'No Fireball build is published yet, so there is nothing to upload.') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('with no Fireball build published it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
             Start-Upload
-            & $expectR (($script:BotJobs.Count -eq 0) -and ($null -eq $script:UploadRun)) 'an upload with no Talon build should not start'
+            & $expectR (($script:BotJobs.Count -eq 0) -and ($null -eq $script:UploadRun)) 'an upload with no Fireball build should not start'
 
-            # Get latest code for Chronos, and a switch to Talon before it ends: filed under Chronos, Talon stays on screen.
+            # Get latest code for Chronos, and a switch to Fireball before it ends: filed under Chronos, Fireball stays on screen.
             & $press 'Chronos'
             [void](& $take 'check')
             Start-Download
@@ -11516,13 +11516,13 @@ if ($SelfTest) {
             & $jobS.OnDone @{ Status = 'offline'; ForClick = $true; Error = 'x' }
             $jobD = & $take 'download'
             & $expectR (($null -ne $jobD) -and ($jobD.Args.Robot -ceq 'Chronos') -and ($jobD.Args.SelectedTag -ceq $b875) -and $ui.RobotButtons[0].Enabled -and (-not $ui.UploadButton.Enabled)) 'the download should be for Chronos, and the robot buttons on while it runs'
-            & $press 'Talon'
+            & $press 'Fireball'
             [void](& $take 'check')
-            & $expectR (($script:Robot -ceq 'Talon') -and $script:Busy -and (-not $ui.UploadButton.Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot can change during a download, which goes on'
+            & $expectR (($script:Robot -ceq 'Fireball') -and $script:Busy -and (-not $ui.UploadButton.Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot can change during a download, which goes on'
             & $botMake $b874 'RED Chronos (Build 874)' $n874 '2026-12-12T21:26:38Z'
             & $jobD.OnDone @{ Status = 'downloaded'; Release = @{ Tag = $b874; Notes = $n874; Name = 'RED Chronos (Build 874)' }; Downloaded = @($b874); Failed = @{}; Evicted = @(); FullStatus = 'none'; Published = $rowsB }
             & $expectR ($ui.Status.Text -ceq 'Downloaded RED Chronos (Build 874). Pick Chronos to upload it.') ('a download that ended after a switch said: ' + $ui.Status.Text)
-            & $expectR (($script:Robot -ceq 'Talon') -and ($script:SelectedTag -ceq '') -and ((Read-SelectedTag (Join-Path $botRoot 'selected-chronos.json')) -ceq $b874) -and ((Read-SelectedTag $script:SelectedFile) -ceq $b925)) 'the screen should stay on Talon, with the build waiting as Chronos''s pick'
+            & $expectR (($script:Robot -ceq 'Fireball') -and ($script:SelectedTag -ceq '') -and ((Read-SelectedTag (Join-Path $botRoot 'selected-chronos.json')) -ceq $b874) -and ((Read-SelectedTag $script:SelectedFile) -ceq $b925)) 'the screen should stay on Fireball, with the build waiting as Chronos''s pick'
             & $press 'Chronos'
             [void](& $take 'check')
             & $expectR (($script:SelectedTag -ceq $b874) -and ((& $rowText) -ceq 'Slot 1  RED Chronos | Slot 2  BLUE Chronos')) ('Chronos should come back on 874, got ' + $script:SelectedTag + ' / ' + (& $rowText))
@@ -11610,10 +11610,11 @@ if ($SelfTest) {
             $od = New-OlderBuildDialog -Builds @(Select-RobotBuilds -Builds $rowsB -Robot 'Chronos' -Facts (Get-WindowFacts)) -Source 'relay'
             try { & $expectR (($script:Dlg.List.Items.Count -eq 3) -and ($script:Dlg.List.Items[0].Text -ceq 'RED Chronos (Build 874)') -and ($script:Dlg.Help.Text -like 'Every published Chronos build, newest first.*')) 'the older list for Chronos should hold its three builds, newest first by time' } finally { $od.Dispose() }
 
-            # A picture with Chronos picked. DrawToBitmap leaves the closed drop-down empty, so its text is painted on, as above.
-            Set-DetailsVisible $false
-            if ($env:SCOURGE_SCREENSHOT) {
-                $botShot = Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-window-chronos.png'
+            # A picture of the window. DrawToBitmap leaves the closed drop-down empty, so its text is painted on, as above.
+            $shootR = {
+                param([string]$File, [string]$Who)
+                if (-not $env:SCOURGE_SCREENSHOT) { return }
+                $botShot = Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) $File
                 $testForm.Show()
                 [System.Windows.Forms.Application]::DoEvents()
                 $testForm.Refresh()
@@ -11627,9 +11628,23 @@ if ($SelfTest) {
                 $bg.Dispose()
                 $bmp.Save($botShot, [System.Drawing.Imaging.ImageFormat]::Png)
                 $bmp.Dispose()
-                Write-Host ('  Chronos screenshot saved: ' + $botShot)
+                Write-Host ('  ' + $Who + ' screenshot saved: ' + $botShot)
                 $testForm.Hide()
             }
+            Set-DetailsVisible $false
+            & $shootR 'uploader-window-chronos.png' 'Chronos'
+
+            # The longest robot name, with nothing published: no name cut short, and a picture of it.
+            & $press 'Fireball'
+            $jobF = & $take 'check'
+            & $jobF.OnDone @{ Status = 'empty'; Robot = 'Fireball'; FullStatus = 'none'; Published = $rowsB }
+            $wideR = { param($Ctl) [System.Windows.Forms.TextRenderer]::MeasureText([string]$Ctl.Text, $Ctl.Font).Width }
+            foreach ($rb in $ui.RobotButtons) { & $expectR ((& $wideR $rb) -le $rb.Width) ($rb.Text + ' is ' + (& $wideR $rb) + ' px wide in a ' + $rb.Width + ' px button') }
+            foreach ($row in @($ui.SlotRows | Where-Object { & $ownVisible $_.Slot })) { & $expectR ((& $wideR $row.Name) -le $row.Name.Width) ($row.Name.Text + ' is ' + (& $wideR $row.Name) + ' px wide in a ' + $row.Name.Width + ' px label') }
+            & $shootR 'uploader-window-fireball.png' 'Fireball'
+            & $press 'Chronos'
+            [void](& $take 'check')
+            & $expectR (($script:SelectedTag -ceq $b874) -and ($script:BotJobs.Count -eq 0)) ('going back to Chronos should bring its build back, got ' + $script:SelectedTag)
 
             # The Route Map with another robot picked: one line over the field, which gives up the room for it.
             Set-View 'map' -NoLoad

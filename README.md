@@ -81,17 +81,17 @@ When it is done, the programs show on the brain. Run one from the brain screen. 
 
 ### Pick a robot
 
-There is code for three robots: **Meteor** (the first robot, picked until you change it), **Chronos**, and **Talon**. All three uploaders have the same three buttons at the top of the build section, and remember which one you picked. Everything below them follows: the builds, the newest one, kept builds, **Get latest code**, and the slot list. Each robot also remembers its own picked build. Picking a robot downloads nothing until you click **Get latest code**.
+There is code for three robots: **Meteor** (the first robot, picked until you change it), **Chronos**, and **Fireball**. All three uploaders have the same three buttons at the top of the build section, and remember which one you picked. Everything below them follows: the builds, the newest one, kept builds, **Get latest code**, and the slot list. Each robot also remembers its own picked build. Picking a robot downloads nothing until you click **Get latest code**.
 
 **A build made for another robot never uploads.** The app reads which robot a build is for from the build itself. If that is not the robot you picked, **Upload to robot** is off and the status line says which one to pick. A build that does not say is not uploaded either.
 
-Meteor has slots 1 to 4 and the **Robot tests** section. Chronos and Talon have slots 1 and 2. The Route Map shows Meteor's routes whichever robot is picked. A robot with nothing published yet says so, and has nothing to upload.
+Meteor has slots 1 to 4 and the **Robot tests** section. Chronos and Fireball have slots 1 and 2. The Route Map shows Meteor's routes whichever robot is picked. A robot with nothing published yet says so, and has nothing to upload.
 
 ### Pick a build
 
 Every push to the robot code publishes a build, so one work session can make several in a row. The last build of a session is a **full build**. The Windows, Mac and web apps keep these builds of the picked robot on the device:
 
-- **Newest**: the newest published build (for Chronos and Talon, the newest full build when there is one). If it is not a full build, the drop-down calls it a test build.
+- **Newest**: the newest published build (for Chronos and Fireball, the newest full build when there is one). If it is not a full build, the drop-down calls it a test build.
 - **Full builds**: the last three full builds, each with a note on what it changed. They are listed in [`full-builds.json`](full-builds.json). A full build that cannot be downloaded still counts as one of the three.
 - **Kept**: any build you chose to keep (see below).
 
@@ -103,7 +103,7 @@ Every push to the robot code publishes a build, so one work session can make sev
 
 ## Modes
 
-Meteor's code is built four ways, and **Upload to robot** puts all four on the brain, each in its own slot. (Chronos has two programs, listed by name. Talon has Competition in slot 1 and Skills in slot 2.)
+Meteor's code is built four ways, and **Upload to robot** puts all four on the brain, each in its own slot. (Chronos has two programs, listed by name. Fireball has Competition in slot 1 and Skills in slot 2.)
 
 | Mode | Slot | What it does |
 | --- | --- | --- |
@@ -234,7 +234,7 @@ The robot source code is private. Each time the programmer pushes to the main br
 
 The web version is in `web/`. The relay Worker (`relay/`) serves it behind the team password, and `.github/workflows/deploy-relay.yml` deploys it, so the web app and the server it talks to share one address. GitHub Pages is no longer used. Every call goes to that same server (`/builds`, `/asset`, `/map`, `/plans`, `/results`, `/partners`), signed in by a session cookie, and **Older Build...** lists builds from `/builds` and downloads them through `/asset`. A separate workflow (`.github/workflows/publish-web.yml`) only runs the web tests. Every build is checked against its own `release.json`. The web app sends them to the brain with its own port of the pros-cli 3.5.6 upload code. Its tests replay real pros-cli uploads and check every byte matches. The Route Map tab is the same page the laptop apps use (`web/map.html`), shown in a frame, with the file handling in `web/mapdata.js`, `web/mapstore.js`, and `web/maptab.js`. The partner page is `web/partner.html` and `web/partner.js`. It loads the same map in a partner mode that shows only the routes ticked for that partner and has no drawing tools, and it never loads the uploader's code. The share panel is `web/mapshare.js`, and both use `web/partnerdata.js`.
 
-The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `robot.json` remembers the picked robot, `selected.json` Meteor's picked build, `selected-chronos.json` and `selected-talon.json` the others', `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
+The installer downloads pros-cli from [github.com/purduesigbots/pros-cli](https://github.com/purduesigbots/pros-cli) and checks its SHA-256 hash before using it. The app and its files go into `%LOCALAPPDATA%\ScourgeUploader` (the builds sit in its `builds` folder, one folder per build; `robot.json` remembers the picked robot, `selected.json` Meteor's picked build, `selected-chronos.json` and `selected-fireball.json` the others', `kept.json` the kept builds and their names, and `full-builds.json` the last full-builds list it read). pros-cli also writes a small settings folder at `%APPDATA%\PROS`. Apart from those two folders and the two shortcuts, nothing else on your system changes.
 
 ## Status
 

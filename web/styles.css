@@ -356,7 +356,7 @@ input:focus-visible { outline-offset: 0; }
 .robots .seg-thumb { width: calc((100% - 4px) / 3); }
 .robots .seg-btn { padding: 0 6px; }
 .robots[data-robot="Chronos"] .seg-thumb { transform: translateX(100%); }
-.robots[data-robot="Talon"] .seg-thumb { transform: translateX(200%); }
+.robots[data-robot="Fireball"] .seg-thumb { transform: translateX(200%); }
 .robots[data-off="true"] { opacity: 0.5; }
 
 /* Route Map */

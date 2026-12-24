@@ -376,7 +376,7 @@ async function pickRobot(robot) {
   log(`Robot: ${robot}`);
   await loadPicked();
   render();
-  await checkForNew();
+  await checkForNew({ auto: false });
 }
 for (const b of el.robotBtns) b.addEventListener('click', () => pickRobot(b.dataset.robot));
 el.robots.addEventListener('keydown', (e) => {
@@ -455,7 +455,7 @@ async function getLatest() {
 }
 el.getLatest.addEventListener('click', getLatest);
 
-async function checkForNew({ download = false } = {}) {
+async function checkForNew({ download = false, auto = true } = {}) {
   const robot = S.robot;
   try {
     const r = await checkLatest(robot);
@@ -479,8 +479,8 @@ async function checkForNew({ download = false } = {}) {
       log('Offline, skipped update check');
     } else {
       S.newestTag = (r.release && r.release.tag) || null;
-      // Only Meteor downloads by itself the first time. Looking at another robot costs nothing until Get Latest.
-      if (!S.downloading && ((!S.build && robot === DEFAULT_ROBOT) || download)) {
+      // Only Meteor downloads by itself, and only when the page opens. Switching robots costs nothing until Get Latest.
+      if (!S.downloading && ((auto && !S.build && robot === DEFAULT_ROBOT) || download)) {
         log(S.build ? 'Downloading the newest build' : 'No build stored, downloading');
         S.newerTag = null;
         render();

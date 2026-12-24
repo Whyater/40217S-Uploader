@@ -140,7 +140,8 @@ export function slot2Name(notes) {
 const PROGRAM_NAMES = new Map();
 const LISTED = new Map(); // tag -> robot
 const READ = new Set(); // tags whose robot came from the build's own notes, which beat the list
-const TIMES = new Map(); // tag -> when it was built or published
+const TIMES = new Map(); // tag -> when it was published, or built while the list has not been read
+const PUBLISHED = new Set(); // tags whose time is the published one
 export function rememberProgram(tag, notes) {
   if (typeof tag !== 'string' || !tag) return;
   const name = programName(notes);
@@ -151,12 +152,12 @@ function rememberRelease(rel) {
   rememberProgram(rel.tag, rel.notes);
   LISTED.set(rel.tag, listedRobot(rel));
   READ.add(rel.tag);
-  if (typeof rel.built_at === 'string') TIMES.set(rel.tag, rel.built_at);
+  if (typeof rel.built_at === 'string' && !PUBLISHED.has(rel.tag)) TIMES.set(rel.tag, rel.built_at);
 }
 // One row of the server's list: no notes, but a name like "RED Chronos (Build 874)" and usually the robot.
 function rememberListed(row) {
   if (!READ.has(row.tag)) LISTED.set(row.tag, knownRobot(row.robot) || listedRobot({ tag: row.tag, title: row.name }));
-  if (typeof row.published_at === 'string' && !TIMES.has(row.tag)) TIMES.set(row.tag, row.published_at);
+  if (typeof row.published_at === 'string') { TIMES.set(row.tag, row.published_at); PUBLISHED.add(row.tag); }
   const m = /^(.*\S)\s*\(Build \d+\)$/.exec(typeof row.name === 'string' ? row.name : '');
   if (m && PROGRAM_NAME_RE.test(m[1]) && !PROGRAM_NAMES.has(row.tag)) PROGRAM_NAMES.set(row.tag, m[1]);
 }
@@ -552,7 +553,12 @@ export async function setPicked(tag) {
 // The robot's picked build, else its newest stored one. Reading each build's notes first is what sorts them.
 async function activeTag(robot) {
   const picked = await getPicked(robot);
-  if (picked && (await readTag(cacheNameFor(picked))) && robotByTag(picked) === robot) return picked;
+  if (picked && (await readTag(cacheNameFor(picked)))) {
+    const own = robotByTag(picked);
+    if (own === robot) return picked;
+    // From before the robot picker there was one pick. If it was another robot's build, it stays that robot's.
+    if (!(await getPicked(own))) { try { await setPicked(picked); } catch (e) { /* that robot opens on its newest */ } }
+  }
   const tags = ofRobot((await storedInLibrary()).map((t) => ({ tag: t })), robot).sort(newestFirst(robot));
   return tags.length ? tags[0].tag : null;
 }

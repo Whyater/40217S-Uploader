@@ -158,6 +158,16 @@ jobs:
             echo "Release $tag already exists, skipping."
             exit 0
           fi
+          # Meteor's build numbers only go up. A plain build- tag below the newest one is most likely another robot's
+          # build that was tagged like Meteor's, and marking it Latest would put it on Meteor.
+          if [[ "$tag" == build-* ]]; then
+            number=${tag#build-}; number=${number%%-*}
+            newest=$(gh release list --limit 200 --json tagName --jq '[.[].tagName | capture("^build-(?<n>[0-9]+)-").n | tonumber] | max // 0')
+            if [ "$number" -lt "$newest" ]; then
+              echo "::error::$tag is older than build $newest. A build for another robot needs that robot's name in front of the tag, like talon-build-12-abc1234"
+              exit 1
+            fi
+          fi
           assets=(hot.package.bin cold.package.bin project.pros release.json)
           if [ -f tester-hot.package.bin ]; then assets+=(tester-hot.package.bin tester-cold.package.bin tester-project.pros); fi
           if [ -f auton-test-hot.package.bin ]; then assets+=(auton-test-hot.package.bin); fi

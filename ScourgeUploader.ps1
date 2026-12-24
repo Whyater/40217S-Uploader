@@ -3594,6 +3594,19 @@ function Initialize-Builds {
             } catch { }
         }
     }
+    # A staging copy is removed when its upload ends. One left by a window that was closed mid-upload goes here.
+    foreach ($d in @(Get-ChildItem -LiteralPath $InstallDir -Directory -Filter 'project.mode-*' -ErrorAction SilentlyContinue)) {
+        $owner = 0
+        if ([int]::TryParse($d.Name.Substring('project.mode-'.Length), [ref]$owner) -and (-not (Get-Process -Id $owner -ErrorAction SilentlyContinue))) {
+            try { Remove-Item -LiteralPath $d.FullName -Recurse -Force } catch { }
+        }
+    }
+    # Before the robot picker there was one pick. If it was another robot's build, it stays that robot's pick.
+    $old = Read-SelectedTag $script:SelectedFile
+    foreach ($b in @(Get-StoredBuilds $InstallDir | Where-Object { $old -and ([string]$_.Tag -ceq $old) -and ([string]$_.Robot -cne 'Meteor') })) {
+        $path = Get-RobotPickPath ([string]$b.Robot)
+        if (-not (Read-SelectedTag $path)) { try { Write-SelectedTag -Path $path -Tag $old } catch { } }
+    }
     $script:Robot = Read-RobotName (Get-RobotFile)
     Set-SelectedBuild (Get-RobotPick $script:Robot) -Save
 }
@@ -8525,6 +8538,10 @@ function Stop-UploadOnError {
     Stop-UploadRun -Failed $run.Todo[$i] -Reason ('Something went wrong: ' + $msg)
 }
 
+# The staging copy is this window's own: with one folder for all, a second window on another robot could swap
+# the program between the last check and PROS reading it.
+function Get-StageDir { return (Join-Path $InstallDir ('project.mode-' + $PID)) }
+
 function Start-UploadStepBody {
     $run = $script:UploadRun
     $mode = $run.Todo[$run.Index]
@@ -8532,7 +8549,7 @@ function Start-UploadStepBody {
     $uploadDir = $run.Project
     if ($mode.Asset -ne 'hot.package.bin') {
         try {
-            $uploadDir = New-ModeProject -ProjectDir $run.Project -ModeAsset $mode.Asset -StageDir (Join-Path $InstallDir 'project.mode')
+            $uploadDir = New-ModeProject -ProjectDir $run.Project -ModeAsset $mode.Asset -StageDir (Get-StageDir)
         } catch {
             Stop-UploadRun -Failed $mode -Reason ('Could not prepare the ' + (Get-ModeText $mode) + ' files. ' + $_.Exception.Message)
             return
@@ -8646,6 +8663,7 @@ function Stop-UploadRun {
     $run = $script:UploadRun
     $script:UploadRun = $null
     Set-Busy $false
+    try { Remove-Item -LiteralPath (Get-StageDir) -Recurse -Force -ErrorAction Stop } catch { }
     if ($null -eq $Failed) {
         $text = Get-UploadSuccessText -Build $run.Build -Done $run.Done.ToArray() -Skipped $run.Skipped -RemovedLibraries $run.Removed
         # Full success only when every slot got this build.
@@ -10708,6 +10726,20 @@ if ($SelfTest) {
         Initialize-Builds
         & $expectR (($script:Robot -ceq 'Meteor') -and ($script:SelectedTag -ceq 'build-925-ad50dc5')) ('an old pick file holding a Chronos build should open Meteor on its own newest, got ' + $script:SelectedTag)
         & $expectR ((Get-RobotPick 'Chronos') -ceq 'build-874-762d86a') ('with no saved pick Chronos opens on 874, built last, got ' + (Get-RobotPick 'Chronos'))
+        # The one pick from before the robot picker, on a Chronos build that is not its newest.
+        Write-SelectedTag -Path (Join-Path $diskR 'selected.json') -Tag 'build-877-eb0aff9'
+        Remove-Item -LiteralPath (Join-Path $diskR 'selected-chronos.json') -Force -ErrorAction SilentlyContinue
+        foreach ($n in @('999999', [string]$PID)) { [void](New-Item -ItemType Directory -Path (Join-Path $diskR ('project.mode-' + $n)) -Force) }
+        Initialize-Builds
+        & $expectR (($script:SelectedTag -ceq 'build-925-ad50dc5') -and ((Get-RobotPick 'Chronos') -ceq 'build-877-eb0aff9')) ('an old pick on Chronos 877 should become the Chronos pick, got ' + (Get-RobotPick 'Chronos'))
+        & $expectR ((-not (Test-Path -LiteralPath (Join-Path $diskR 'project.mode-999999'))) -and (Test-Path -LiteralPath (Join-Path $diskR ('project.mode-' + $PID)))) 'only the staging copy of a closed window should go at start'
+        $savedInstS = $InstallDir; $InstallDir = $diskR
+        & $expectR ((Get-StageDir) -ceq (Join-Path $diskR ('project.mode-' + $PID))) 'each window should stage its uploads in its own folder'
+        $InstallDir = $savedInstS
+        Write-SelectedTag -Path (Join-Path $diskR 'selected-chronos.json') -Tag 'build-875-d155c04'
+        Write-SelectedTag -Path (Join-Path $diskR 'selected.json') -Tag 'build-877-eb0aff9'
+        Initialize-Builds
+        & $expectR ((Get-RobotPick 'Chronos') -ceq 'build-875-d155c04') 'an old pick should not replace a Chronos pick made since'
         $script:Robot = 'Meteor'; Set-SelectedBuild 'build-877-eb0aff9' -Save
         & $expectR (((Read-SelectedTag (Join-Path $diskR 'selected.json')) -ceq 'build-925-ad50dc5') -and ((Read-SelectedTag (Join-Path $diskR 'selected-chronos.json')) -ceq 'build-877-eb0aff9')) 'a Chronos build shown under Meteor must not be saved as Meteor''s pick'
 

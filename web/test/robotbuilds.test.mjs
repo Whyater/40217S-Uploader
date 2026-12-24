@@ -157,6 +157,36 @@ test('a phone whose old single pick was a Chronos build opens on its Meteor buil
   assert.equal((await loadBuild('Meteor')).release.tag, b925.release.tag);
 });
 
+test('an old single pick that is a Chronos build becomes the Chronos pick', async () => {
+  serve(EVERY);
+  for (const b of [b925, c601, c874]) await downloadByTag(b.release.tag);
+  await caches.delete('scourge-meta');
+  await (await caches.open('scourge-meta')).put('picked', new Response(c601.release.tag));
+  assert.equal((await loadBuild('Meteor')).release.tag, b925.release.tag);
+  assert.equal(await getPicked('Chronos'), c601.release.tag);
+  assert.equal((await loadBuild('Chronos')).release.tag, c601.release.tag);
+  // A Chronos pick made since then is not overwritten by the old one.
+  await setPicked(c874.release.tag);
+  await loadBuild('Meteor');
+  assert.equal(await getPicked('Chronos'), c874.release.tag);
+});
+
+test('newest goes by when a build was published, also after its own notes are read', async () => {
+  const late = build(talonRow(20, 'abc1240', '2027-02-01T00:00:00Z'));
+  const early = build(talonRow(21, 'abc1241', '2027-02-02T00:00:00Z'));
+  serve([late, early], { full: null });
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url !== '/builds') return answer(url);
+    const j = await (await answer(url)).json();
+    j.releases.find((r) => r.tag === late.release.tag).published_at = '2027-02-03T00:00:00Z'; // built first, published last
+    return Response.json(j);
+  };
+  assert.equal((await checkLatest('Talon')).release.tag, late.release.tag);
+  await downloadByTag(late.release.tag);
+  assert.equal((await checkLatest('Talon')).release.tag, late.release.tag);
+});
+
 test('with no pick saved, the newest stored Chronos build goes by when it was built', async () => {
   serve(EVERY);
   for (const b of [c877, c875, c874]) await downloadByTag(b.release.tag);

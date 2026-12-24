@@ -150,6 +150,16 @@ test('look.css asks for a picture or the font only after the app says it works',
   }
 });
 
+test('one rule for corners: pills to press, boxes to hold, and inside a box the outer corner less the gap', () => {
+  const allowed = new Set(['999px', 'var(--box)', 'calc(var(--box) - var(--panel-inset))', 'calc(var(--hit) / 2 + 5px)', '0']);
+  const used = [...css.matchAll(/border-radius:\s*([^;]+);/g)].map((m) => m[1].trim());
+  assert.ok(used.length > 8);
+  for (const r of used) assert.ok(allowed.has(r), `border-radius: ${r}`);
+  for (const prop of ['--box', '--panel-inset', '--panel-stack', '--section', '--line', '--line-small']) {
+    for (const m of css.matchAll(new RegExp(`${prop}:\\s*([^;]+);`, 'g'))) assert.match(m[1], /^\d+px$/, `${prop} is whole pixels`);
+  }
+});
+
 // WCAG contrast.
 const lum = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };

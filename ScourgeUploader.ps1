@@ -3915,6 +3915,7 @@ function Initialize-Theme {
 # ground picture at the foot of the window. The switch "Robot Themes" in Details turns them off, and off is
 # the plain window: its colors, its layout, its controls drawn by Windows. Nothing depends on a look: if a
 # picture or a paint fails, the plain drawing under it stays.
+# One rule for shapes, the same in all three uploaders: what you press is a pill, what holds things is a box.
 # The window is always built plain. Set-Look then swaps the palette and recolors what is there.
 # ---------------------------------------------------------------------------
 # BEGIN LOOK PICTURES (scripts/embed-look.mjs writes this block from web/look)
@@ -4044,8 +4045,7 @@ function Show-ButtonFace {
         [System.Windows.Forms.ButtonRenderer]::DrawParentBackground($G, $r, $Button)
         $G.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $body = New-Object System.Drawing.Rectangle(0, 0, ($r.Width - 1), ($r.Height - 1))
-        $radius = Px 7
-        if ($primary) { $radius = [int][math]::Min((Px 12), ($r.Height / 3)) }
+        $radius = [int][math]::Ceiling($r.Height / 2)
         $path = New-RoundPath $body $radius
         $res.Add($path)
         if ($primary -and $Button.Enabled) {
@@ -4080,7 +4080,8 @@ function Show-ButtonFace {
     } finally { foreach ($o in $res) { try { $o.Dispose() } catch { } } }
 }
 
-# One robot's banner: its picture on the right, its name on the left, and a bar of its color under the picked one.
+# One robot's button: its picture on the right, its name on the left, on the same black as the other two. The picture
+# fades out before it reaches an edge, and the bar of light under the picked one belongs to its own button.
 function Show-RobotBanner {
     param($Button, $G)
     $c = $script:Colors
@@ -4088,12 +4089,18 @@ function Show-RobotBanner {
     $on = ([string]$Button.Text -ceq $script:Robot)
     $res = New-Object System.Collections.Generic.List[object]
     try {
-        $G.Clear([System.Drawing.Color]::Black)
+        [System.Windows.Forms.ButtonRenderer]::DrawParentBackground($G, $r, $Button)
+        $G.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $path = New-RoundPath (New-Object System.Drawing.Rectangle(0, 0, ($r.Width - 1), ($r.Height - 1))) (Px 10)
+        $res.Add($path)
+        $G.FillPath([System.Drawing.Brushes]::Black, $path)
         $img = Get-LookPicture ([string]$Button.Text)
         if ($null -ne $img) {
-            $h = [int]($r.Height * 1.5)
+            $state = $G.Save()
+            $G.SetClip($path)
+            $h = [int]($r.Height * 1.36)
             $w = [int]($h * $img.Width / $img.Height)
-            $x = $r.Right - [int]($w * 0.86)
+            $x = $r.Right - $w
             $y = [int](($r.Height * 0.5) - ($h * 0.43))
             $dim = 0.64
             if ($on) { $dim = 1.0 }
@@ -4105,30 +4112,70 @@ function Show-RobotBanner {
             $ia.SetColorMatrix($m)
             $G.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             $G.DrawImage($img, (New-Object System.Drawing.Rectangle($x, $y, $w, $h)), 0, 0, $img.Width, $img.Height, [System.Drawing.GraphicsUnit]::Pixel, $ia)
-            # The picture fades out toward the name.
-            $fade = New-Object System.Drawing.Rectangle(($x - 1), 0, ([int]($w * 0.42) + 1), $r.Height)
-            $fb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($fade, [System.Drawing.Color]::Black, [System.Drawing.Color]::FromArgb(0, 0, 0, 0), [single]0)
-            $res.Add($fb)
-            $G.FillRectangle($fb, $fade)
+            $clear = [System.Drawing.Color]::FromArgb(0, 0, 0, 0)
+            $side = [int]($w * 0.26)
+            $deep = [int]($r.Height * 0.24)
+            # Left, right, top, bottom. Each starts one pixel outside, where the gradient would otherwise wrap round.
+            foreach ($f in @(
+                @((New-Object System.Drawing.Rectangle(($x - 1), 0, ($side + 1), $r.Height)), 0),
+                @((New-Object System.Drawing.Rectangle(($r.Right - $side), 0, ($side + 1), $r.Height)), 180),
+                @((New-Object System.Drawing.Rectangle(($x - 1), -1, ($w + 2), ($deep + 1))), 90),
+                @((New-Object System.Drawing.Rectangle(($x - 1), ($r.Bottom - $deep), ($w + 2), ($deep + 1))), 270))) {
+                $fb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($f[0], [System.Drawing.Color]::Black, $clear, [single]$f[1])
+                $fb.WrapMode = [System.Drawing.Drawing2D.WrapMode]::TileFlipXY
+                $res.Add($fb)
+                $G.FillRectangle($fb, $f[0])
+            }
+            $G.Restore($state)
+            $G.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         }
+        $edge = $c.Line
+        if ($on) { $edge = $c.Accent }
+        $pen = New-Object System.Drawing.Pen($edge)
+        $res.Add($pen)
+        $G.DrawPath($pen, $path)
         $font = $script:Fonts.Base
         $text = [System.Drawing.Color]::FromArgb(201, 204, 210)
         if ($on) { $font = $script:Fonts.Strong; $text = [System.Drawing.Color]::White }
         if (-not $Button.Enabled) { $text = $c.DisabledText }
-        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis, PreserveGraphicsClipping'
-        [System.Windows.Forms.TextRenderer]::DrawText($G, $Button.Text, $font, (New-Object System.Drawing.Rectangle((Px 12), 0, ($r.Width - (Px 12)), $r.Height)), $text, $flags)
+        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis, PreserveGraphicsClipping, NoPadding'
+        [System.Windows.Forms.TextRenderer]::DrawText($G, $Button.Text, $font, (New-Object System.Drawing.Rectangle((Px 14), 0, ($r.Width - (Px 14)), $r.Height)), $text, $flags)
         if ($on) {
+            $barPath = New-RoundPath (New-Object System.Drawing.Rectangle((Px 14), ($r.Height - (Px 8)), ($r.Width - 1 - 2 * (Px 14)), (Px 3))) ([math]::Max(1, [int]((Px 3) / 2)))
             $bar = New-Object System.Drawing.SolidBrush($c.Fill)
-            $res.Add($bar)
-            $G.FillRectangle($bar, 0, ($r.Height - (Px 4)), $r.Width, (Px 4))
+            $res.Add($barPath); $res.Add($bar)
+            $G.FillPath($bar, $barPath)
         }
         if (Test-FocusCue $Button) {
+            $in = New-RoundPath (New-Object System.Drawing.Rectangle((Px 3), (Px 3), ($r.Width - 1 - 2 * (Px 3)), ($r.Height - 1 - 2 * (Px 3)))) (Px 7)
             $fp = New-Object System.Drawing.Pen([System.Drawing.Color]::White, [single](Px 1))
             $fp.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
-            $res.Add($fp)
-            $G.DrawRectangle($fp, (Px 4), (Px 4), ($r.Width - 1 - 2 * (Px 4)), ($r.Height - 1 - 2 * (Px 4) - (Px 3)))
+            $res.Add($in); $res.Add($fp)
+            $G.DrawPath($fp, $in)
         }
     } finally { foreach ($o in $res) { try { $o.Dispose() } catch { } } }
+}
+
+# Where the three robot buttons go with a look on: one width for all, the same whole-pixel gap twice, the first and
+# the last in line with everything under them.
+function Get-BannerBounds {
+    param([int]$Left, [int]$Width, [int]$Top)
+    $w = [int][math]::Floor(($Width - 2 * (Px 6)) / 3)
+    if ((($Width - 3 * $w) % 2) -ne 0) { $w-- }
+    $gap = [int](($Width - 3 * $w) / 2)
+    return @(0, 1, 2 | ForEach-Object { New-Object System.Drawing.Rectangle(($Left + $_ * ($w + $gap)), $Top, $w, (Px 56)) })
+}
+
+# Cuts a control to a pill or a round-cornered box while a look is on. Radius 0 is a pill.
+function Set-RoundRegion {
+    param($Control, [int]$Radius = 0, [bool]$On = $script:LookOn)
+    $was = $Control.Region
+    if ($On -and ($Control.Width -gt 4) -and ($Control.Height -gt 4)) {
+        if ($Radius -le 0) { $Radius = [int][math]::Ceiling($Control.Height / 2) }
+        $p = New-RoundPath (New-Object System.Drawing.Rectangle(0, 0, $Control.Width, $Control.Height)) $Radius
+        try { $Control.Region = New-Object System.Drawing.Region($p) } finally { $p.Dispose() }
+    } elseif ($null -ne $was) { $Control.Region = $null }
+    if ($null -ne $was) { $was.Dispose() }
 }
 
 # The picked robot's ground picture at the foot of the window, behind everything. Scaled once per size.
@@ -4206,6 +4253,7 @@ function Update-StatusLook {
         $st.ForeColor = [System.Drawing.Color]::White
     }
     if ($st.BackColor -ne $back) { $st.BackColor = $back }
+    Set-RoundRegion $st (Px 10) ($back.A -eq 255)
     if ($st.Padding -ne $pad) { $st.Padding = $pad; Update-Layout }
 }
 
@@ -4237,12 +4285,19 @@ namespace Scourge {
                         if (b.Right > From) { g.FillRectangle(fill, From, 0, b.Right - From, b.Bottom); g.DrawLine(edge, From, b.Bottom - 1, b.Right, b.Bottom - 1); }
                         return;
                     }
-                    g.FillRectangle(fill, b.Right - Arrow - 2, 1, Arrow + 1, b.Bottom - 2);
-                    g.DrawRectangle(edge, 0, 0, b.Right - 1, b.Bottom - 1);
-                    using (System.Drawing.Pen inner = new System.Drawing.Pen(Fill)) { g.DrawRectangle(inner, 1, 1, b.Right - 3, b.Bottom - 3); }
+                    g.FillRectangle(fill, b.Right - Arrow - 8, 1, Arrow + 7, b.Bottom - 2);
+                    using (System.Drawing.Pen inner = new System.Drawing.Pen(Fill)) { g.DrawRectangle(inner, 0, 0, b.Right - 1, b.Bottom - 1); g.DrawRectangle(inner, 1, 1, b.Right - 3, b.Bottom - 3); }
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    int d = b.Bottom - 1;
+                    using (System.Drawing.Drawing2D.GraphicsPath pill = new System.Drawing.Drawing2D.GraphicsPath()) {
+                        pill.AddArc(0, 0, d, d, 90, 180);
+                        pill.AddArc(b.Right - 1 - d, 0, d, d, 270, 180);
+                        pill.CloseFigure();
+                        g.DrawPath(edge, pill);
+                    }
                     using (System.Drawing.Pen ink = new System.Drawing.Pen(Ink, Arrow / 11f)) {
                         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                        float x = b.Right - Arrow / 2f - 3, y = b.Bottom / 2f, k = Arrow / 4.5f;
+                        float x = b.Right - Arrow / 2f - 7, y = b.Bottom / 2f, k = Arrow / 4.5f;
                         g.DrawLines(ink, new System.Drawing.PointF[] { new System.Drawing.PointF(x - k, y - k / 2), new System.Drawing.PointF(x, y + k / 2), new System.Drawing.PointF(x + k, y - k / 2) });
                     }
                 }
@@ -4321,6 +4376,12 @@ function Update-ControlLook {
         Set-FieldLook $Control
         if ($script:LookOn) { $Control.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat } else { $Control.FlatStyle = [System.Windows.Forms.FlatStyle]::Standard }
         Set-Overpaint $Control
+        # The route box writes its own text only with a look on, so the words keep clear of the round end.
+        if ($Control -eq $script:Ui.MapRouteBox) {
+            $height = $Control.ItemHeight
+            if ($script:LookOn) { $Control.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed; $Control.ItemHeight = $height } else { $Control.DrawMode = [System.Windows.Forms.DrawMode]::Normal }
+        }
+        Set-RoundRegion $Control
     } elseif ($Control -is [System.Windows.Forms.ListView]) {
         $Control.OwnerDraw = $script:LookOn
         $Control.BackColor = $c.Back
@@ -4656,6 +4717,7 @@ function New-MainForm {
     $ui.BuildBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $ui.BuildBox.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawVariable
     $ui.BuildBox.IntegralHeight = $false
+    $ui.BuildBox.Add_SizeChanged({ param($s, $e) if ($script:LookOn) { Set-RoundRegion $s } })
     $ui.BuildBox.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
     $ui.BuildBox.Visible = $false
     # The closed box cuts a long note or name short; hovering it shows the picked build's whole row.
@@ -4748,6 +4810,7 @@ function New-MainForm {
     $ui.Status = New-Label '' 0 0 10 10 $f.Status $c.Text
     $ui.Status.AutoEllipsis = $false
     $ui.Status.Visible = $false
+    $ui.Status.Add_SizeChanged({ param($s, $e) if ($s.BackColor.A -eq 255) { Set-RoundRegion $s (Px 10) $true } })
     $form.Controls.Add($ui.Status)
 
     # Collapsible details log (collapsed by default)
@@ -4915,15 +4978,13 @@ function Update-Layout {
 
     # Robot code section. The robot buttons share the heading's row: a row of their own would push the
     # status line off a laptop screen 768 pixels high.
-    # With a look on they are banners across the window instead, and the heading gives way to them. The rows under
+    # With a look on they are three wide picture buttons instead, and the heading gives way to them. The rows under
     # them stand a little closer then, so the window is no taller than the plain one.
     $look = $script:LookOn
     $ui.CodeLabel.Visible = -not $look
     if ($look) {
-        for ($i = 0; $i -lt $ui.RobotButtons.Count; $i++) { $ui.RobotButtons[$i].SetBounds(($i * [int]($W / 3)), (Px 73), [int]($W / 3), (Px 60)) }
-        # Thirds of an odd width: the last one takes what is left.
-        $last = $ui.RobotButtons[$ui.RobotButtons.Count - 1]
-        $last.Width = $W - $last.Left
+        $at = @(Get-BannerBounds $M $inner (Px 81))
+        for ($i = 0; $i -lt $ui.RobotButtons.Count; $i++) { $ui.RobotButtons[$i].Bounds = $at[$i] }
         $y = Px 148
     } else {
         $robotW = Set-RobotButtonBounds $W $M (Px 80)
@@ -4942,6 +5003,8 @@ function Update-Layout {
     # The open list runs the full width, under the button, so notes and names have room.
     $ui.BuildBox.DropDownWidth = $inner
     if ($script:BuildPickerShown) { $y += [math]::Max((Px 24), ($ui.BuildBox.Height + (Px 1))) } else { $y += Px 24 }
+    # As far under the drop-down as everything else is from its neighbor.
+    if ($look -and $script:BuildPickerShown) { $y += Px 7 }
     Set-WrappedLabel $ui.BuildMeta $M $y $textW
     $y += $ui.BuildMeta.Height
     # Keep this build... for a build that is not kept; Rename... and Stop keeping for one that is.
@@ -4967,9 +5030,9 @@ function Update-Layout {
         Set-WrappedLabel $ui.Notice $M $y $inner
         $y += $ui.Notice.Height
     }
-    if ($look) { $y += Px 10 } else { $y += Px 16 }
+    if ($look) { $y += Px 8 } else { $y += Px 16 }
     $ui.MidLine.SetBounds($M, $y, $inner, 1)
-    if ($look) { $y += Px 11 } else { $y += Px 16 }
+    if ($look) { $y += Px 8 } else { $y += Px 16 }
 
     # Upload section
     $ui.UploadLabel.SetBounds($M, $y, $inner, (Px 16))
@@ -5006,9 +5069,9 @@ function Update-Layout {
     $hasTests = Test-RobotTests
     foreach ($ctl in $ui.TestControls) { $ctl.Visible = $hasTests }
     if ($hasTests) {
-        if ($look) { $y += Px 12 } else { $y += Px 20 }
+        if ($look) { $y += Px 11 } else { $y += Px 20 }
         $ui.TestsLine.SetBounds($M, $y, $inner, 1)
-        if ($look) { $y += Px 11 } else { $y += Px 16 }
+        if ($look) { $y += Px 10 } else { $y += Px 16 }
         $ui.TestsLabel.SetBounds($M, $y, $inner, (Px 16))
         $y += Px 22
         Set-WrappedLabel $ui.TestsHelper $M $y $inner
@@ -5136,6 +5199,21 @@ function New-RouteMapControls {
     # Route picker and side: AWP or a taught route, Left or Right.
     $ui.MapRouteBox = New-Object System.Windows.Forms.ComboBox
     $ui.MapRouteBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $ui.MapRouteBox.Add_DrawItem({
+        param($s, $e)
+        try {
+            $c = $script:Colors
+            $back = $c.Control
+            $edit = (($e.State -band [System.Windows.Forms.DrawItemState]::ComboBoxEdit) -ne 0)
+            if ((-not $edit) -and (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)) { $back = $c.PickHot }
+            $brush = New-Object System.Drawing.SolidBrush($back)
+            try { $e.Graphics.FillRectangle($brush, $e.Bounds) } finally { $brush.Dispose() }
+            if ($e.Index -lt 0) { return }
+            $r = New-Object System.Drawing.Rectangle(($e.Bounds.Left + (Px 10)), $e.Bounds.Top, ($e.Bounds.Width - (Px 10)), $e.Bounds.Height)
+            [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font, $r, $c.Text, [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis')
+        } catch { }
+    })
+    $ui.MapRouteBox.Add_SizeChanged({ param($s, $e) if ($script:LookOn) { Set-RoundRegion $s } })
     $ui.MapRouteBox.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
     $ui.MapSideL = New-FlatButton 'Left' 0 0 10 10 $false
     $ui.MapSideL.Tag = 'segment'
@@ -5310,7 +5388,10 @@ function Set-ViewButtonBounds {
     $segH = Px 30
     $segY = Px 21
     $ui.SegMap.SetBounds(($W - $M - $segW), $segY, $segW, $segH)
-    $ui.SegUpload.SetBounds(($W - $M - 2 * $segW + 1), $segY, $segW, $segH)
+    # Joined when plain; two pills side by side with a look on.
+    $apart = -1
+    if ($script:LookOn) { $apart = Px 6 }
+    $ui.SegUpload.SetBounds(($W - $M - 2 * $segW - $apart), $segY, $segW, $segH)
 }
 
 # The three robot buttons, joined edge to edge at the right end of the Robot code heading, the same size
@@ -5418,8 +5499,11 @@ function Update-MapLayout {
     # Route picker, with Left and Right joined edge to edge at its right end.
     $sideW = Px 60
     $ui.MapSideR.SetBounds(($x + $colW - $sideW), $y, $sideW, (Px 30))
-    $ui.MapSideL.SetBounds(($x + $colW - 2 * $sideW + 1), $y, $sideW, (Px 30))
+    $apart = -1
+    if ($script:LookOn) { $apart = Px 6 }
+    $ui.MapSideL.SetBounds(($x + $colW - 2 * $sideW - $apart), $y, $sideW, (Px 30))
     $routeW = $colW - 2 * $sideW - (Px 8)
+    if ($script:LookOn) { $routeW -= $apart }
     $ui.MapRouteBox.SetBounds($x, ($y + [int]((Px 30) - $ui.MapRouteBox.Height) / 2), $routeW, $ui.MapRouteBox.Height)
     $y += (Px 30) + (Px 8)
     if ($script:Plan.On) {
@@ -8296,6 +8380,7 @@ function Show-BuildPickerItem {
     $rowBack = $c.PickBack
     if ($isEdit) {
         $pad = Px 4
+        if ($script:LookOn) { $pad = Px 10 }
     } else {
         $sideIn = Px 10
         if ($en.Header) {
@@ -12257,7 +12342,7 @@ if ($SelfTest) {
                     $line = $Name + ' ' + $Ctl.GetType().Name + ' ' + $Ctl.Bounds + ' ' + $Ctl.BackColor.ToArgb() + ' ' + $Ctl.ForeColor.ToArgb() + ' ' + $Ctl.Padding + ' ' + $Ctl.Text
                     if ($Ctl -is [System.Windows.Forms.LinkLabel]) { $line += ' ' + $Ctl.LinkColor.ToArgb() + ' ' + $Ctl.ActiveLinkColor.ToArgb() + ' ' + $Ctl.DisabledLinkColor.ToArgb() }
                     if ($Ctl -is [System.Windows.Forms.Button]) { $line += ' ' + $Ctl.FlatAppearance.BorderColor.ToArgb() + ' ' + $Ctl.FlatAppearance.MouseOverBackColor.ToArgb() + ' ' + $Ctl.FlatAppearance.MouseDownBackColor.ToArgb() }
-                    if ($Ctl -is [System.Windows.Forms.ComboBox]) { $line += ' ' + $Ctl.FlatStyle }
+                    if ($Ctl -is [System.Windows.Forms.ComboBox]) { $line += ' ' + $Ctl.FlatStyle + ' ' + $Ctl.DrawMode + ' ' + $Ctl.ItemHeight + ' ' + ($null -eq $Ctl.Region) }
                     if ($Ctl -is [System.Windows.Forms.ListView]) { $line += ' ' + $Ctl.OwnerDraw }
                     $list.Add($line)
                     $i = 0
@@ -12324,13 +12409,15 @@ if ($SelfTest) {
                     $script:Scale = $sc
                     Update-Layout
                     $rbs = $ui.RobotButtons
-                    $total = $testForm.ClientSize.Width
-                    & $expectL (($rbs[0].Left -eq 0) -and ($rbs[1].Left -eq $rbs[0].Right) -and ($rbs[2].Left -eq $rbs[1].Right) -and ($rbs[2].Right -eq $total)) ($who + ' at ' + $sc + 'x: the banners should fill the width, got ' + $rbs[0].Bounds + $rbs[2].Bounds + ' of ' + $total)
+                    $gap1 = $rbs[1].Left - $rbs[0].Right; $gap2 = $rbs[2].Left - $rbs[1].Right
+                    & $expectL (($rbs[0].Width -eq $rbs[1].Width) -and ($rbs[1].Width -eq $rbs[2].Width) -and ($gap1 -eq $gap2) -and ($gap1 -ge (Px 5))) ($who + ' at ' + $sc + 'x: the robot buttons should be one width with one gap, got ' + $rbs[0].Bounds + $rbs[1].Bounds + $rbs[2].Bounds)
+                    & $expectL (($rbs[0].Left -eq $ui.UploadButton.Left) -and ($rbs[2].Right -eq $ui.UploadButton.Right)) ($who + ' at ' + $sc + 'x: the robot buttons should line up with the upload button')
+                    & $expectL (($ui.SegMap.Left - $ui.SegUpload.Right) -eq (Px 6)) ($who + ' at ' + $sc + 'x: Upload and Route Map should stand apart')
                     & $expectL (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Bottom -lt $ui.GetButton.Top) -and ($rbs[0].Bottom -lt $ui.BuildTitle.Top)) ($who + ' at ' + $sc + 'x: the banners touch what is around them')
                 }
                 $script:Scale = $savedScaleL
                 Update-Layout
-                foreach ($rb in $ui.RobotButtons) { & $expectL ([System.Windows.Forms.TextRenderer]::MeasureText([string]$rb.Text, $script:Fonts.Strong).Width -le ($rb.Width - (Px 12))) ($rb.Text + ' does not fit its banner') }
+                foreach ($rb in $ui.RobotButtons) { & $expectL ([System.Windows.Forms.TextRenderer]::MeasureText([string]$rb.Text, $script:Fonts.Strong).Width -le ($rb.Width - (Px 14))) ($rb.Text + ' does not fit its banner') }
             }
             $script:Robot = 'Meteor'
             Set-Look $true

@@ -58,6 +58,9 @@ const S = {
   sup: { serial: false, usb: false },
 };
 
+// The robots' looks (look.js). If that file is missing, the app works on in its plain look.
+const look = globalThis.scourgeLook || { on: false, set() {}, robot() {}, ready() {} };
+
 const supported = () => S.sup.serial || S.sup.usb;
 // The Mac app says "click"; a touch screen taps.
 const tap = () => (window.matchMedia && matchMedia('(pointer: coarse)').matches ? 'tap' : 'click');
@@ -262,7 +265,7 @@ const robotLocked = () => S.busy || S.recording;
 
 function renderRobots() {
   el.robots.dataset.robot = S.robot;
-  document.documentElement.dataset.robot = S.robot; // look.css takes its colors from this
+  look.robot(S.robot);
   el.robots.dataset.off = String(robotLocked());
   for (const b of el.robotBtns) {
     const on = b.dataset.robot === S.robot;
@@ -931,15 +934,10 @@ signOutBtn.addEventListener('click', async () => {
   }
 });
 
-// Robot Themes: on unless this device switched it off. Off is styles.css alone.
-const LOOK_KEY = 'scourge-look';
+// Robot Themes: look.js does the work and remembers it; this is only its switch.
 const lookSwitch = $('look');
-function setLook(on) { document.documentElement.dataset.look = on ? 'on' : 'off'; lookSwitch.checked = on; }
-try { setLook(localStorage.getItem(LOOK_KEY) !== 'off'); } catch { setLook(true); }
-lookSwitch.addEventListener('change', () => {
-  setLook(lookSwitch.checked);
-  try { localStorage.setItem(LOOK_KEY, lookSwitch.checked ? 'on' : 'off'); } catch { /* back to on next time */ }
-});
+lookSwitch.checked = look.on;
+lookSwitch.addEventListener('change', () => look.set(lookSwitch.checked));
 
 async function start() {
   recorder.load();
@@ -952,6 +950,7 @@ async function start() {
   if (S.build) log(`Stored build: ${S.build.release.title || S.build.release.tag}`);
   await refreshLibrary();
   render();
+  look.ready(); // the page works from here on, so now the pictures
   loadLists();
   await checkForNew();
 }

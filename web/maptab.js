@@ -302,7 +302,7 @@ function syncMap() {
   pushData();
 }
 
-el.frame.addEventListener('load', () => { M.frameLoaded = true; pushData(); });
+el.frame.addEventListener('load', () => { M.frameLoaded = true; globalThis.scourgeLook?.map(); pushData(); });
 
 // The page reports its height so it grows with its content and the phone scrolls
 // one page, not a box inside a page. Only our own origin and our own frame count.

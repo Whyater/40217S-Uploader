@@ -1,5 +1,6 @@
 /* The robots' own look. Everything here hangs on data-look="on" on <html>, so switching it off leaves styles.css alone.
-   A picture that doesn't load leaves plain black behind it; nothing here is needed to use the app. */
+   Pictures and font wait for data-art, which look.js sets once the app works. One that doesn't load leaves plain black;
+   nothing here is needed to use the app. */
 @font-face {
   font-family: "Archivo";
   src: url("look/archivo.woff2") format("woff2");
@@ -10,7 +11,6 @@
 
 :root[data-look="on"] {
   color-scheme: dark;
-  --font: "Archivo", system-ui, Roboto, Arial, sans-serif;
   --window: #000;
   --text: #F3F4F6;
   --knock: #08090B;
@@ -22,6 +22,7 @@
   --field: rgba(0, 0, 0, 0.5);
   --log-bg: rgba(0, 0, 0, 0.5);
 }
+[data-look="on"][data-art="on"] { --font: "Archivo", system-ui, Roboto, Arial, sans-serif; }
 /* Meteor: cold iron and ice. */
 :root[data-look="on"][data-robot="Meteor"] {
   --accent: #A6DDF2;
@@ -86,13 +87,11 @@
   width: max(100%, 600px);
   height: 324px;
   transform: translateX(-50%);
-  background: var(--ground) center top / cover no-repeat;
-  opacity: 0.8;
+  background: var(--ground, none) center top / cover no-repeat;
 }
-[data-look="on"][data-robot="Fireball"] body::before { opacity: 0.42; }
-[data-look="on"][data-robot="Meteor"] { --ground: url("look/meteor-ground.jpg"); }
-[data-look="on"][data-robot="Chronos"] { --ground: url("look/chronos-ground.jpg"); }
-[data-look="on"][data-robot="Fireball"] { --ground: url("look/fireball-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Meteor"] { --ground: url("look/meteor-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Chronos"] { --ground: url("look/chronos-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Fireball"] { --ground: url("look/fireball-ground.jpg"); }
 
 /* Boxes: dark glass with the light on the top edge. */
 [data-look="on"] .panel, [data-look="on"] .map-card {
@@ -123,9 +122,7 @@
   align-items: flex-end;
   justify-content: center;
   border-radius: 0;
-  color: #fff;
   font-size: 15px;
-  font-weight: 600;
   font-stretch: 112%;
   isolation: isolate;
 }
@@ -134,16 +131,21 @@
   position: absolute;
   z-index: -1;
   inset: 0;
-  background: linear-gradient(transparent 52%, rgba(0, 0, 0, 0.78) 88%), var(--banner) center / cover no-repeat #000;
+  background: linear-gradient(transparent 52%, rgba(0, 0, 0, 0.78) 88%), var(--banner, none) center / cover no-repeat #000;
   filter: brightness(0.64) saturate(0.85);
   transition: filter 0.22s ease-out;
 }
-[data-look="on"] .robots [data-robot="Meteor"] { --banner: url("look/meteor.jpg"); }
-[data-look="on"] .robots [data-robot="Chronos"] { --banner: url("look/chronos.jpg"); }
-[data-look="on"] .robots [data-robot="Fireball"] { --banner: url("look/fireball.jpg"); }
-[data-look="on"] .robots .seg-btn[aria-checked="false"] { color: #C9CCD2; font-weight: 500; }
-[data-look="on"] .robots .seg-btn[aria-checked="true"] { font-weight: 700; }
-[data-look="on"] .robots .seg-btn[aria-checked="true"]::before { filter: none; }
+[data-look="on"][data-art="on"] .robots [data-robot="Meteor"] { --banner: url("look/meteor.jpg"); }
+[data-look="on"][data-art="on"] .robots [data-robot="Chronos"] { --banner: url("look/chronos.jpg"); }
+[data-look="on"][data-art="on"] .robots [data-robot="Fireball"] { --banner: url("look/fireball.jpg"); }
+[data-look="on"] .robots .seg-btn { color: #C9CCD2; font-weight: 500; }
+/* By the page's robot and not by aria-checked, so a remembered robot is lit before the app has started. */
+[data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"],
+[data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"],
+[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"] { color: #fff; font-weight: 700; }
+[data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"]::before,
+[data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"]::before,
+[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"]::before { filter: none; }
 [data-look="on"] .robots .seg-btn:focus-visible { outline-offset: -4px; }
 /* The thumb becomes the bar of light under the picked robot. */
 [data-look="on"] .robots .seg-thumb {
@@ -158,6 +160,10 @@
   box-shadow: none;
 }
 
+[data-look="on"][data-robot="Meteor"] .robots .seg-thumb { transform: none; }
+[data-look="on"][data-robot="Chronos"] .robots .seg-thumb { transform: translateX(100%); }
+[data-look="on"][data-robot="Fireball"] .robots .seg-thumb { transform: translateX(200%); }
+
 /* Type: the wide cut for what is read at arm's length, the plain cut for the rest. */
 [data-look="on"] .headline, [data-look="on"] .slots .slot-n, [data-look="on"] .dlg h2 { font-stretch: 118%; }
 [data-look="on"] #tabs .seg-btn { font-stretch: 112%; }
@@ -165,6 +171,7 @@
 [data-look="on"] #tabs { border-radius: 13px; box-shadow: inset 0 0 0 1px var(--sep); }
 [data-look="on"] #tabs .seg-thumb { border-radius: 11px; box-shadow: inset 0 1px 0 var(--edge); }
 
+[data-look="on"] .map-card iframe { color-scheme: dark; }
 [data-look="on"] select { border: 1px solid var(--sep); border-radius: 10px; box-shadow: none; }
 [data-look="on"] select option, [data-look="on"] select optgroup { background: var(--panel-top); color: var(--text); }
 [data-look="on"] #build-pick { font-size: 17px; font-weight: 600; font-stretch: 112%; min-height: calc(var(--hit) + 6px); }
@@ -190,6 +197,8 @@
 /* Off is flat and grey, so it can't be taken for a dim robot color. */
 [data-look="on"] .btn.prominent:disabled:not([data-working="true"]), [data-look="on"] #upload:disabled:not([data-working="true"]) { opacity: 1; background: #202226; color: #9599A1; box-shadow: none; }
 [data-look="on"] .spin { border-color: color-mix(in srgb, var(--on-fill) 30%, transparent); border-top-color: var(--on-fill); }
+
+[data-look="on"] .look-row input:checked::after { background: var(--on-fill); }
 
 /* A problem gets its own plate in every theme, so no picture or color can hide it. */
 [data-look="on"] .status[data-kind="bad"], [data-look="on"] .status[data-kind="warn"] {

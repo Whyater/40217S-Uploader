@@ -13,6 +13,8 @@ const SHELL = [
   './index.html',
   './app.js',
   './styles.css',
+  './look.css',
+  './look.js',
   './transport.js',
   './releases.js',
   './robots.js',
@@ -41,6 +43,17 @@ const SHELL = [
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
+];
+// The robots' pictures and font. Not fetched ahead (a device with the themes off never needs them): kept once the page
+// has asked for them. Without them the page is plainer and works the same.
+const LOOK = [
+  './look/archivo.woff2',
+  './look/meteor.jpg',
+  './look/chronos.jpg',
+  './look/fireball.jpg',
+  './look/meteor-ground.jpg',
+  './look/chronos-ground.jpg',
+  './look/fireball-ground.jpg',
 ];
 
 // A page of the app, not the sign-in page the server sends to a visitor with no session.
@@ -94,7 +107,7 @@ self.addEventListener('fetch', (event) => {
       const res = await fetch(req);
       // Keep a fresh copy of the app's own files for the next time there is no connection.
       const path = url.pathname === '/' ? './' : '.' + url.pathname;
-      if (SHELL.includes(path) && await looksLikeApp(req.url, res)) await shell.put(path, res.clone());
+      if ((SHELL.includes(path) || LOOK.includes(path)) && await looksLikeApp(req.url, res)) await shell.put(path, res.clone());
       return res;
     } catch (e) {
       const hit = await shell.match(req, { ignoreSearch: true });

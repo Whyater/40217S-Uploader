@@ -134,7 +134,7 @@ jobs:
             Write-Host '::error::Self-test exited non-zero'
             exit 1
           }
-          foreach ($needed in 'Route Map reader and math: OK', 'Route Map cloud data: OK', 'Route Map plans: OK', 'Route Map tab: OK', 'Robot picker: OK') {
+          foreach ($needed in 'Route Map reader and math: OK', 'Route Map cloud data: OK', 'Route Map plans: OK', 'Route Map tab: OK', 'Robot picker: OK', 'Robot themes: OK') {
             if ($out -notmatch [regex]::Escape($needed)) {
               Write-Host ('::error::Self-test output has no "' + $needed + '"')
               exit 1
@@ -156,6 +156,7 @@ jobs:
             ${{ runner.temp }}\uploader-window-builds.png
             ${{ runner.temp }}\uploader-window-chronos.png
             ${{ runner.temp }}\uploader-window-fireball.png
+            ${{ runner.temp }}\uploader-look-*.png
             ${{ runner.temp }}\uploader-picker.png
             ${{ runner.temp }}\uploader-keep-dialog.png
             ${{ runner.temp }}\uploader-older-dialog.png

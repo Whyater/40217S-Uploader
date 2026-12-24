@@ -1,0 +1,271 @@
+/* The robots' own look. Everything here hangs on data-look="on" on <html>, so switching it off leaves styles.css alone.
+   Pictures and font wait for data-art, which look.js sets once the app works. One that doesn't load leaves plain black;
+   nothing here is needed to use the app. */
+@font-face {
+  font-family: "Archivo";
+  src: url("look/archivo.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 100% 125%;
+  font-display: swap;
+  /* The font sits half a pixel high in its line; this puts capitals in the middle of a button. */
+  ascent-override: 89.2%;
+  descent-override: 19.6%;
+}
+
+:root[data-look="on"] {
+  color-scheme: dark;
+  --window: #000;
+  --text: #F3F4F6;
+  --knock: #08090B;
+  /* These four mean the same with every robot, so no robot changes them. */
+  --good: #3FD68B;
+  --warn: #FFD84A;
+  --bad: #FF5C74;
+  --idle: #858A94;
+  --field: rgba(0, 0, 0, 0.5);
+  --log-bg: rgba(0, 0, 0, 0.5);
+}
+[data-look="on"][data-art="on"] { --font: "Archivo", system-ui, Roboto, Arial, sans-serif; }
+/* Meteor: cold iron and ice. */
+:root[data-look="on"][data-robot="Meteor"] {
+  --accent: #A6DDF2;
+  --accent-fill: #BFE8F7;
+  --fill-top: #E4F6FD;
+  --fill-low: #9FD3E8;
+  --on-fill: #06151C;
+  --under: rgba(120, 200, 230, 0.22);
+  --panel: #0C1114;
+  --panel-top: #141C21;
+  --edge: rgba(178, 226, 246, 0.20);
+  --picked: rgba(178, 226, 246, 0.55);
+  --sep: rgba(178, 226, 246, 0.12);
+  --control: #1C262C;
+  --seg-bg: #0D1317;
+  --seg-thumb: #24313A;
+  --text-2: #9CADB6;
+}
+/* Chronos: purple on black. */
+:root[data-look="on"][data-robot="Chronos"] {
+  --accent: #BE96FF;
+  --accent-fill: #7A35EE;
+  --fill-top: #8F4CFF;
+  --fill-low: #6722D8;
+  --on-fill: #FFFFFF;
+  --under: rgba(122, 53, 238, 0.42);
+  --panel: #0B0713;
+  --panel-top: #140C22;
+  --edge: rgba(180, 130, 255, 0.24);
+  --picked: rgba(160, 100, 255, 0.75);
+  --sep: rgba(180, 130, 255, 0.15);
+  --control: #20143A;
+  --seg-bg: #0D0818;
+  --seg-thumb: #2E1C54;
+  --text-2: #A99DBE;
+}
+/* Fireball: fire. The button is orange with dark words, never red: red is for trouble. */
+:root[data-look="on"][data-robot="Fireball"] {
+  --accent: #FFA24A;
+  --accent-fill: #FF8A1E;
+  --fill-top: #FFB347;
+  --fill-low: #FA6A08;
+  --on-fill: #1D0A00;
+  --under: rgba(250, 106, 8, 0.34);
+  --panel: #110A07;
+  --panel-top: #1C110B;
+  --edge: rgba(255, 162, 90, 0.22);
+  --picked: rgba(255, 150, 60, 0.7);
+  --sep: rgba(255, 162, 90, 0.14);
+  --control: #2C1B12;
+  --seg-bg: #130B07;
+  --seg-thumb: #41261A;
+  --text-2: #BBA698;
+}
+
+/* Ground: black, with the picked robot's light coming up from below the page. */
+:root[data-look="on"] { background: #000; }
+[data-look="on"] body { background: none; }
+[data-look="on"] body::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  left: 50%;
+  bottom: 0;
+  width: max(100%, 600px);
+  height: 324px;
+  transform: translateX(-50%);
+  background: var(--ground, none) center top / cover no-repeat;
+}
+[data-look="on"][data-art="on"][data-robot="Meteor"] { --ground: url("look/meteor-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Chronos"] { --ground: url("look/chronos-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Fireball"] { --ground: url("look/fireball-ground.jpg"); }
+
+/* One rule for shapes: what you press or type in is a pill; what holds things is a box with the corner --box. Where one
+   sits close inside the other, its corner is the outer corner less the gap, so the two curves run side by side.
+   One step for space: 8px, and 12px from a box's edge to what it holds. */
+:root[data-look="on"] {
+  --box: 22px;
+  --panel-inset: 12px;
+  --panel-stack: 8px;
+  --section: 16px;
+  /* Whole pixels, so every box under a line of text starts on one. */
+  --line: 18px;
+  --line-small: 16px;
+}
+[data-look="on"] body { line-height: var(--line); }
+[data-look="on"] .callout, [data-look="on"] .caption, [data-look="on"] .hint, [data-look="on"] .status, [data-look="on"] .conn,
+[data-look="on"] .notice, [data-look="on"] .line, [data-look="on"] .disc { line-height: var(--line-small); }
+
+/* Boxes: dark glass with the light along the top edge. */
+[data-look="on"] .panel, [data-look="on"] .map-card, [data-look="on"] .dlg, [data-look="on"] .menu, [data-look="on"] .log {
+  border: 1px solid var(--sep);
+  border-radius: var(--box);
+}
+[data-look="on"] .panel, [data-look="on"] .map-card {
+  background: linear-gradient(var(--panel-top), var(--panel) 72%);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+[data-look="on"] .dlg, [data-look="on"] .menu { background: var(--panel-top); border-color: var(--edge); }
+[data-look="on"] .dlg { padding: 20px; }
+[data-look="on"] .log { padding: 12px 16px; }
+/* The menu's rows are pills, so its own corner is theirs plus its padding. */
+[data-look="on"] .menu { padding: 4px; border-radius: calc(var(--hit) / 2 + 5px); }
+[data-look="on"] .menu-item { padding: 0 14px; border-radius: 999px; }
+[data-look="on"] .build-text { gap: 8px; }
+
+/* The three robots: three buttons of one width on one ground. The picture lies in the middle and fades out before it
+   reaches an edge; the bar of light belongs to its own button. */
+[data-look="on"] .robots {
+  grid-template-columns: repeat(3, calc((100% - 12px) / 3)); /* for browsers without round() */
+  grid-template-columns: repeat(3, round(down, (100% - 12px) / 3, 2px));
+  justify-content: space-between;
+  gap: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+[data-look="on"] .robots .seg-btn {
+  height: 108px;
+  padding: 0 0 16px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  border-radius: calc(var(--box) - var(--panel-inset));
+  background: #000;
+  box-shadow: inset 0 0 0 1px var(--sep);
+  color: #C9CCD2;
+  font-size: 15px;
+  font-stretch: 112%;
+  isolation: isolate;
+}
+[data-look="on"] .robots .seg-btn::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 1px;
+  background: var(--banner, none) center / cover no-repeat;
+  -webkit-mask: linear-gradient(90deg, transparent 2%, #000 26%, #000 74%, transparent 98%), linear-gradient(transparent 1%, #000 24%, #000 58%, transparent 86%);
+  -webkit-mask-composite: source-in;
+  mask: linear-gradient(90deg, transparent 2%, #000 26%, #000 74%, transparent 98%), linear-gradient(transparent 1%, #000 24%, #000 58%, transparent 86%);
+  mask-composite: intersect;
+  filter: brightness(0.64) saturate(0.85);
+  transition: filter 0.22s ease-out;
+}
+[data-look="on"] .robots .seg-btn::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 7px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  opacity: 0;
+  transition: opacity 0.22s ease-out;
+}
+[data-look="on"] .robots .seg-thumb { display: none; }
+[data-look="on"][data-art="on"] .robots [data-robot="Meteor"] { --banner: url("look/meteor.jpg"); }
+[data-look="on"][data-art="on"] .robots [data-robot="Chronos"] { --banner: url("look/chronos.jpg"); }
+[data-look="on"][data-art="on"] .robots [data-robot="Fireball"] { --banner: url("look/fireball.jpg"); }
+/* By the page's robot and not by aria-checked, so a remembered robot is lit before the app has started. */
+[data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"],
+[data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"],
+[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"] { color: #fff; font-weight: 700; box-shadow: inset 0 0 0 1px var(--picked); }
+[data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"]::before,
+[data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"]::before,
+[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"]::before { filter: none; }
+[data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"]::after,
+[data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"]::after,
+[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"]::after { opacity: 1; }
+[data-look="on"] .robots .seg-btn:active:not(:disabled)::before { filter: brightness(0.85); }
+
+/* Type: the wide cut for what is read at arm's length, the plain cut for the rest. */
+[data-look="on"] .headline, [data-look="on"] .slots .slot-n, [data-look="on"] .dlg h2 { font-stretch: 118%; }
+[data-look="on"] .dlg h2 { margin: 0; line-height: 1.3; }
+
+/* Pills: the tabs in their track, the build menu, every button, every field. */
+[data-look="on"] #tabs { padding: 3px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--sep); }
+[data-look="on"] #tabs .seg-thumb { top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 999px; box-shadow: inset 0 0 0 1px var(--edge); }
+[data-look="on"] #tabs .seg-btn { border-radius: 999px; font-stretch: 112%; }
+[data-look="on"] #tabs .seg-btn[aria-selected="false"] { color: var(--text-2); }
+[data-look="on"] select, [data-look="on"] input[type="text"], [data-look="on"] .btn { border: 1px solid var(--sep); border-radius: 999px; box-shadow: none; }
+/* Darker can't be seen on a dark button, so a press lights it. */
+[data-look="on"] .btn:active:not(:disabled):not(.prominent) { filter: brightness(1.45); }
+[data-look="on"] select { padding: 0 36px 0 16px; background-position: right 15px center; }
+[data-look="on"] input[type="text"] { padding: 0 16px; }
+[data-look="on"] select option, [data-look="on"] select optgroup { background: var(--panel-top); color: var(--text); }
+[data-look="on"] #build-pick { font-size: 15px; font-weight: 600; font-stretch: 112%; }
+[data-look="on"] .map-card iframe { color-scheme: dark; }
+
+/* The slots read like lines on a cluster. */
+[data-look="on"] .slots { gap: 0; }
+[data-look="on"] .slots li { padding: 8px 0; border-top: 1px solid var(--sep); }
+[data-look="on"] .slots li:first-child { border-top: 0; padding-top: 2px; }
+[data-look="on"] .slots li:last-child { padding-bottom: 2px; }
+[data-look="on"] .slots .slot-n { width: 4.2em; color: var(--accent); }
+[data-look="on"] .slots li[data-present="false"] .slot-n { color: inherit; }
+
+[data-look="on"] .btn.prominent {
+  margin-top: 0;
+  border: 0;
+  background: linear-gradient(var(--fill-top), var(--accent-fill) 45%, var(--fill-low));
+  color: var(--on-fill);
+  font-weight: 700;
+  font-stretch: 116%;
+}
+[data-look="on"] #upload { min-height: calc(var(--hit) + 12px); font-size: 17px; box-shadow: 0 12px 30px -6px var(--under); }
+/* Off is flat and grey, so it can't be taken for a dim robot color. */
+[data-look="on"] .btn.prominent:disabled:not([data-working="true"]), [data-look="on"] #upload:disabled:not([data-working="true"]) { opacity: 1; background: #202226; color: #9599A1; box-shadow: none; }
+[data-look="on"] .spin { border-color: color-mix(in srgb, var(--on-fill) 30%, transparent); border-top-color: var(--on-fill); }
+[data-look="on"] .look-row input:checked::after { background: var(--on-fill); }
+
+/* Dot, icons and arrows share one 14px column, so all the words after them start on one line. */
+[data-look="on"] .conn .dot { margin: 0 3px; }
+[data-look="on"] .disc summary { gap: 8px; }
+[data-look="on"] .disc summary::before { margin: 0 4px 0 3px; }
+
+/* A problem gets its own plate in every theme, so no picture or color can hide it. */
+[data-look="on"] .status[data-kind="bad"], [data-look="on"] .status[data-kind="warn"] {
+  padding: 12px 16px 12px 12px;
+  border-radius: var(--box);
+  color: #fff;
+}
+[data-look="on"] .status[data-kind="bad"] { background: #3A0A14; box-shadow: inset 0 0 0 1px #A32A40; }
+[data-look="on"] .status[data-kind="warn"] { background: #2B2406; box-shadow: inset 0 0 0 1px #8A7415; }
+
+[data-look="on"] ::selection { background: var(--accent-fill); color: var(--on-fill); }
+[data-look="on"] * { scrollbar-color: var(--control) transparent; }
+
+@media (pointer: coarse) {
+  :root[data-look="on"] { --line: 20px; --line-small: 18px; }
+  [data-look="on"] #build-pick { font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-look="on"] .robots .seg-btn::before, [data-look="on"] .robots .seg-btn::after { transition: none; }
+}
+@media (max-width: 359px) {
+  /* The build number must stay readable on the smallest phones. */
+  [data-look="on"] #build-pick { font-size: 14px; font-stretch: 100%; padding-left: 14px; }
+  [data-look="on"] .robots .seg-btn { font-size: 14px; font-stretch: 104%; }
+}

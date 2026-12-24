@@ -304,6 +304,24 @@ input:focus-visible { outline-offset: 0; }
 }
 #copy-log { align-self: flex-end; }
 
+/* The on/off switch for look.css. */
+.look-row { align-self: stretch; display: flex; align-items: center; justify-content: space-between; min-height: var(--hit); cursor: pointer; }
+.look-row input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 28px;
+  margin: 0;
+  border-radius: 14px;
+  background: var(--idle);
+  cursor: pointer;
+}
+.look-row input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+.look-row input:checked { background: var(--accent-fill); }
+.look-row input:checked::after { transform: translateX(18px); }
+
 /* Tabs: a segmented control, like the system one */
 .view { display: flex; flex-direction: column; gap: var(--section); }
 .view:not([hidden]) { animation: viewin 0.18s ease-out; }
@@ -501,7 +519,7 @@ input:focus-visible { outline-offset: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .status.enter, .spin, .view:not([hidden]) { animation: none; }
-  .disc summary::before, .seg-thumb { transition: none; }
+  .disc summary::before, .seg-thumb, .look-row input::after { transition: none; }
 }
 
 /* Build picker and slot list */

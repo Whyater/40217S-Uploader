@@ -87,6 +87,8 @@ There is code for three robots: **Meteor** (the first robot, picked until you ch
 
 Meteor has slots 1 to 4 and the **Robot tests** section. Chronos and Fireball have slots 1 and 2. The Route Map shows Meteor's routes whichever robot is picked. A robot with nothing published yet says so, and has nothing to upload.
 
+Each robot has its own look: a picture on its button and its own colors through the whole app, so it is plain to see which robot you are about to upload to. To go back to the plain look, open **Details** (**Show details** on Windows) and switch **Robot Themes** off. Everything works the same either way, and each device remembers the switch. The pictures are in `web/look`; after changing one, run `node scripts/embed-look.mjs`, which copies them into the Windows app, and raise `$script:UploaderVersion` in `ScourgeUploader.ps1` first: without a new version no computer updates.
+
 ### Pick a build
 
 Every push to the robot code publishes a build, so one work session can make several in a row. The last build of a session is a **full build**. The Windows, Mac and web apps keep these builds of the picked robot on the device:

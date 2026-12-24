@@ -2,6 +2,7 @@
 // started, when pictures are fetched, and that switching it off leaves nothing of it behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -204,4 +205,10 @@ test('the offline copy has the look, and pictures stay small', () => {
 
 test('the partner page never gets a robot theme', () => {
   assert.doesNotMatch(read('partner.html') + read('partner.js'), /look\.(js|css)|data-look/);
+});
+
+test("the Windows app carries the same pictures, and its manifest fits", () => {
+  const script = fileURLToPath(new URL('../../scripts/embed-look.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
 });

@@ -12159,6 +12159,16 @@ if ($SelfTest) {
             }
             Set-DetailsVisible $false
             & $shootR 'uploader-window-chronos.png' 'Chronos'
+            # The same window with its build in the robot's look; it must say and allow the same.
+            $saidR = $ui.Status.Text + '|' + $ui.UploadButton.Enabled + '|' + $ui.BuildBox.SelectedIndex + '|' + (& $rowText)
+            Set-Look $true
+            & $shootR 'uploader-look-build.png' 'Chronos theme with a build'
+            & $expectR (($ui.Status.Text + '|' + $ui.UploadButton.Enabled + '|' + $ui.BuildBox.SelectedIndex + '|' + (& $rowText)) -ceq $saidR) 'a look should change nothing the window says or allows'
+            # Another robot picked while a look is on takes that robot's look along.
+            & $press 'Fireball'; [void](& $take 'check')
+            & $expectR (($script:Robot -ceq 'Fireball') -and ($script:Colors.Fill -eq (Get-LookColors 'Fireball').Fill)) 'picking Fireball should bring its look'
+            & $press 'Chronos'; [void](& $take 'check')
+            Set-Look $false
 
             # The longest robot name, with nothing published: no name cut short, and a picture of it.
             & $press 'Fireball'

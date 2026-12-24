@@ -4208,6 +4208,80 @@ function Update-StatusLook {
     if ($st.Padding -ne $pad) { $st.Padding = $pad; Update-Layout }
 }
 
+# Windows draws the frame and arrow of a drop-down and the empty end of a list's column heads itself, always
+# light. While a look is on, this paints over them right after Windows has. Without it they are just light.
+$script:Overpaints = @{}
+function Initialize-Overpaint {
+    if ('Scourge.Overpaint' -as [type]) { return }
+    Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -TypeDefinition @'
+namespace Scourge {
+    public class Overpaint : System.Windows.Forms.NativeWindow {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr window, int message, System.IntPtr w, System.IntPtr l);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetClientRect(System.IntPtr window, out Box box);
+        struct Box { public int Left, Top, Right, Bottom; }
+        public System.Drawing.Color Fill, Edge, Ink;
+        // A drop-down has From = -1. A list's heads: the empty end starts at From.
+        public int From = -1;
+        public int Arrow = 17;
+        protected override void WndProc(ref System.Windows.Forms.Message m) {
+            base.WndProc(ref m);
+            if (m.Msg != 0x000F && m.Msg != 0x0317 && m.Msg != 0x0318) return;
+            try {
+                Box b;
+                if (!GetClientRect(Handle, out b)) return;
+                using (System.Drawing.Graphics g = m.Msg == 0x000F ? System.Drawing.Graphics.FromHwnd(Handle) : System.Drawing.Graphics.FromHdc(m.WParam))
+                using (System.Drawing.SolidBrush fill = new System.Drawing.SolidBrush(Fill))
+                using (System.Drawing.Pen edge = new System.Drawing.Pen(Edge)) {
+                    if (From >= 0) {
+                        if (b.Right > From) { g.FillRectangle(fill, From, 0, b.Right - From, b.Bottom); g.DrawLine(edge, From, b.Bottom - 1, b.Right, b.Bottom - 1); }
+                        return;
+                    }
+                    g.FillRectangle(fill, b.Right - Arrow - 2, 1, Arrow + 1, b.Bottom - 2);
+                    g.DrawRectangle(edge, 0, 0, b.Right - 1, b.Bottom - 1);
+                    using (System.Drawing.Pen inner = new System.Drawing.Pen(Fill)) { g.DrawRectangle(inner, 1, 1, b.Right - 3, b.Bottom - 3); }
+                    using (System.Drawing.Pen ink = new System.Drawing.Pen(Ink, Arrow / 11f)) {
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        float x = b.Right - Arrow / 2f - 3, y = b.Bottom / 2f, k = Arrow / 4.5f;
+                        g.DrawLines(ink, new System.Drawing.PointF[] { new System.Drawing.PointF(x - k, y - k / 2), new System.Drawing.PointF(x, y + k / 2), new System.Drawing.PointF(x + k, y - k / 2) });
+                    }
+                }
+            } catch { }
+        }
+    }
+}
+'@
+}
+
+function Set-Overpaint {
+    param($Control)
+    try {
+        $key = [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Control)
+        $op = $script:Overpaints[$key]
+        if (-not $script:LookOn) {
+            if ($null -ne $op) { $op.ReleaseHandle(); $script:Overpaints.Remove($key) }
+            return
+        }
+        if (-not $Control.IsHandleCreated) { return }
+        Initialize-Overpaint
+        $handle = $Control.Handle
+        $isList = ($Control -is [System.Windows.Forms.ListView])
+        # LVM_GETHEADER: the column heads are a window of their own.
+        if ($isList) { $handle = [Scourge.Overpaint]::SendMessage($handle, 0x101F, [IntPtr]::Zero, [IntPtr]::Zero) }
+        if ($null -eq $op) { $op = New-Object Scourge.Overpaint; $script:Overpaints[$key] = $op }
+        $op.Fill = $script:Colors.Control
+        $op.Edge = $script:Colors.Line
+        if (-not $isList) { $op.Edge = $script:Colors.Border }
+        $op.Ink = $script:Colors.Muted
+        $op.Arrow = [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+        if ($isList) { $sum = 0; foreach ($col in $Control.Columns) { $sum += $col.Width }; $op.From = $sum }
+        if ($op.Handle -ne $handle) {
+            if ($op.Handle -ne [IntPtr]::Zero) { $op.ReleaseHandle() }
+            $op.AssignHandle($handle)
+        }
+        $Control.Invalidate($true)
+    } catch { }
+}
+
 # Recolors one control: whatever color it has now is looked up in the old palette and becomes the new
 # palette's color of the same name. Labels that change color while the app runs (a status, a miss) keep their meaning.
 function Update-ControlLook {
@@ -4245,12 +4319,14 @@ function Update-ControlLook {
     } elseif ($Control -is [System.Windows.Forms.ComboBox]) {
         Set-FieldLook $Control
         if ($script:LookOn) { $Control.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat } else { $Control.FlatStyle = [System.Windows.Forms.FlatStyle]::Standard }
+        Set-Overpaint $Control
     } elseif ($Control -is [System.Windows.Forms.ListView]) {
         $Control.OwnerDraw = $script:LookOn
         $Control.BackColor = $c.Back
         $Control.ForeColor = $c.Text
         foreach ($it in $Control.Items) { foreach ($sub in $it.SubItems) { $sub.ForeColor = & $swap $sub.ForeColor @('Text', 'Muted', 'Good', 'Warn', 'Bad'); $sub.BackColor = $c.Back } }
         Set-DarkFrame $Control $script:LookOn
+        Set-Overpaint $Control
     } elseif ($Control -is [System.Windows.Forms.Label]) {
         $Control.ForeColor = & $swap $Control.ForeColor @('Text', 'Muted', 'Accent', 'Good', 'Warn', 'Bad', 'Idle')
         if ($Control.BackColor.A -eq 255) { $Control.BackColor = & $swap $Control.BackColor @('Line') }
@@ -4579,6 +4655,7 @@ function New-MainForm {
     $ui.BuildBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $ui.BuildBox.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawVariable
     $ui.BuildBox.IntegralHeight = $false
+    $ui.BuildBox.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
     $ui.BuildBox.Visible = $false
     # The closed box cuts a long note or name short; hovering it shows the picked build's whole row.
     $ui.BuildTip = New-Object System.Windows.Forms.ToolTip
@@ -5021,7 +5098,7 @@ function New-MapListView {
     $lv.Add_DrawColumnHeader({ param($s, $e) try { Show-ListHead $e } catch { $e.DrawDefault = $true } })
     $lv.Add_DrawItem({ param($s, $e) $e.DrawDefault = $true })
     $lv.Add_DrawSubItem({ param($s, $e) $e.DrawDefault = $true })
-    $lv.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-DarkFrame $s $true } })
+    $lv.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-DarkFrame $s $true; Set-Overpaint $s } })
     $lv.OwnerDraw = $script:LookOn
     for ($i = 0; $i -lt $Columns.Length; $i++) { [void]$lv.Columns.Add($Columns[$i], $Widths[$i]) }
     Set-DoubleBuffered $lv
@@ -5058,6 +5135,7 @@ function New-RouteMapControls {
     # Route picker and side: AWP or a taught route, Left or Right.
     $ui.MapRouteBox = New-Object System.Windows.Forms.ComboBox
     $ui.MapRouteBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $ui.MapRouteBox.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
     $ui.MapSideL = New-FlatButton 'Left' 0 0 10 10 $false
     $ui.MapSideL.Tag = 'segment'
     $ui.MapSideR = New-FlatButton 'Right' 0 0 10 10 $false
@@ -12198,12 +12276,14 @@ if ($SelfTest) {
             Set-DetailsVisible $true
             Set-Status 'Ready to upload.' 'success'
             Update-Layout
+            # The hidden map view keeps the last places it was given, so it is laid out the same way before both looks.
+            Set-View 'map' -NoLoad; Set-View 'upload'
             & $expectL ((-not $script:LookOn) -and ($script:Colors.Back.ToArgb() -eq [System.Drawing.Color]::White.ToArgb())) 'the window should be built plain'
             & $expectL ((& $ownVisible $ui.LookSwitch) -and ($ui.LookSwitch.Text -ceq 'Robot Themes') -and ($ui.LookSwitch.Top -ge $ui.Log.Bottom)) 'the switch should be in Details, under the log'
             $plainFacts = & $facts
             $plainSize = $script:UploadLayoutSize
             $plainPixels = ''
-            if ($env:SCOURGE_SCREENSHOT) { $b = & $bitmap; $plainPixels = & $pixels $b; $b.Dispose() }
+            if ($env:SCOURGE_SCREENSHOT) { $plainShot = & $bitmap; $plainPixels = & $pixels $plainShot }
             Set-DetailsVisible $false
             & $expectL (-not (& $ownVisible $ui.LookSwitch)) 'with Details closed the switch should not show'
             $closedSize = $script:UploadLayoutSize
@@ -12305,6 +12385,7 @@ if ($SelfTest) {
             Update-RobotButtons
             Set-Status 'Ready to upload.' 'success'
             Set-DetailsVisible $true
+            Set-View 'map' -NoLoad; Set-View 'upload'
             foreach ($k in @($script:PlainColors.Keys)) { & $expectL ($script:Colors[$k] -eq $script:PlainColors[$k]) ('switched off, ' + $k + ' is not the plain color') }
             $offFacts = & $facts
             if ($offFacts -cne $plainFacts) {
@@ -12315,7 +12396,17 @@ if ($SelfTest) {
             & $expectL ($script:UploadLayoutSize -eq $plainSize) 'switched off, the window has another size'
             if ($env:SCOURGE_SCREENSHOT) {
                 $b = & $bitmap
-                & $expectL ((& $pixels $b) -ceq $plainPixels) 'switched off, the window does not look the same as before'
+                $where = ''
+                if ((& $pixels $b) -cne $plainPixels) {
+                    $x0 = 99999; $y0 = 99999; $x1 = -1; $y1 = -1
+                    for ($py = 0; $py -lt [math]::Min($b.Height, $plainShot.Height); $py++) { for ($px = 0; $px -lt [math]::Min($b.Width, $plainShot.Width); $px++) {
+                        if ($b.GetPixel($px, $py) -ne $plainShot.GetPixel($px, $py)) { if ($px -lt $x0) { $x0 = $px }; if ($px -gt $x1) { $x1 = $px }; if ($py -lt $y0) { $y0 = $py }; if ($py -gt $y1) { $y1 = $py } }
+                    } }
+                    $where = '' + $b.Size + ' against ' + $plainShot.Size + ', from ' + $x0 + ',' + $y0 + ' to ' + $x1 + ',' + $y1
+                }
+                & $expectL (-not $where) ('switched off, the window does not look the same as before: ' + $where)
+                $plainShot.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-look-before.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+                $plainShot.Dispose()
                 $b.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-look-off.png'), [System.Drawing.Imaging.ImageFormat]::Png)
                 $b.Dispose()
             }

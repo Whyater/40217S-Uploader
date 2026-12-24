@@ -11526,11 +11526,16 @@ if ($SelfTest) {
                 }
                 $lv.Items[0].Selected = $true
             }
+            # The same words around the lists each time, so they get the same places.
+            $words = @($script:Ui.MapCloudNote.Text, $script:Ui.MapRunSummary.Text, $script:Ui.MapRejected.Text)
+            $script:Ui.MapCloudNote.Text = ''; $script:Ui.MapRunSummary.Text = 'No run recorded yet.'; $script:Ui.MapRejected.Text = ''
+            Update-MapLayout
             $testForm.Show(); [System.Windows.Forms.Application]::DoEvents(); $testForm.Refresh()
             $b = New-Object System.Drawing.Bitmap $testForm.Width, $testForm.Height
             $testForm.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $testForm.Width, $testForm.Height))
             $testForm.Hide()
             foreach ($lv in @($script:Ui.MapList, $script:Ui.MapTable)) { $lv.Items.Clear() }
+            $script:Ui.MapCloudNote.Text = $words[0]; $script:Ui.MapRunSummary.Text = $words[1]; $script:Ui.MapRejected.Text = $words[2]
             Set-View 'upload'
             $script:MapFilling = $false
             return $b
@@ -12611,6 +12616,11 @@ if ($SelfTest) {
             # open, plain and with the look: the switch has to be in view, and the top a scroll away.
             if ($env:SCOURGE_SCREENSHOT) {
                 $savedLinksL = $script:KeepLinksShown
+                # What a start with a build really says: two lines of status, and the line that names the slots.
+                Set-Status 'Ready. Plug USB into the controller, or the brain as a backup, then click Upload to robot.' 'info'
+                $savedHintL = $script:SlotHintShown; $savedHintTextL = $ui.SlotHint.Text; $savedMetaL = $ui.BuildMeta.Text
+                $script:SlotHintShown = $true; $ui.SlotHint.Text = 'Ready to upload Build 925 to slots 1, 2, 3, and 4.'
+                $ui.BuildMeta.Text = "Commit ad50dc5`r`nBuilt Dec 16, 2026 1:51 PM"
                 $testForm.Show()
                 foreach ($screen in @(@(768, 1.0), @(1080, 1.25), @(1080, 1.5))) {
                     foreach ($themed in @($false, $true)) {
@@ -12649,6 +12659,8 @@ if ($SelfTest) {
                 }
                 $script:Scale = $savedScaleL; $script:WindowRoom = 0
                 $script:BuildPickerShown = $savedPickerL; $script:KeepLinksShown = $savedLinksL
+                $script:SlotHintShown = $savedHintL; $ui.SlotHint.Text = $savedHintTextL; $ui.BuildMeta.Text = $savedMetaL
+                Set-Status 'Ready to upload.' 'success'
                 Set-Look $true
                 # The ground is drawn again when the window changes its height.
                 $script:Redrawn = 0

@@ -120,7 +120,7 @@ $script:OtherModes = @{
 # The robot picked in the Robot code section (robot.json). Everything on the Upload view follows it;
 # the Route Map is always Meteor's.
 $script:Robot = 'Meteor'
-$script:UploaderVersion = '2.14.0'
+$script:UploaderVersion = '2.15.0'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
@@ -140,6 +140,10 @@ $script:PollSeconds = 5        # how often to check for a plugged-in brain while
 $script:UploadTimeoutSec = 600 # wireless uploads through a controller can take minutes
 $script:LinkWaitSec = 30       # how long to wait for the controller's radio link between slots
 $script:ResultsUrl = $script:RelayBase + '/results'
+# The web uploader with its Practice tab showing. The browser signs in with the team password by itself; this app's
+# session token is never put in an address.
+$script:PracticeUrl = $script:RelayBase + '/?tab=practice'
+$script:OpenAddress = { param($Address) Start-Process $Address } # -SelfTest puts its own here
 
 # ---------------------------------------------------------------------------
 # Shared code. These functions are used in two places:
@@ -4708,12 +4712,15 @@ function New-MainForm {
     $ui.HeaderSub = New-Label '40217S robot code' 0 0 10 10 $f.Sub $c.Muted
     $ui.Header.Controls.AddRange(@($ui.HeaderTitle, $ui.HeaderSub))
     $ui.HeaderLine = New-Line 0 0 10
-    # View switch, right side of the header: Upload and Route Map.
+    # View switch, right side of the header: Upload and Route Map. Practice stands apart from them: it opens the
+    # browser (the arrow says so), where game controllers are known to work, and nothing in this window changes.
     $ui.SegUpload = New-FlatButton 'Upload' 0 0 10 10 $false
     $ui.SegMap = New-FlatButton 'Route Map' 0 0 10 10 $false
     $ui.SegUpload.Tag = 'segment'
     $ui.SegMap.Tag = 'segment'
-    $ui.Header.Controls.AddRange(@($ui.SegUpload, $ui.SegMap))
+    $ui.PracticeButton = New-FlatButton ('Practice ' + [char]0x2197) 0 0 10 10 $false
+    $ui.PracticeButton.AccessibleName = 'Practice, opens in your browser'
+    $ui.Header.Controls.AddRange(@($ui.SegUpload, $ui.SegMap, $ui.PracticeButton))
     $form.Controls.AddRange(@($ui.Header, $ui.HeaderLine))
 
     # Robot code section
@@ -4743,6 +4750,7 @@ function New-MainForm {
     $ui.BuildBox.Visible = $false
     # The closed box cuts a long note or name short; hovering it shows the picked build's whole row.
     $ui.BuildTip = New-Object System.Windows.Forms.ToolTip
+    $ui.BuildTip.SetToolTip($ui.PracticeButton, 'Open the driving simulator in your browser. Sign in there once with the team password.')
     $ui.BuildMeta = New-Label '' 0 0 10 10 $f.Small $c.Muted
     $ui.BuildMeta.AutoEllipsis = $false
     # Keep, rename, or stop keeping the picked build. Only the ones that apply show.
@@ -4909,6 +4917,7 @@ function New-MainForm {
     $ui.PasswordLink.Add_LinkClicked({ Invoke-Safe { Switch-TeamPassword } })
     $ui.SegUpload.Add_Click({ Invoke-Safe { Set-View 'upload' } })
     $ui.SegMap.Add_Click({ Invoke-Safe { Set-View 'map' } })
+    $ui.PracticeButton.Add_Click({ Invoke-Safe { Open-Practice } })
     $ui.MapWholeButton.Add_Click({ Invoke-Safe { Switch-MapWhole } })
     $ui.MapRefresh.Add_LinkClicked({ Invoke-Safe { Start-MapRefresh } })
     $ui.MapRouteBox.Add_SelectedIndexChanged({ Invoke-Safe { Select-CloudRoute } })
@@ -5443,18 +5452,28 @@ function Update-ViewButtons {
     $ui.MapSideR.Enabled = $sideFree -and ($only -cne 'L')
 }
 
-# The two view buttons sit at the right end of the header, joined edge to edge.
+# Opens the practice simulator in the browser. It touches nothing here, so it may be opened in the middle of a job.
+function Open-Practice {
+    try { & $script:OpenAddress $script:PracticeUrl } catch {
+        Add-LogText ('Could not open the browser: ' + $_.Exception.Message)
+        if (-not $script:Busy) { Set-Status ('Could not open the browser. Open ' + $script:PracticeUrl + ' yourself.') 'error' }
+    }
+}
+
+# The two view buttons sit in the header, joined edge to edge, with Practice to the right of them at the header's end.
 function Set-ViewButtonBounds {
     param([int]$W, [int]$M)
     $ui = $script:Ui
     $segW = Px 88
     $segH = Px 30
     $segY = Px 21
-    $ui.SegMap.SetBounds(($W - $M - $segW), $segY, $segW, $segH)
-    # Joined when plain; two pills side by side with a look on.
+    # Joined when plain; pills side by side with a look on, a little narrower so the title keeps its room.
     $apart = -1
-    if ($script:LookOn) { $apart = Px 6 }
-    $ui.SegUpload.SetBounds(($W - $M - 2 * $segW - $apart), $segY, $segW, $segH)
+    if ($script:LookOn) { $apart = Px 6; $segW = Px 82 }
+    $practiceW = Px 82
+    $ui.PracticeButton.SetBounds(($W - $M - $practiceW), $segY, $practiceW, $segH)
+    $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - $segW), $segY, $segW, $segH)
+    $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - $segW), $segY, $segW, $segH)
 }
 
 # The three robot buttons, joined edge to edge at the right end of the Robot code heading, the same size
@@ -12210,7 +12229,27 @@ if ($SelfTest) {
                 $rbs = $ui.RobotButtons
                 & $expectR (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Left -ge $ui.CodeLabel.Right) -and ($rbs[2].Right -eq $ui.GetButton.Right) -and ($rbs[2].Bottom -lt $ui.GetButton.Top) -and ($rbs[2].Bottom -lt $ui.BuildBox.Top)) ('at ' + $sc + 'x the robot buttons sit wrong: ' + $rbs[0].Bounds + ' to ' + $rbs[2].Bounds + ', button ' + $ui.GetButton.Bounds)
                 & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Size -eq $ui.SegUpload.Size)) ('at ' + $sc + 'x the robot buttons should be joined and as big as the view buttons')
+                & $expectR (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ('plain' + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleB
+                & $expectR (($ui.HeaderTitle.Left + $titleW) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
+                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR ($need -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
             }
+            # Practice opens the browser at the web uploader's own tab, with no token in the address, also in the middle of a job.
+            $openWas = $script:OpenAddress
+            $busyWas = $script:Busy
+            $viewWas = $script:View
+            try {
+                $script:Opened = @()
+                $script:OpenAddress = { param($Address) $script:Opened += $Address }
+                $script:Busy = $true
+                Open-Practice
+                & $expectR ((($script:Opened -join '|') -ceq 'https://scourge-results.scourge.workers.dev/?tab=practice') -and ($script:View -ceq $viewWas)) ('Practice opened: ' + ($script:Opened -join '|'))
+                $script:Busy = $false
+                $script:OpenAddress = { param($Address) throw 'no browser' }
+                Open-Practice
+                & $expectR ($ui.Status.Text -like 'Could not open the browser. Open https://*') ('with no browser Practice should say so, got: ' + $ui.Status.Text)
+            } finally { $script:OpenAddress = $openWas; $script:Busy = $busyWas }
+            Set-Status 'x' 'info'
             $script:Scale = $savedScaleB
             Update-Layout
             & $expectR (($ui.RobotButtons[0].TabStop) -and ($ui.RobotButtons[2].TabIndex -lt $ui.BuildBox.TabIndex) -and ($ui.RobotButtons[0].TabIndex -lt $ui.RobotButtons[1].TabIndex)) 'the robot buttons should be reached with Tab, before the drop-down'
@@ -12550,6 +12589,10 @@ if ($SelfTest) {
                     & $expectL (($rbs[0].Width -eq $rbs[1].Width) -and ($rbs[1].Width -eq $rbs[2].Width) -and ($gap1 -eq $gap2) -and ($gap1 -ge (Px 5))) ($who + ' at ' + $sc + 'x: the robot buttons should be one width with one gap, got ' + $rbs[0].Bounds + $rbs[1].Bounds + $rbs[2].Bounds)
                     & $expectL (($rbs[0].Left -eq $ui.UploadButton.Left) -and ($rbs[2].Right -eq $ui.UploadButton.Right)) ($who + ' at ' + $sc + 'x: the robot buttons should line up with the upload button')
                     & $expectL (($ui.SegMap.Left - $ui.SegUpload.Right) -eq (Px 6)) ($who + ' at ' + $sc + 'x: Upload and Route Map should stand apart')
+                    & $expectL (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ($who + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                    $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleL
+                    & $expectL (($ui.HeaderTitle.Left + $titleW) -le $ui.SegUpload.Left) ($who + ' at ' + $sc + 'x: the title runs into the Upload button')
+                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL ($need -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
                     & $expectL (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Bottom -lt $ui.GetButton.Top) -and ($rbs[0].Bottom -lt $ui.BuildTitle.Top)) ($who + ' at ' + $sc + 'x: the banners touch what is around them')
                 }
                 $script:Scale = $savedScaleL

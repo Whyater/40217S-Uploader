@@ -11620,12 +11620,14 @@ if ($SelfTest) {
                 $testForm.Refresh()
                 $bmp = New-Object System.Drawing.Bitmap $testForm.Width, $testForm.Height
                 $testForm.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle 0, 0, $testForm.Width, $testForm.Height))
-                $bg = [System.Drawing.Graphics]::FromImage($bmp)
-                $origin = $testForm.PointToScreen((New-Object System.Drawing.Point(0, 0)))
-                $box = $ui.BuildBox
-                $editRect = New-Object System.Drawing.Rectangle(($origin.X - $testForm.Left + $box.Left + 3), ($origin.Y - $testForm.Top + $box.Top + 3), ($box.Width - 6 - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth), ($box.Height - 6))
-                Show-BuildPickerItem $box (New-Object System.Windows.Forms.DrawItemEventArgs($bg, $box.Font, $editRect, $box.SelectedIndex, ([System.Windows.Forms.DrawItemState]::ComboBoxEdit)))
-                $bg.Dispose()
+                if (& $ownVisible $ui.BuildBox) {
+                    $bg = [System.Drawing.Graphics]::FromImage($bmp)
+                    $origin = $testForm.PointToScreen((New-Object System.Drawing.Point(0, 0)))
+                    $box = $ui.BuildBox
+                    $editRect = New-Object System.Drawing.Rectangle(($origin.X - $testForm.Left + $box.Left + 3), ($origin.Y - $testForm.Top + $box.Top + 3), ($box.Width - 6 - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth), ($box.Height - 6))
+                    Show-BuildPickerItem $box (New-Object System.Windows.Forms.DrawItemEventArgs($bg, $box.Font, $editRect, $box.SelectedIndex, ([System.Windows.Forms.DrawItemState]::ComboBoxEdit)))
+                    $bg.Dispose()
+                }
                 $bmp.Save($botShot, [System.Drawing.Imaging.ImageFormat]::Png)
                 $bmp.Dispose()
                 Write-Host ('  ' + $Who + ' screenshot saved: ' + $botShot)
@@ -11638,6 +11640,7 @@ if ($SelfTest) {
             & $press 'Fireball'
             $jobF = & $take 'check'
             & $jobF.OnDone @{ Status = 'empty'; Robot = 'Fireball'; FullStatus = 'none'; Published = $rowsB }
+            & $expectR ((& $ownVisible $ui.BuildTitle) -and (-not (& $ownVisible $ui.BuildBox))) 'with no Fireball build the line that says so should show, not an empty drop-down'
             $wideR = { param($Ctl) [System.Windows.Forms.TextRenderer]::MeasureText([string]$Ctl.Text, $Ctl.Font).Width }
             foreach ($rb in $ui.RobotButtons) { & $expectR ((& $wideR $rb) -le $rb.Width) ($rb.Text + ' is ' + (& $wideR $rb) + ' px wide in a ' + $rb.Width + ' px button') }
             foreach ($row in @($ui.SlotRows | Where-Object { & $ownVisible $_.Slot })) { & $expectR ((& $wideR $row.Name) -le $row.Name.Width) ($row.Name.Text + ' is ' + (& $wideR $row.Name) + ' px wide in a ' + $row.Name.Width + ' px label') }

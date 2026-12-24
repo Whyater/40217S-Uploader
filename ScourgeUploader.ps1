@@ -4390,8 +4390,11 @@ function Update-ControlLook {
         Set-DarkFrame $Control $script:LookOn
         Set-Overpaint $Control
         # Windows keeps traces of the dark drawing in a list (cut words, gaps in the picked row), so it starts afresh.
+        # That must not count as a click on the picked run.
         if ((-not $script:LookOn) -and $Control.IsHandleCreated) {
-            try { [void][System.Windows.Forms.Control].GetMethod('RecreateHandle', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Control, $null) } catch { }
+            $filling = $script:MapFilling
+            $script:MapFilling = $true
+            try { [void][System.Windows.Forms.Control].GetMethod('RecreateHandle', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Control, $null) } catch { } finally { $script:MapFilling = $filling }
         }
     } elseif ($Control -is [System.Windows.Forms.Label]) {
         $Control.ForeColor = & $swap $Control.ForeColor @('Text', 'Muted', 'Accent', 'Good', 'Warn', 'Bad', 'Idle')
@@ -4431,8 +4434,8 @@ function Set-Look {
         Update-StatusLook
         $script:LookFilling = $true
         try { $ui.LookSwitch.Checked = $On } finally { $script:LookFilling = $false }
-        Update-Layout
     } finally { $form.ResumeLayout($false) }
+    Update-Layout
     Set-DarkFrame $form $On
     $form.Invalidate($true)
     if ($Save) { try { Save-LookPick $On } catch { Add-LogText ('Could not remember the Robot Themes switch: ' + $_.Exception.Message) } }
@@ -4728,6 +4731,15 @@ function New-MainForm {
     $ui.BuildBox.IntegralHeight = $false
     $ui.BuildBox.Add_SizeChanged({ param($s, $e) if ($script:LookOn) { Set-RoundRegion $s } })
     $ui.BuildBox.Add_HandleCreated({ param($s, $e) if ($script:LookOn) { Set-Overpaint $s } })
+    # Windows lets the mouse wheel pick the next row of a closed drop-down, and a pick here is used at once. The wheel
+    # scrolls the window instead; it only moves through the builds while the list is open.
+    $ui.BuildBox.Add_MouseWheel({
+        param($s, $e)
+        if ($s.DroppedDown) { return }
+        $e.Handled = $true
+        $form = $script:Ui.Form
+        if ($form.AutoScroll) { $form.AutoScrollPosition = New-Object System.Drawing.Point(0, (-$form.AutoScrollPosition.Y - $e.Delta)) }
+    })
     $ui.BuildBox.Visible = $false
     # The closed box cuts a long note or name short; hovering it shows the picked build's whole row.
     $ui.BuildTip = New-Object System.Windows.Forms.ToolTip
@@ -5145,10 +5157,12 @@ function Update-Layout {
         $form.AutoScrollMinSize = New-Object System.Drawing.Size(0, $y)
         $size = New-Object System.Drawing.Size(($W + $bar), $room)
         $form.AutoScroll = $true
-        if (($form.ClientSize.Height -ne $room) -or ($script:ScrollWidth -ne $size.Width)) { $form.ClientSize = $size; $script:ScrollWidth = $size.Width }
+        $resized = (($form.ClientSize.Height -ne $room) -or ($script:ScrollWidth -ne $size.Width))
+        if ($resized) { $form.ClientSize = $size; $script:ScrollWidth = $size.Width }
         $form.ResumeLayout($true)
         $form.AutoScrollPosition = New-Object System.Drawing.Point(0, $scrolled)
-        Move-FormOnScreen
+        # Only then, so a window somebody is dragging stays in the hand.
+        if ($resized -and ($form.WindowState -ne [System.Windows.Forms.FormWindowState]::Minimized)) { Move-FormOnScreen }
     } else {
         $script:ScrollWidth = 0
         if ($form.ClientSize -ne $size) { $form.ClientSize = $size }
@@ -8089,7 +8103,8 @@ function Invoke-Safe {
 }
 
 function Set-Status {
-    param([string]$Text, [string]$Kind = 'info')
+    # -Tick: only the seconds in the line change, so on a window that scrolls nothing has to be placed again.
+    param([string]$Text, [string]$Kind = 'info', [switch]$Tick)
     # While the build in use can't go on the picked robot, Upload is off, so the reason stays on screen. An
     # error is still shown in front of it; anything else would only hide why nothing can be uploaded.
     if ($script:StopText -and (-not $script:Busy) -and (-not $script:Recording)) {
@@ -8103,9 +8118,14 @@ function Set-Status {
     if ($Kind -eq 'working') { $color = $c.Muted }
     $script:StatusKind = $Kind
     $script:Ui.Status.ForeColor = $color
-    $changed = ($script:Ui.Status.Text -ne $Text)
-    if ($changed) { $script:Ui.Status.Text = $Text }
+    $label = $script:Ui.Status
+    $changed = ($label.Text -ne $Text)
+    $had = [bool]$label.Text
+    if ($changed) { $label.Text = $Text }
     Update-StatusLook
+    if ($changed -and $Tick -and $had -and $script:Ui.Form.AutoScroll) {
+        if ($label.GetPreferredSize((New-Object System.Drawing.Size($label.Width, 0))).Height -eq $label.Height) { return }
+    }
     if ($changed) { Update-Layout }
 }
 
@@ -8898,7 +8918,7 @@ function Update-Jobs {
         $secs = [int]((Get-Date) - $script:BusyStarted).TotalSeconds
         if ($secs -ne $script:LastElapsed) {
             $script:LastElapsed = $secs
-            Set-Status ($script:BusyMessage + ' (' + $secs + ' s)') 'working'
+            Set-Status ($script:BusyMessage + ' (' + $secs + ' s)') 'working' -Tick
         }
     }
 
@@ -11617,6 +11637,25 @@ if ($SelfTest) {
             & $expectP ($script:TesterBuildTag -eq 'build-313-3c15a66') ('the tester build named in sent results should follow the picked build, got: ' + $script:TesterBuildTag)
             $ui.BuildBox.SelectedIndex = 1
             & $expectP ($script:SwitchCalls -eq 1) 'picking the build that is already picked should not reload anything'
+            # The mouse wheel over the closed drop-down must not pick another build. A plain drop-down shows that this
+            # wheel turn is a real one: Windows moves that to the next row.
+            $wheelDown = {
+                param($Box)
+                $turn = New-Object 'object[]' 1
+                $turn[0] = [System.Windows.Forms.Message]::Create($Box.Handle, 0x20A, [IntPtr](-7864320), [IntPtr]::Zero)
+                [void][System.Windows.Forms.ComboBox].GetMethod('WndProc', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($Box, $turn)
+            }
+            $plainBox = New-Object System.Windows.Forms.ComboBox
+            $plainBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+            foreach ($word in 'one', 'two', 'three') { [void]$plainBox.Items.Add($word) }
+            $testForm.Controls.Add($plainBox)
+            $plainBox.SelectedIndex = 0
+            & $wheelDown $plainBox
+            & $expectP ($plainBox.SelectedIndex -eq 1) ('the wheel turn of this test should move a plain drop-down to its next row, it is at ' + $plainBox.SelectedIndex)
+            $testForm.Controls.Remove($plainBox)
+            $plainBox.Dispose()
+            & $wheelDown $ui.BuildBox
+            & $expectP (($ui.BuildBox.SelectedIndex -eq 1) -and ($script:SelectedTag -eq 'build-313-3c15a66') -and ($script:SwitchCalls -eq 1)) ('the mouse wheel must not pick another build, it went to ' + $script:SelectedTag)
             # Pick the kept build: its name shows everywhere, with the number.
             $ui.BuildBox.SelectedIndex = 4
             & $expectP (($script:SelectedTag -eq 'build-308-2808722') -and ($ui.Status.Text -eq 'Using Practice auton (Build 308). Ready to upload.')) ('picking the kept build should name it, got: ' + $ui.Status.Text)
@@ -12664,6 +12703,20 @@ if ($SelfTest) {
                         $was = $ui.LookSwitch.Top
                         Update-Layout
                         & $expectL ($ui.LookSwitch.Top -eq $was) ($name + ': laying out again moved the page from ' + $was + ' to ' + $ui.LookSwitch.Top)
+                        # The seconds of a running upload: nothing on the page moves, not even there and back.
+                        $savedStatusL = $ui.Status.Text
+                        Set-Status 'Uploading (5 s)' 'working'
+                        $script:Moves = 0
+                        $moved = { $script:Moves++ }
+                        $ui.UploadButton.add_LocationChanged($moved)
+                        Set-Status 'Uploading (6 s)' 'working' -Tick
+                        $ui.UploadButton.remove_LocationChanged($moved)
+                        & $expectL (($script:Moves -eq 0) -and ($ui.Status.Text -ceq 'Uploading (6 s)')) ($name + ': a second going by moved the page ' + $script:Moves + ' times')
+                        Set-Status $savedStatusL 'info'
+                        # The wheel over the build drop-down scrolls the window.
+                        $testForm.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
+                        & $wheelDown $ui.BuildBox
+                        & $expectL ($testForm.AutoScrollPosition.Y -lt 0) ($name + ': the wheel over the build drop-down should scroll the window')
                         Set-View 'map' -NoLoad
                         & $expectL (-not $testForm.AutoScroll) ($name + ': the Route Map should not scroll')
                         Set-View 'upload'

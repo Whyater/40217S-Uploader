@@ -17,7 +17,11 @@ class FakeCaches {
     const map = this.all.get(name);
     const key = (r) => new URL(typeof r === 'string' ? r : r.url, `${ORIGIN}/`).pathname;
     return {
-      put: async (r, res) => { map.set(key(r), { body: await res.text(), headers: [...res.headers] }); },
+      put: async (r, res) => {
+        if (this.full && key(r) === '/protocol/upload.js') throw new Error('QuotaExceededError');
+        this.puts = (this.puts || 0) + 1;
+        map.set(key(r), { body: await res.text(), headers: [...res.headers] });
+      },
       match: async (r) => { const hit = map.get(key(r)); return hit && new Response(hit.body, { headers: hit.headers }); },
       keys: async () => [...map.keys()].map((k) => new Request(ORIGIN + k)),
     };
@@ -36,7 +40,7 @@ function device() {
     if (d.hang(path)) return new Promise(() => {});
     if (d.login) return new Response('<form>sign in</form>', { headers: { 'content-type': 'text/html' } });
     const main = path === '/' || path === '/index.html';
-    return new Response(main ? `${d.server} <script type="module" src="app.js"></script>` : `${d.server} ${path}`, { headers: { etag: `"${d.server}"` } });
+    return new Response(main ? `${d.server} <script type="module" src="app.js"></script>` : `${d.server} ${path}`, { headers: main || path === '/map.html' ? {} : { etag: `"${d.server}"` } }); // like the real server: no mark on HTML
   };
   class Req extends Request { constructor(u, i) { super(typeof u === 'string' ? new URL(u, `${ORIGIN}/`) : u, i); } }
   const boot = () => {
@@ -92,6 +96,39 @@ test('a page that hangs half way does not hold the app up', async () => {
   d.hang = (p) => p === '/map.html';
   assert.equal(await d.open(), 'v1');
   assert.equal(await d.part('/app.js'), 'v1');
+});
+
+test('no saved copy, after signing out and in, and a file that hangs: the page opens all the same', { timeout: 5000 }, async () => {
+  const d = device();
+  await d.start();
+  for (const name of await d.caches.keys()) await d.caches.delete(name);
+  d.hang = (p) => p === '/map.html';
+  assert.equal(await d.open(), 'v1');
+  assert.equal(await d.part('/app.js'), 'v1');
+  d.hang = () => false;
+  d.server = 'v2';
+  assert.equal(await d.open(), 'v2');
+  d.fail = () => true;
+  assert.equal(await d.open(), 'v2', 'and offline works again after one good opening');
+});
+
+test('no room for the new version: the old one stays whole, and nothing half written is left', async () => {
+  const d = device();
+  await d.start();
+  const before = (await d.caches.keys()).length;
+  d.server = 'v2';
+  d.caches.full = true;
+  for (let i = 0; i < 3; i++) assert.equal(await d.open(), 'v1');
+  assert.equal((await d.caches.keys()).length, before);
+  assert.equal(await d.part('/app.js'), 'v1');
+});
+
+test('the same version again is not written again', async () => {
+  const d = device();
+  await d.start();
+  d.caches.puts = 0;
+  await d.open();
+  assert.equal(d.caches.puts, 0);
 });
 
 test('signed out: the sign-in page is shown, and the saved app is not touched', async () => {

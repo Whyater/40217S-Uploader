@@ -9,7 +9,7 @@
 const CACHE_PREFIX = 'scourge-shell-';
 const POINTER = CACHE_PREFIX + 'current'; // holds the name of the cache with the set in use
 const LOOK_CACHE = 'scourge-look';
-const WAIT_MS = 10000; // how long the rest of a new set may take while a complete older one is at hand
+const WAIT_MS = 10000; // how long the rest of a new set may take before the page opens without it
 // Paths that carry session data or team data: never cached, never answered from the shell.
 const NEVER = ['/builds', '/asset', '/map', '/session', '/login', '/logout', '/partners', '/partner/map', '/results', '/plans', '/manifest', '/download', '/install.ps1'];
 const SHELL = [
@@ -90,18 +90,25 @@ async function currentSet() {
 async function useSet(files) {
   const old = await currentName();
   const name = CACHE_PREFIX + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const cache = await caches.open(name);
-  await Promise.all(files.map(([u, res]) => cache.put(u, res)));
-  await (await caches.open(POINTER)).put('./name', new Response(name));
+  try {
+    const cache = await caches.open(name);
+    await Promise.all(files.map(([u, res]) => cache.put(u, res)));
+    await (await caches.open(POINTER)).put('./name', new Response(name));
+  } catch (e) {
+    await caches.delete(name); // no room: leave nothing half written behind
+    throw e;
+  }
   if (old) await caches.delete(old);
 }
 
-// Whether the files are the ones in use already, going by the server's mark on each.
+// Whether the files are the ones in use already, going by the server's mark on each, or by the text where it sends none
+// (it marks no HTML).
 async function sameSet(files, set) {
   if (!set) return false;
   for (const [u, res] of files) {
     const [mark, had] = [res.headers.get('etag'), await set.match(u)];
-    if (!mark || !had || had.headers.get('etag') !== mark) return false;
+    if (!had || had.headers.get('etag') !== mark) return false;
+    if (!mark && (await had.text()) !== (await res.clone().text())) return false;
   }
   return true;
 }
@@ -121,7 +128,7 @@ async function openPage(req) {
     const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('too slow')), WAIT_MS); });
     const work = fetchSet();
     work.catch(() => {}); // may still fail after the wait is over
-    const files = await (set ? Promise.race([work, late]) : work);
+    const files = await Promise.race([work, late]);
     clearTimeout(timer);
     if (!(await sameSet(files, set))) await useSet(files);
     return (await (await currentSet()).match('./index.html')) || page;

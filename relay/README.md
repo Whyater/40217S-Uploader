@@ -189,19 +189,26 @@ The Worker serves `web/` as static files and runs before every request.
 
 - `GET /practice`: the page the web app's Practice tab shows. It is private, so
   it is not in `web/` or anywhere in this repository: it lives in the `MAP`
-  namespace under the key `practice/page`, and only this route reads that key.
-  Without a session every request is a `401` and the store is not read. Partner
-  passwords open nothing here. `404` when no page is stored, `304` when the
-  browser already has this one. `HEAD` answers with its date only.
+  namespace, and only this route reads it. Without a session every request is a
+  `401` and the store is not read. Partner passwords open nothing here. `404`
+  when no page is published, `304` when the browser already has this one. `HEAD`
+  answers with its date only.
 - The answer is `no-store` and carries a content security policy that lets the
   page run but load from and send to no address, and lets only this site frame
   it. The web app's service worker keeps a copy for offline use and deletes it
   at sign-out or when the session has ended.
+- `POST /practice` with an Ed25519 signature changes the page: `publish`,
+  `back` (to the page before), `off`, and `status`. The Worker holds the public
+  key only; the private one is a file on the team's own computer. No session,
+  password or token can change the page. A request that is unsigned, or signed
+  more than five minutes ago, is a `401` before its body is read.
 
-To publish or replace the page, from the computer with the `wrangler` login:
-`relay/publish-practice.sh <page.html>`. Nothing has to be deployed. KV can take
-about a minute to show the new one everywhere. The file must stay outside this
-repository; the script refuses one inside it, `.gitignore` skips
+`node relay/practice.mjs publish <page.html>` does it all: it checks the file
+(one page, its size, no outside address), signs and sends it, waits until the
+site shows it, and then checks that a visitor without a session still gets a
+`401`. If one doesn't, it turns the page off. `back`, `off` and `status` are the
+other commands. Nothing has to be deployed. The file must stay outside this
+repository: the command refuses one inside it, `.gitignore` skips
 `practice*.html`, and a test fails if a page like it is ever added.
 
 ### Builds and app downloads (lockdown only, team auth)

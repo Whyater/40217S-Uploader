@@ -4,10 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { problems } from '../../relay/practice.mjs';
 import { askServer, noteFor, SAVED_IN } from '../practice.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -39,19 +39,32 @@ test('what a partner can load without the password says nothing of the tab', () 
   for (const f of files) assert.doesNotMatch(read(f), /practice|simulator tab/i, f);
 });
 
-test('the page is put on the server by one command, which refuses a copy inside this repository', () => {
-  const script = join(REPO, 'relay/publish-practice.sh');
-  const run = (...args) => spawnSync('bash', [script, ...args], { encoding: 'utf8' });
-  assert.equal(run().status, 2);
-  assert.equal(run('/nowhere/index.html').status, 2);
-  const inside = run(join(ROOT, 'index.html'));
-  assert.equal(inside.status, 1);
-  assert.match(inside.stderr, /outside this repository/);
-  const dir = mkdtempSync(join(tmpdir(), 'practice-'));
-  try {
-    writeFileSync(join(dir, 'x.html'), 'not a page');
-    assert.match(run(join(dir, 'x.html')).stderr, /not a web page/);
-  } finally { rmSync(dir, { recursive: true }); }
+const GOOD = `<!doctype html><svg xmlns="http://www.w3.org/2000/svg"></svg><script>const s = '<img src="x.png">';${'/* */'.repeat(3000)}</script></html>`;
+
+test('the publish command looks at the file first: one whole page that loads nothing', () => {
+  assert.deepEqual(problems(Buffer.from(GOOD)), []);
+  for (const [why, text] of [
+    [/not a web page/, GOOD.slice(20)], [/cut off/, GOOD.slice(0, -10)], [/only \d+ bytes/, '<!doctype html><script></script></html>'],
+    [/outside address: evil\.example/, GOOD.replace('</html>', '<a href="https://evil.example/x"></a></html>')],
+    [/outside address: evil\.example/, GOOD.replace('const s', "new WebSocket('wss://evil.example'); const s")],
+    [/loads another file: app\.js/, GOOD.replace('</html>', '<script src="app.js"></script></html>')],
+    [/loads another file: \/x\.png/, GOOD.replace('</html>', '<img alt="" src=/x.png></html>')],
+    [/key or a token/, GOOD.replace('const s', `const t = 'ghp_${'a'.repeat(36)}', s`)],
+    [/is the most/, GOOD.replace('</script>', `/*${'x'.repeat(20_000_000)}*/</script>`)],
+  ]) assert.match(problems(Buffer.from(text)).join(), why);
+});
+
+test('the publish command refuses a file inside this repository, and says how it is used', () => {
+  const run = (...args) => spawnSync(process.execPath, [join(REPO, 'relay/practice.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, PRACTICE_KEY: '/nowhere', PRACTICE_SITE: 'http://127.0.0.1:9' } });
+  for (const args of [[], ['publish'], ['publish', '/nowhere.html'], ['what']]) assert.match(run(...args).stderr, /^usage:/);
+  const inside = run('publish', join(ROOT, 'index.html'));
+  assert.deepEqual([inside.status, /outside this repository/.test(inside.stderr)], [1, true]);
+  assert.match(run('status').stderr, /key file is not on this computer/);
+});
+
+test('the private half of the key is nowhere in this repository', () => {
+  const found = spawnSync('git', ['grep', '-lE', 'BEGIN [A-Z ]*PRIVATE KEY-----'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(found.stdout, '');
 });
 
 /* ---------- what the tab says ---------- */

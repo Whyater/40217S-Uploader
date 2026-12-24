@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import worker from "../src/index.js";
 
@@ -1081,21 +1082,41 @@ test("/asset serves a Fireball build by its tag and refuses robots it does not k
 /* ---------- the practice page ---------- */
 
 const PAGE_TEXT = "<!doctype html><title>private practice page</title><script>1</script>";
-const PAGE_SHA = "ab".repeat(32);
+const NEWER_TEXT = `${PAGE_TEXT}<!-- newer -->`;
 const PRACTICE = "/practice";
+const UPDATED = "2026-12-24T01:46:00.000Z";
+const signer = generateKeyPairSync("ed25519");
+const stranger = generateKeyPairSync("ed25519");
+const publicHex = (pair) => pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const PAGE_SHA = sha(PAGE_TEXT);
 
-function practiceEnv(partners = [], page = PAGE_TEXT, metadata = { sha256: PAGE_SHA, updated: "2026-12-24T01:46:00Z" }) {
-  const env = lockedEnv();
-  if (partners.length) env.MAP.store.set("partners", JSON.stringify({ version: 1, teams: partners }));
-  if (page !== null) env.MAP.store.set("practice/page", page);
+function practiceEnv(partners = [], page = PAGE_TEXT) {
+  const env = lockedEnv({ PRACTICE_PUBLIC_KEY: publicHex(signer) });
+  const { store } = env.MAP;
+  if (partners.length) store.set("partners", JSON.stringify({ version: 1, teams: partners }));
+  if (page !== null) {
+    store.set(`practice/page/${sha(page)}`, page);
+    store.set("practice/current", JSON.stringify({ sha256: sha(page), bytes: page.length, updated: UPDATED, previous: null }));
+  }
   env.MAP.reads = [];
-  env.MAP.getWithMetadata = async (key, options) => {
-    env.MAP.reads.push(key);
-    assert.equal(options.type, "stream");
-    const text = env.MAP.store.get(key);
-    return { value: text === undefined ? null : new Blob([text]).stream(), metadata: text === undefined ? null : metadata };
+  env.MAP.get = async (key, type = "text") => {
+    if (key.startsWith("practice/")) env.MAP.reads.push(key);
+    const value = store.get(key) ?? null;
+    if (value === null || type === "text") return value;
+    return type === "json" ? JSON.parse(value) : new Blob([value]).stream();
   };
+  env.MAP.put = async (key, value) => { store.set(key, typeof value === "string" ? value : new TextDecoder().decode(value)); };
+  env.MAP.delete = async (key) => { store.delete(key); };
   return env;
+}
+
+// A signed request, the way relay/practice.mjs makes it. `over` changes a header after signing.
+function signed(action, sha256 = "", { body, pair = signer, time = Math.floor(Date.now() / 1000), over = {} } = {}) {
+  const signature = sign(null, Buffer.from(`scourge-practice-v1\n${action}\n${time}\n${sha256}`), pair.privateKey).toString("hex");
+  return call(PRACTICE, { method: "POST", body, headers: {
+    "X-Practice-Action": action, "X-Practice-Time": String(time), "X-Practice-Sha256": sha256, "X-Practice-Signature": signature, ...over,
+  } });
 }
 
 test("practice: without a session nobody gets the page, and the store is not even read", async () => {
@@ -1112,6 +1133,7 @@ test("practice: without a session nobody gets the page, and the store is not eve
     "the old team code": { "X-Team-Code": TEAM_CODE },
     "the ingest token": { Authorization: "Bearer ingest-1234" },
     "a guessed fingerprint": { "If-None-Match": `"${PAGE_SHA}"` },
+    "a made-up signature": { "X-Practice-Action": "status", "X-Practice-Time": String(old), "X-Practice-Signature": "ab".repeat(64) },
   };
   for (const [who, headers] of Object.entries(outsiders)) {
     for (const method of ["GET", "HEAD", "POST", "PUT", "OPTIONS"]) {
@@ -1141,9 +1163,9 @@ test("practice: a partner's password opens nothing, however it is sent", async (
 });
 
 test("practice: no other address hands the page out", async () => {
-  const env = practiceEnv([{ ...archive, build: "../practice/page" }]);
-  for (const path of ["/practice/", "/practice/page", "/practice.html", "/PRACTICE", "/%70ractice", "//practice", "/map?build=practice/page", "/map?build=..%2Fpractice%2Fpage",
-    "/map/sim/practice%2Fpage", "/asset?tag=practice&name=page", "/download?app=practice"]) {
+  const env = practiceEnv([{ ...archive, build: `../practice/page/${PAGE_SHA}` }]);
+  for (const path of ["/practice/", `/practice/page/${PAGE_SHA}`, "/practice.html", "/PRACTICE", "/%70ractice", "//practice", `/map?build=practice/page/${PAGE_SHA}`,
+    `/map?build=..%2Fpractice%2Fpage%2F${PAGE_SHA}`, `/map/sim/practice%2Fpage%2F${PAGE_SHA}`, "/asset?tag=practice&name=page", "/download?app=practice"]) {
     for (const headers of [{}, { "X-Partner-Code": "archive-pass" }, authed]) {
       const response = await worker.fetch(call(path, { headers }), env);
       assert.doesNotMatch(await response.text(), /private practice page/, path);
@@ -1173,24 +1195,81 @@ test("practice: a team session gets the page, kept by nobody and able to reach n
   }
 });
 
-test("practice: the page is sent again only when it changed, and a look at its date sends nothing", async () => {
+test("practice: the page is sent again only when it changed, and a look at its date reads no page", async () => {
   const env = practiceEnv();
   for (const tag of [`"${PAGE_SHA}"`, `W/"${PAGE_SHA}"`, `"other", W/"${PAGE_SHA}"`]) {
     const response = await worker.fetch(call(PRACTICE, { headers: { ...authed, "If-None-Match": tag } }), env);
     assert.deepEqual([response.status, await response.text()], [304, ""], tag);
   }
-  assert.equal((await worker.fetch(call(PRACTICE, { headers: { ...authed, "If-None-Match": '"older"' } }), env)).status, 200);
   const head = await worker.fetch(call(PRACTICE, { method: "HEAD", headers: authed }), env);
   assert.deepEqual([head.status, await head.text(), head.headers.get("Last-Modified")], [200, "", "Thu, 24 Dec 2026 01:46:00 GMT"]);
+  assert.ok(env.MAP.reads.every((key) => key === "practice/current"));
+  assert.equal((await worker.fetch(call(PRACTICE, { headers: { ...authed, "If-None-Match": '"older"' } }), env)).status, 200);
 });
 
-test("practice: not published yet is a 404, a page put there by hand still opens, and nothing can be sent", async () => {
+test("practice: nothing published is a 404, a page still on its way a 503, and a session can't change anything", async () => {
   assert.equal((await worker.fetch(call(PRACTICE, { headers: authed }), practiceEnv([], null))).status, 404);
-  const bare = await worker.fetch(call(PRACTICE, { headers: authed }), practiceEnv([], PAGE_TEXT, null));
-  assert.deepEqual([bare.status, bare.headers.get("ETag"), bare.headers.get("Last-Modified")], [200, null, null]);
+  const early = practiceEnv();
+  early.MAP.store.delete(`practice/page/${PAGE_SHA}`);
+  assert.equal((await worker.fetch(call(PRACTICE, { headers: authed }), early)).status, 503);
   for (const method of ["POST", "PUT", "DELETE"]) {
     const env = practiceEnv();
-    assert.equal((await worker.fetch(call(PRACTICE, { method, headers: authed }), env)).status, 405, method);
-    assert.equal(env.MAP.store.get("practice/page"), PAGE_TEXT);
+    const before = JSON.stringify([...env.MAP.store]);
+    assert.equal((await worker.fetch(call(PRACTICE, { method, headers: authed, body: "x" }), env)).status, 405, method);
+    assert.equal(JSON.stringify([...env.MAP.store]), before);
   }
+});
+
+test("practice: only the right key changes the page, and only for what it signed", async () => {
+  const env = practiceEnv();
+  const before = JSON.stringify([...env.MAP.store]);
+  const now = Math.floor(Date.now() / 1000);
+  const next = sha(NEWER_TEXT);
+  const refused = {
+    "another key": signed("publish", next, { body: NEWER_TEXT, pair: stranger }),
+    "another key, with a team session": signed("publish", next, { body: NEWER_TEXT, pair: stranger, over: authed }),
+    "signed too long ago": signed("publish", next, { body: NEWER_TEXT, time: now - 400 }),
+    "signed for later": signed("publish", next, { body: NEWER_TEXT, time: now + 400 }),
+    "signed for a look, used to publish": signed("status", next, { body: NEWER_TEXT, over: { "X-Practice-Action": "publish" } }),
+    "signed for another page": signed("publish", PAGE_SHA, { body: NEWER_TEXT, over: { "X-Practice-Sha256": next } }),
+    "signed for another time": signed("off", "", { over: { "X-Practice-Time": String(now - 1) } }),
+    "half a signature": signed("off", "", { over: { "X-Practice-Signature": "ab" } }),
+    "no signature text": signed("off", "", { over: { "X-Practice-Signature": "" } }),
+  };
+  for (const [what, request] of Object.entries(refused)) assert.equal((await worker.fetch(request, env)).status, 401, what);
+  assert.equal((await worker.fetch(signed("publish", next, { body: PAGE_TEXT }), env)).status, 400, "another body than the one that was signed");
+  assert.equal((await worker.fetch(signed("erase", next), env)).status, 400);
+  assert.equal(JSON.stringify([...env.MAP.store]), before);
+  const own = { ...practiceEnv(), PRACTICE_PUBLIC_KEY: undefined };
+  assert.equal((await worker.fetch(signed("off"), own)).status, 401, "the key in the code is not this test's");
+});
+
+test("practice: publish, back and off, with only the last two pages kept", async () => {
+  const env = practiceEnv([], null);
+  const say = async (request) => { const r = await worker.fetch(request, env); assert.equal(r.status, 200); return (await r.json()).current; };
+  const see = async () => { const r = await worker.fetch(call(PRACTICE, { headers: authed }), env); return r.status === 200 ? r.text() : r.status; };
+  const publish = (text) => signed("publish", sha(text), { body: text });
+  assert.equal(await say(signed("status")), null);
+  assert.equal((await say(publish(PAGE_TEXT))).previous, null);
+  assert.equal(await see(), PAGE_TEXT);
+  const second = await say(publish(NEWER_TEXT));
+  assert.deepEqual([second.sha256, second.bytes, second.previous.sha256], [sha(NEWER_TEXT), NEWER_TEXT.length, PAGE_SHA]);
+  assert.equal(await see(), NEWER_TEXT);
+  assert.deepEqual(await say(publish(NEWER_TEXT)), second, "the same page again changes nothing, so back still works");
+  const back = await say(signed("back", PAGE_SHA));
+  assert.deepEqual([back.sha256, back.previous.sha256], [PAGE_SHA, sha(NEWER_TEXT)]);
+  assert.equal(await see(), PAGE_TEXT);
+  assert.deepEqual(await say(signed("back", PAGE_SHA)), back, "asked twice, it does not swing forward again");
+  assert.equal((await worker.fetch(signed("back", sha("never published")), env)).status, 409);
+  await say(publish("third"));
+  assert.deepEqual([...env.MAP.store.keys()].filter((k) => k.startsWith("practice/page/")).sort(), [`practice/page/${PAGE_SHA}`, `practice/page/${sha("third")}`].sort());
+  assert.equal(await say(signed("off")), null);
+  assert.equal(await see(), 404);
+});
+
+test("practice: a page that is too big is refused, by header and by size", async () => {
+  const env = practiceEnv();
+  const big = "x".repeat(20_000_001);
+  assert.equal((await worker.fetch(signed("publish", sha(big), { body: big }), env)).status, 413);
+  assert.equal((await worker.fetch(signed("publish", PAGE_SHA, { body: "x", over: { "Content-Length": "20000001" } }), env)).status, 413);
 });

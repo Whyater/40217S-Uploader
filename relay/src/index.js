@@ -1288,9 +1288,13 @@ async function handleStatic(request, env, url) {
 /* ---------- the practice page ---------- */
 
 // The practice tab's page. It is private: it is never in web/ or anywhere else in this repository, only in the MAP
-// namespace under this one key (relay/publish-practice.sh puts it there). Only a team session opens it. A partner
-// password is not looked at here, so it opens nothing.
-const PRACTICE_KEY = "practice/page";
+// namespace. Only a team session opens it. A partner password is not looked at here, so it opens nothing.
+// Every page is kept under its own fingerprint, and one small record says which is showing and which was before it:
+// { sha256, bytes, updated, previous: { sha256, bytes, updated } | null }. Going back only rewrites the record.
+const PRACTICE_RECORD = "practice/current";
+const practiceKey = (sha256) => `practice/page/${sha256}`;
+const MAX_PRACTICE_BYTES = 20_000_000; // KV takes 25 MiB
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 // The page is one file with everything in it. These rules let it run and let it reach nothing: no address to load
 // from or send to, and only this site may frame it.
 const PRACTICE_CSP = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' data: blob:; worker-src blob:; " +
@@ -1300,13 +1304,13 @@ const PRACTICE_CSP = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsaf
 const plainEtag = (value) => value.trim().replace(/^W\//, "");
 
 async function handlePractice(request, env) {
+  if (request.method === "POST" && request.headers.has("X-Practice-Signature")) return handlePracticeChange(request, env);
   const auth = await teamAuth(request, env);
   if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
   if (request.method !== "GET" && request.method !== "HEAD") return noStoreJson({ ok: false, error: "method not allowed" }, 405);
   if (!env?.MAP) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
-  // As a stream, so a page of several megabytes costs the Worker no memory or time.
-  const { value, metadata } = await env.MAP.getWithMetadata(PRACTICE_KEY, { type: "stream" });
-  if (!value) return noStoreJson({ ok: false, error: "not published" }, 404);
+  const record = await env.MAP.get(PRACTICE_RECORD, "json");
+  if (!SHA256_HEX.test(record?.sha256 ?? "")) return noStoreJson({ ok: false, error: "not published" }, 404);
   const headers = {
     "Content-Type": "text/html; charset=utf-8",
     // Kept only by the app's own service worker (sw.js), which deletes it at sign-out; never by the browser's cache.
@@ -1318,16 +1322,76 @@ async function handlePractice(request, env) {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "SAMEORIGIN",
     "X-Robots-Tag": "noindex, nofollow",
+    ETag: `"${record.sha256}"`,
   };
-  if (/^[0-9a-f]{64}$/.test(metadata?.sha256 ?? "")) headers.ETag = `"${metadata.sha256}"`;
-  const updated = new Date(metadata?.updated ?? NaN);
+  const updated = new Date(record.updated ?? NaN);
   if (!Number.isNaN(updated.getTime())) headers["Last-Modified"] = updated.toUTCString();
-  const known = headers.ETag && (request.headers.get("If-None-Match") ?? "").split(",").some((tag) => plainEtag(tag) === headers.ETag);
-  if (known || request.method === "HEAD") {
-    await value.cancel();
-    return new Response(null, { status: known ? 304 : 200, headers });
+  const known = (request.headers.get("If-None-Match") ?? "").split(",").some((tag) => plainEtag(tag) === headers.ETag);
+  if (known || request.method === "HEAD") return new Response(null, { status: known ? 304 : 200, headers });
+  // As a stream, so a page of several megabytes costs the Worker no memory or time.
+  const page = await env.MAP.get(practiceKey(record.sha256), "stream");
+  if (!page) return noStoreJson(TRY_AGAIN, 503); // the record can show up somewhere a moment before the page does
+  return new Response(page, { status: 200, headers });
+}
+
+// Changing the page (relay/practice.mjs). A request has to be signed with the private half of this key, which is on
+// the team's own computer and never here; this public half can only check. A team session or any other token changes
+// nothing. The signature covers what to do, the time and the page's fingerprint, and is good for five minutes. Sent a
+// second time in those minutes, a request asks for what is already so.
+const PRACTICE_PUBLIC_KEY = "a51ef7cc0dfe577d09676c106f2badc208458b9112d3acdc86b2342693b4c5d0";
+const PRACTICE_SIGNATURE_SECONDS = 300;
+
+function fromHex(text, length) {
+  if (text.length !== length * 2 || !/^[0-9a-f]+$/.test(text)) return null;
+  return Uint8Array.from({ length }, (_, i) => parseInt(text.slice(2 * i, 2 * i + 2), 16));
+}
+
+async function practiceSigned(request, env, action, sha256) {
+  const time = request.headers.get("X-Practice-Time") ?? "";
+  if (!/^\d{10}$/.test(time) || Math.abs(Date.now() / 1000 - Number(time)) > PRACTICE_SIGNATURE_SECONDS) return false;
+  const raw = fromHex(env.PRACTICE_PUBLIC_KEY || PRACTICE_PUBLIC_KEY, 32);
+  const signature = fromHex(request.headers.get("X-Practice-Signature") ?? "", 64);
+  if (!raw || !signature) return false;
+  const key = await crypto.subtle.importKey("raw", raw, { name: "Ed25519" }, false, ["verify"]);
+  return crypto.subtle.verify({ name: "Ed25519" }, key, signature, new TextEncoder().encode(`scourge-practice-v1\n${action}\n${time}\n${sha256}`));
+}
+
+async function handlePracticeChange(request, env) {
+  const action = request.headers.get("X-Practice-Action") ?? "";
+  const sha256 = request.headers.get("X-Practice-Sha256") ?? "";
+  // Checked before anything is read, so a stranger can't make the Worker take in megabytes.
+  if (!(await practiceSigned(request, env, action, sha256))) return noStoreJson({ ok: false, error: "not signed" }, 401);
+  if (!env?.MAP) return noStoreJson({ ok: false, error: "relay not configured" }, 500);
+  const record = await env.MAP.get(PRACTICE_RECORD, "json");
+  const answer = (now) => noStoreJson({ ok: true, current: now }, 200);
+  if (action === "status") return answer(record);
+  if (action === "off") {
+    // Nothing shows until the next publish. The pages stay in the store, where only this route can reach them.
+    await env.MAP.delete(PRACTICE_RECORD);
+    return answer(null);
   }
-  return new Response(value, { status: 200, headers });
+  if (!SHA256_HEX.test(sha256)) return noStoreJson({ ok: false, error: "bad fingerprint" }, 400);
+  if (action === "back") {
+    if (record?.sha256 === sha256) return answer(record);
+    if (record?.previous?.sha256 !== sha256) return noStoreJson({ ok: false, error: "that is not the page before this one" }, 409);
+    const { previous, ...leaving } = record;
+    const next = { ...previous, previous: leaving };
+    await env.MAP.put(PRACTICE_RECORD, JSON.stringify(next));
+    return answer(next);
+  }
+  if (action !== "publish") return noStoreJson({ ok: false, error: "unknown action" }, 400);
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_PRACTICE_BYTES) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > MAX_PRACTICE_BYTES) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  if ((await sha256Hex(bytes)) !== sha256) return noStoreJson({ ok: false, error: "the page is not the one that was signed" }, 400);
+  if (record?.sha256 === sha256) return answer(record);
+  // The page first, then the record that points to it.
+  await env.MAP.put(practiceKey(sha256), bytes);
+  const { previous: dropped, ...leaving } = record ?? {};
+  const next = { sha256, bytes: bytes.byteLength, updated: new Date().toISOString(), previous: record ? leaving : null };
+  await env.MAP.put(PRACTICE_RECORD, JSON.stringify(next));
+  if (dropped && dropped.sha256 !== sha256) await env.MAP.delete(practiceKey(dropped.sha256));
+  return answer(next);
 }
 
 /* ---------- alliance partners ---------- */

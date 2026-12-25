@@ -5710,11 +5710,12 @@ function Complete-PracticeFetch {
         return
     }
     if ($status -eq 'notfound') { Close-PracticePage; $p.Stage = 'problem'; $p.Problem = [string]$R.Page.Error; Update-PracticeLayout; return }
-    if ($p.Stage -eq 'open') {
+    # A page is up already, or on its way up: a newer one waits until it is asked for.
+    if ($null -ne $p.Web) {
         if ($status -eq 'fresh') { $p.Newer = $true; Update-PracticeLayout }
         return
     }
-    if (($p.Stage -ne 'loading') -or ($null -ne $p.Web)) { return }
+    if ($p.Stage -ne 'loading') { return }
     if ([string]$R.Kit.Status -ne 'ok') { Use-PracticeBrowser ('the web view files could not be had: ' + [string]$R.Kit.Error); return }
     $copy = Get-PracticeCopy $InstallDir
     if ($null -eq $copy) {

@@ -5464,13 +5464,13 @@ function Open-Practice {
 function Set-ViewButtonBounds {
     param([int]$W, [int]$M)
     $ui = $script:Ui
-    $segW = Px 88
+    $segW = Px 82
     $segH = Px 30
     $segY = Px 21
-    # Joined when plain; pills side by side with a look on, a little narrower so the title keeps its room.
+    # Joined when plain; pills side by side with a look on.
     $apart = -1
-    if ($script:LookOn) { $apart = Px 6; $segW = Px 82 }
-    $practiceW = Px 82
+    if ($script:LookOn) { $apart = Px 6 }
+    $practiceW = Px 76
     $ui.PracticeButton.SetBounds(($W - $M - $practiceW), $segY, $practiceW, $segH)
     $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - $segW), $segY, $segW, $segH)
     $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - $segW), $segY, $segW, $segH)
@@ -5480,7 +5480,7 @@ function Set-ViewButtonBounds {
 # as the view buttons. Returns their width.
 function Set-RobotButtonBounds {
     param([int]$W, [int]$M, [int]$Y)
-    $segW = Px 88
+    $segW = Px 82
     $btns = $script:Ui.RobotButtons
     $total = $btns.Count * $segW - ($btns.Count - 1)
     for ($i = 0; $i -lt $btns.Count; $i++) { $btns[$i].SetBounds(($W - $M - $total + $i * ($segW - 1)), $Y, $segW, (Px 30)) }
@@ -12231,7 +12231,7 @@ if ($SelfTest) {
                 & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Size -eq $ui.SegUpload.Size)) ('at ' + $sc + 'x the robot buttons should be joined and as big as the view buttons')
                 & $expectR (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ('plain' + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
                 $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleB
-                & $expectR (($ui.HeaderTitle.Left + $titleW) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
+                & $expectR (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
                 foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR ($need -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
             }
             # Practice opens the browser at the web uploader's own tab, with no token in the address, also in the middle of a job.
@@ -12591,7 +12591,7 @@ if ($SelfTest) {
                     & $expectL (($ui.SegMap.Left - $ui.SegUpload.Right) -eq (Px 6)) ($who + ' at ' + $sc + 'x: Upload and Route Map should stand apart')
                     & $expectL (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ($who + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
                     $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleL
-                    & $expectL (($ui.HeaderTitle.Left + $titleW) -le $ui.SegUpload.Left) ($who + ' at ' + $sc + 'x: the title runs into the Upload button')
+                    & $expectL (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ($who + ' at ' + $sc + 'x: the title runs into the Upload button')
                     foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL ($need -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
                     & $expectL (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Bottom -lt $ui.GetButton.Top) -and ($rbs[0].Bottom -lt $ui.BuildTitle.Top)) ($who + ' at ' + $sc + 'x: the banners touch what is around them')
                 }

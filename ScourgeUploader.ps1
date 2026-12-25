@@ -6004,6 +6004,7 @@ function Update-PracticeLayout {
         $ui.HeaderLine.SetBounds(0, (Px 72), $W, 1)
         Set-ViewButtonBounds $W $M
         $ui.PracticeFull.SetBounds(($ui.SegUpload.Left - (Px 24) - (Px 118)), $ui.SegUpload.Top, (Px 118), $ui.SegUpload.Height)
+        Set-HeaderRoom $ui.PracticeFull.Left
         $top = Px 73
     }
     $ui.PracticeFull.Visible = (-not $p.Full)
@@ -6044,7 +6045,6 @@ function Update-PracticeLayout {
 function Set-ViewButtonBounds {
     param([int]$W, [int]$M)
     $ui = $script:Ui
-    $segW = Px 82
     $segH = Px 30
     $segY = Px 21
     # Joined when plain; pills side by side with a look on.
@@ -6052,8 +6052,15 @@ function Set-ViewButtonBounds {
     if ($script:LookOn) { $apart = Px 6 }
     $practiceW = Px 76
     $ui.PracticeButton.SetBounds(($W - $M - $practiceW), $segY, $practiceW, $segH)
-    $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - $segW), $segY, $segW, $segH)
-    $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - $segW), $segY, $segW, $segH)
+    $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - (Px 92)), $segY, (Px 92), $segH)
+    $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - (Px 70)), $segY, (Px 70), $segH)
+    Set-HeaderRoom $ui.SegUpload.Left
+}
+
+# The title and the line under it end where the buttons begin. They lie above the buttons, so wider ones would cover them.
+function Set-HeaderRoom {
+    param([int]$Left)
+    foreach ($l in @($script:Ui.HeaderTitle, $script:Ui.HeaderSub)) { $l.Width = [math]::Max((Px 40), ($Left - $l.Left - (Px 4))) }
 }
 
 # The three robot buttons, joined edge to edge at the right end of the Robot code heading, the same size
@@ -12823,11 +12830,12 @@ if ($SelfTest) {
                 Update-Layout
                 $rbs = $ui.RobotButtons
                 & $expectR (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Left -ge $ui.CodeLabel.Right) -and ($rbs[2].Right -eq $ui.GetButton.Right) -and ($rbs[2].Bottom -lt $ui.GetButton.Top) -and ($rbs[2].Bottom -lt $ui.BuildBox.Top)) ('at ' + $sc + 'x the robot buttons sit wrong: ' + $rbs[0].Bounds + ' to ' + $rbs[2].Bounds + ', button ' + $ui.GetButton.Bounds)
-                & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Size -eq $ui.SegUpload.Size)) ('at ' + $sc + 'x the robot buttons should be joined and as big as the view buttons')
+                & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Height -eq $ui.SegUpload.Height)) ('at ' + $sc + 'x the robot buttons should be joined and as tall as the view buttons')
                 & $expectR (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ('plain' + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $mid = New-Object System.Drawing.Point(($pbn.Left + [int]($pbn.Width / 2)), ($pbn.Top + [int]($pbn.Height / 2))); & $expectR ([object]::ReferenceEquals($ui.Header.GetChildAtPoint($mid), $pbn)) ('plain' + ' at ' + $sc + 'x: something lies over the ' + $pbn.Text + ' button') }
                 $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleB
                 & $expectR (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
-                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR ($need -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
+                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR (($need + (Px 12)) -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
             }
             # The way out opens the browser at the web uploader's own tab, with no token in the address, also in the middle of a job.
             $openWas = $script:OpenAddress
@@ -13186,9 +13194,10 @@ if ($SelfTest) {
                     & $expectL (($rbs[0].Left -eq $ui.UploadButton.Left) -and ($rbs[2].Right -eq $ui.UploadButton.Right)) ($who + ' at ' + $sc + 'x: the robot buttons should line up with the upload button')
                     & $expectL (($ui.SegMap.Left - $ui.SegUpload.Right) -eq (Px 6)) ($who + ' at ' + $sc + 'x: Upload and Route Map should stand apart')
                     & $expectL (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ($who + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $mid = New-Object System.Drawing.Point(($pbn.Left + [int]($pbn.Width / 2)), ($pbn.Top + [int]($pbn.Height / 2))); & $expectL ([object]::ReferenceEquals($ui.Header.GetChildAtPoint($mid), $pbn)) ($who + ' at ' + $sc + 'x: something lies over the ' + $pbn.Text + ' button') }
                     $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleL
                     & $expectL (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ($who + ' at ' + $sc + 'x: the title runs into the Upload button')
-                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL ($need -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
+                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL (($need + (Px 12)) -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
                     & $expectL (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Bottom -lt $ui.GetButton.Top) -and ($rbs[0].Bottom -lt $ui.BuildTitle.Top)) ($who + ' at ' + $sc + 'x: the banners touch what is around them')
                 }
                 $script:Scale = $savedScaleL
@@ -13542,6 +13551,16 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
         }
         $sizeG = $testForm.ClientSize
         $testForm.Show()
+        if ($env:SCOURGE_SCREENSHOT) {
+            $testForm.Location = New-Object System.Drawing.Point(0, 0)
+            $testForm.Activate(); $testForm.Refresh()
+            [void](& $pumpG { $false } 0.4)
+            $bG = New-Object System.Drawing.Bitmap $testForm.Width, ([math]::Min($testForm.Height, 700))
+            $gG = [System.Drawing.Graphics]::FromImage($bG)
+            try { $gG.CopyFromScreen($testForm.Location, [System.Drawing.Point]::Empty, $bG.Size) } finally { $gG.Dispose() }
+            $bG.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-practice-0-upload-tab.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bG.Dispose()
+        }
         # No web view files and no way to get them: the browser opens, and the window is as before.
         $savedKit = ${function:Get-WebViewKit}
         ${function:Get-WebViewKit} = { param([string]$InstallDir, [switch]$Download) return @{ Status = 'error'; Dir = ''; Error = 'none for this check' } }
@@ -13585,6 +13604,10 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
                 & $expectG (($script:Practice.Web.Top -ge $uiG.HeaderLine.Bottom) -and ($script:Practice.Web.Width -eq $testForm.ClientSize.Width) -and ($script:Practice.Web.Bottom -eq $testForm.ClientSize.Height) -and ($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::Sizable)) ('tab: the page should fill the window under the header, got ' + $script:Practice.Web.Bounds + ' in ' + $testForm.ClientSize)
                 & $expectG (($uiG.PracticeButton.BackColor -eq $script:Colors.Accent) -and ($uiG.SegUpload.BackColor -eq $script:Colors.Back)) 'tab: Practice should be the picked one in the header'
                 & $expectG (@($uiG.UploadControls + $uiG.MapControls | Where-Object { $_.Visible }).Count -eq 0) 'tab: nothing of the other two tabs should show'
+                foreach ($bG in @($uiG.SegUpload, $uiG.SegMap, $uiG.PracticeButton, $uiG.PracticeFull)) {
+                    $midG = New-Object System.Drawing.Point(($bG.Left + [int]($bG.Width / 2)), ($bG.Top + [int]($bG.Height / 2)))
+                    & $expectG ([object]::ReferenceEquals($uiG.Header.GetChildAtPoint($midG), $bG)) ('tab: something lies over the ' + $bG.Text + ' button')
+                }
                 if ($env:SCOURGE_SCREENSHOT) {
                     foreach ($lookG in @('plain', 'Meteor', 'Chronos', 'Fireball')) {
                         if ($lookG -ne 'plain') { $script:Robot = $lookG; Set-Look $true }

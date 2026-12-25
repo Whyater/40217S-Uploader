@@ -67,3 +67,48 @@ export const nothingPublished = (robot) => `No ${robot} build is published yet, 
 
 // The line on top of the Route Map tab. '' for the robot whose routes it draws.
 export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These routes are ${DEFAULT_ROBOT}'s. ${robot} has none here yet.`);
+
+/* ---------- which robot the Brain is on ---------- */
+
+// Whether the app looks at the Brain before it uploads to this robot, and says the robot's name on the button.
+// false brings back the way it was: "Upload to Robot", and no question.
+export const BRAIN_CHECK = { Meteor: true, Chronos: true, Fireball: true };
+
+// The slots that hold programs of ours, in the order they are looked at.
+export const NAMED_SLOTS = [1, 2, 3, 4, 8];
+
+// "Scourge Auton Test" is the first robot's, from before the robots had names. Two robots in one name is no answer.
+export function robotInProgram(name) {
+  const words = str(name).split(/[^A-Za-z0-9]+/).map((w) => (/^scourge$/i.test(w) ? DEFAULT_ROBOT : knownRobot(w))).filter(Boolean);
+  return new Set(words).size === 1 ? words[0] : null;
+}
+
+/**
+ * What to ask before anything is sent, or null when the Brain is the picked robot's.
+ * programs: [{ slot, name }] as read from the Brain, or null when it could not be read.
+ * The first slot that names a robot decides: a Fireball Brain may still have an old program in a slot Fireball never fills.
+ */
+export function brainQuestion(programs, robot) {
+  const look = 'Look at the robot in front of you before you go on.';
+  const yes = `Yes, This Is ${robot}`;
+  if (!programs) {
+    return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
+  }
+  const named = [...programs].sort((a, b) => a.slot - b.slot).find((p) => robotInProgram(p.name));
+  if (!named) {
+    return { kind: 'new', title: `Is this ${robot}?`, text: `Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ${robot}'s programs are on it. ${look}`, go: yes };
+  }
+  const own = robotInProgram(named.name);
+  if (own === robot) return null;
+  return {
+    kind: 'other', robot: own, title: `This looks like ${own}, not ${robot}`,
+    text: `Slot ${named.slot} of this Brain has "${named.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
+    go: `Put ${robot} on It Anyway`,
+  };
+}
+
+export const notUploaded = (question, robot) => (question.kind === 'other'
+  ? `Nothing was uploaded. This Brain looks like ${question.robot}'s, and ${robot} is picked.`
+  : `Nothing was uploaded. Pick the robot this Brain is on, then upload again.`);
+
+export const uploadLabel = (robot) => (BRAIN_CHECK[robot] ? `Upload to ${robot.toUpperCase()}` : 'Upload to Robot');

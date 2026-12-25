@@ -789,7 +789,18 @@ const ASSET_NAMES = new Set([
   "release.json", "hot.package.bin", "cold.package.bin", "project.pros",
   "tester-hot.package.bin", "tester-cold.package.bin", "tester-project.pros",
   "auton-test-hot.package.bin", "drive-test-hot.package.bin", "autopath-hot.package.bin", "cascade-hot.package.bin",
+  "first-steps-hot.package.bin", "first-day-hot.package.bin",
 ]);
+
+// Fireball's builds live in a private repository of their own (compiled programs only, no source), because anyone
+// can download a release of a public one. FIREBALL_REPOSITORY in wrangler.toml names it; the relay's GitHub token
+// needs Contents read on it. Empty means Fireball's builds are in ASSET_REPOSITORY like everyone's.
+const PRIVATE_ROBOT = "Fireball";
+const REPOSITORY_NAME = /^[\w-]+\/[\w.-]+$/;
+const privateRepository = (env) => (REPOSITORY_NAME.test(env.FIREBALL_REPOSITORY ?? "") ? env.FIREBALL_REPOSITORY : null);
+// Goes by the tag alone, so a build is only ever looked for in one place.
+const isPrivateTag = (env, tag) => privateRepository(env) !== null && tag.startsWith(`${PRIVATE_ROBOT.toLowerCase()}-`);
+const repositoryOf = (env, tag) => (isPrivateTag(env, tag) ? privateRepository(env) : ASSET_REPOSITORY);
 const ASSET_RETRY_MS = 800;
 const MAX_ASSET_BYTES = 8_000_000; // the largest file, a cold package, is about 2.3 MB
 const MAX_MAC_ZIP_BYTES = 20_000_000;
@@ -880,10 +891,10 @@ async function cachedText(env, key, load) {
 }
 
 // A file on main, as bytes. { bytes } or { status: 404 | 502 | 413 }.
-async function repoFile(env, path, maxBytes) {
+async function repoFile(env, path, maxBytes, repository = ASSET_REPOSITORY) {
   let response;
   try {
-    response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/contents/${path}?ref=main`, "application/vnd.github.raw");
+    response = await ghFetchRetry(env, `/repos/${repository}/contents/${path}?ref=main`, "application/vnd.github.raw");
   } catch {
     return { status: 502 };
   }
@@ -893,8 +904,8 @@ async function repoFile(env, path, maxBytes) {
   return bytes ? { bytes } : { status: 413 };
 }
 
-const repoText = (env, path, maxBytes) => cachedText(env, `contents/${path}`, async () => {
-  const file = await repoFile(env, path, maxBytes);
+const repoText = (env, path, maxBytes, repository = ASSET_REPOSITORY) => cachedText(env, `contents/${repository}/${path}`, async () => {
+  const file = await repoFile(env, path, maxBytes, repository);
   return file.bytes ? new TextDecoder().decode(file.bytes) : null;
 });
 
@@ -930,13 +941,13 @@ async function latestTag(env) {
 
 // Robot build releases, newest first, without notes. robot is there when the notes say whose build it is.
 // Null when GitHub failed.
-async function releaseList(env) {
-  const text = await cachedText(env, "releases", async () => {
+async function releaseList(env, repository = ASSET_REPOSITORY) {
+  const text = await cachedText(env, `releases/${repository}`, async () => {
     const releases = [];
     for (let page = 1; page <= MAX_RELEASES / 100; page += 1) {
       let list;
       try {
-        const response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases?per_page=100&page=${page}`, "application/vnd.github+json");
+        const response = await ghFetchRetry(env, `/repos/${repository}/releases?per_page=100&page=${page}`, "application/vnd.github+json");
         if (!response.ok) return null;
         list = await response.json();
       } catch {
@@ -945,6 +956,7 @@ async function releaseList(env) {
       if (!Array.isArray(list)) return null;
       for (const r of list) {
         if (!r || r.draft === true || typeof r.tag_name !== "string" || !ROBOT_RELEASE_TAG.test(r.tag_name)) continue;
+        if (repositoryOf(env, r.tag_name) !== repository) continue; // each robot's builds count in their own place only
         const robot = robotOf({ tag: r.tag_name, notes: r.body, title: r.name });
         releases.push({
           tag: r.tag_name,
@@ -965,13 +977,13 @@ async function releaseList(env) {
 // One release file through the API. { bytes } or { status: 404 | 413 | 502 }.
 async function fetchReleaseAsset(env, tag, name, maxBytes) {
   try {
-    const release = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`, "application/vnd.github+json");
+    const release = await ghFetchRetry(env, `/repos/${repositoryOf(env, tag)}/releases/tags/${encodeURIComponent(tag)}`, "application/vnd.github+json");
     if (release.status === 404) return { status: 404 };
     if (!release.ok) return { status: 502 };
     const asset = ((await release.json())?.assets ?? []).find((a) => a && a.name === name);
     if (!asset || !Number.isInteger(asset.id)) return { status: 404 };
     if (Number.isFinite(asset.size) && asset.size > maxBytes) return { status: 413 };
-    const response = await ghFetchRetry(env, `/repos/${ASSET_REPOSITORY}/releases/assets/${asset.id}`, "application/octet-stream");
+    const response = await ghFetchRetry(env, `/repos/${repositoryOf(env, tag)}/releases/assets/${asset.id}`, "application/octet-stream");
     if (response.status === 404) return { status: 404 };
     if (!response.ok) return { status: 502 };
     const bytes = await boundedBytes(response, maxBytes);
@@ -1111,22 +1123,37 @@ async function handleAsset(request, url, env) {
   });
 }
 
+function parsedOrNull(text) {
+  try {
+    return text === null ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// The private repository's full builds join the list. Only that robot's tags, so it can't speak for another.
+function withPrivateFull(env, main, extra) {
+  if (!Array.isArray(main?.builds) || !Array.isArray(extra?.builds)) return main;
+  const mine = extra.builds.filter((b) => typeof b?.tag === "string" && isPrivateTag(env, b.tag));
+  return { ...main, builds: [...main.builds, ...mine] };
+}
+
 async function handleBuilds(request, env) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: API_CORS_HEADERS });
   if (request.method !== "GET") return noStoreJson({ ok: false, error: "method not allowed" }, 405, API_CORS_HEADERS);
   const auth = await teamAuth(request, env);
   if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status, API_CORS_HEADERS);
   if (!env.GITHUB_TOKEN) return noStoreJson({ ok: false, error: "relay not configured" }, 500, API_CORS_HEADERS);
-  const [releases, latest, fullText] = await Promise.all([
+  const own = privateRepository(env);
+  const [open, latest, fullText, closed, closedFullText] = await Promise.all([
     releaseList(env), latestTag(env), repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES),
+    own ? releaseList(env, own) : [], own ? repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES, own) : null,
   ]);
-  if (!releases) return noStoreJson({ ok: false, error: "GitHub did not answer" }, 502, API_CORS_HEADERS);
-  let fullBuilds = null;
-  try {
-    fullBuilds = fullText === null ? null : JSON.parse(fullText);
-  } catch {
-    fullBuilds = null;
-  }
+  if (!open) return noStoreJson({ ok: false, error: "GitHub did not answer" }, 502, API_CORS_HEADERS);
+  // The private repository not answering (not made yet, no access) never costs the other robots their list.
+  const time = (r) => (r.published_at ? Date.parse(r.published_at) || 0 : 0);
+  const releases = closed?.length ? [...open, ...closed].sort((a, b) => time(b) - time(a)) : open;
+  const fullBuilds = withPrivateFull(env, parsedOrNull(fullText), parsedOrNull(closedFullText));
   return noStoreJson({ ok: true, latest: latest?.tag ?? null, releases, full_builds: fullBuilds }, 200, API_CORS_HEADERS);
 }
 

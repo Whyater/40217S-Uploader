@@ -73,9 +73,14 @@ test('slots follow the robot', () => {
   assert.deepEqual(show(c874), [[1, '', 'RED Chronos', true], [2, '', 'BLUE Chronos', true]]);
   assert.deepEqual(show(c875), [[1, '', 'Chronos FWD', true], [2, '', 'Chronos FWD 2', true]]);
   assert.deepEqual(show(c601), [[1, '', 'Chronos', true], [2, '', 'Chronos 2', false]]);
-  assert.deepEqual(show(t12), [[1, 'Competition', 'Fireball', true], [2, 'Skills', 'Fireball Skills', true]]);
+  assert.deepEqual(show(t12), [[1, 'Competition', 'Fireball', true], [2, 'Skills', 'Fireball Skills', true],
+    [3, 'First Steps', 'Fireball First Steps', false], [8, 'First Day', 'Fireball First Day', false]]);
+  const whole = build(fireballRow(14, 'abc1236', '2027-01-07T00:00:00Z'), ['auton-test-hot.package.bin', 'first-steps-hot.package.bin', 'first-day-hot.package.bin']);
+  assert.deepEqual(show(whole).map((r) => [r[0], r[3]]), [[1, true], [2, true], [3, true], [8, true]]);
+  assert.equal(idleUploadText(whole, 'Fireball (Build 14)'), 'Ready to upload Fireball (Build 14) to slots 1, 2, 3, and 8.');
   // No build yet: what will go where.
-  assert.deepEqual(show(null, 'Fireball').map((r) => r.slice(0, 3)), [[1, 'Competition', 'Fireball'], [2, 'Skills', 'Fireball Skills']]);
+  assert.deepEqual(show(null, 'Fireball').map((r) => r.slice(0, 3)), [[1, 'Competition', 'Fireball'], [2, 'Skills', 'Fireball Skills'],
+    [3, 'First Steps', 'Fireball First Steps'], [8, 'First Day', 'Fireball First Day']]);
   assert.deepEqual(show(null, 'Chronos').map((r) => r.slice(0, 3)), [[1, '', 'Chronos'], [2, '', 'Chronos 2']]);
   assert.equal(show(null).length, 4);
 });

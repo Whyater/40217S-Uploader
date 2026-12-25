@@ -1079,6 +1079,84 @@ test("/asset serves a Fireball build by its tag and refuses robots it does not k
   assert.equal((await ask("nova-build-12-abc1234")).status, 400);
 });
 
+/* ---------- Fireball's private repository ---------- */
+
+const PRIVATE = "Whyater/40217S-Fireball-Builds";
+const privateEnv = (extra = {}) => lockedEnv({ FIREBALL_REPOSITORY: PRIVATE, ...extra });
+
+// Two repositories. asked keeps every api.github.com path, so a test can say where a build was looked for.
+function twoRepos({ open = [], closed = [], closedStatus = 200, closedFull = null, full = { version: 1, builds: [] } } = {}) {
+  const asked = [];
+  const base = github({ releases: open, assets: { [METEOR.tag_name]: { "release.json": "meteor json" } } });
+  const stub = async (url, options) => {
+    const at = String(url).replace("https://api.github.com/repos/", "");
+    asked.push(at);
+    if (at.startsWith(`${PRIVATE}/`)) {
+      if (closedStatus !== 200) return new Response("{}", { status: closedStatus });
+      const path = at.slice(PRIVATE.length);
+      if (path.startsWith("/releases?")) return Response.json(closed);
+      if (path.startsWith("/releases/tags/")) {
+        const found = closed.find((r) => path.endsWith(`/${r.tag_name}`));
+        return found ? Response.json({ assets: [{ id: 7, name: "first-day-hot.package.bin", size: 9 }] }) : new Response("{}", { status: 404 });
+      }
+      if (path === "/releases/assets/7") return new Response("first day");
+      if (path.startsWith("/contents/full-builds.json")) return closedFull ? Response.json(closedFull) : new Response("{}", { status: 404 });
+      return new Response("{}", { status: 404 });
+    }
+    if (at.includes("/contents/full-builds.json")) return Response.json(full);
+    if (at.endsWith("/releases/latest")) return Response.json(METEOR);
+    return base.stub(url, options);
+  };
+  return { stub, asked };
+}
+const builds = (stub, env = privateEnv()) => withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), env)).json());
+
+test("private: /builds joins Fireball's own repository, and Latest stays Meteor's", async () => {
+  const stray = release("build-999-abc1234", { name: "Build 999 (abc1234)", body: "Built from abc1234: Build 999", published_at: "2027-02-01T00:00:00Z" });
+  const { stub } = twoRepos({
+    open: [METEOR, CHRONOS], closed: [stray, FIREBALL],
+    full: { version: 1, builds: [{ tag: METEOR.tag_name, note: "m" }] },
+    closedFull: { builds: [{ tag: FIREBALL.tag_name, note: "f" }, { tag: "build-999-abc1234", note: "not its to say" }] },
+  });
+  const body = await builds(stub);
+  assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [[FIREBALL.tag_name, "Fireball"], [METEOR.tag_name, "Meteor"], [CHRONOS.tag_name, "Chronos"]]);
+  assert.equal(body.latest, METEOR.tag_name);
+  assert.deepEqual(body.full_builds.builds.map((b) => b.tag), [METEOR.tag_name, FIREBALL.tag_name]);
+});
+
+test("private: a Fireball build in the public repository is not listed", async () => {
+  const body = await builds(twoRepos({ open: [FIREBALL, METEOR] }).stub);
+  assert.deepEqual(body.releases.map((r) => r.tag), [METEOR.tag_name]);
+});
+
+test("private: no such repository, no access or an outage changes nothing for Meteor and Chronos", async () => {
+  const plain = await builds(twoRepos({ open: [METEOR, CHRONOS] }).stub, lockedEnv());
+  for (const closedStatus of [401, 403, 404]) {
+    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), plain, String(closedStatus));
+  }
+});
+
+test("private: a Fireball file comes from its repository only, a Meteor file never does, and both need the password", async () => {
+  const { stub, asked } = twoRepos({ open: [METEOR], closed: [FIREBALL] });
+  const ask = (tag, name, headers = authed) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=${name}`, { headers }), privateEnv()));
+  const day = await ask(FIREBALL.tag_name, "first-day-hot.package.bin");
+  assert.deepEqual([day.status, await day.text()], [200, "first day"]);
+  assert.ok(asked.length && asked.every((a) => a.startsWith(`${PRIVATE}/`)), asked.join(" "));
+  asked.length = 0;
+  assert.equal((await ask(METEOR.tag_name, "release.json")).status, 200);
+  assert.ok(asked.length && asked.every((a) => !a.startsWith(PRIVATE)), asked.join(" "));
+  asked.length = 0;
+  assert.equal((await ask(FIREBALL.tag_name, "first-day-hot.package.bin", {})).status, 401);
+  assert.equal(asked.length, 0);
+});
+
+test("the private repository is named once, in wrangler.toml, and is not the public one", async () => {
+  const toml = await (await import("node:fs/promises")).readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const name = /^FIREBALL_REPOSITORY = "([^"]*)"$/m.exec(toml)[1];
+  assert.notEqual(name, "Whyater/40217S-Uploader");
+  assert.ok(name === "" || /^Whyater\/[\w.-]+$/.test(name), name);
+});
+
 /* ---------- the practice page ---------- */
 
 const PAGE_TEXT = "<!doctype html><title>private practice page</title><script>1</script>";

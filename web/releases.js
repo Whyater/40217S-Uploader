@@ -3,7 +3,7 @@
 // they replace anything.
 
 import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
-import { DEFAULT_ROBOT, isBuildTag, knownRobot, listedRobot, uploadStop } from './robots.js';
+import { BRAIN_CHECK, DEFAULT_ROBOT, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, uploadStop } from './robots.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -16,10 +16,12 @@ export const MODES = [
 export const LEGACY_SLOT4 = { id: 'autopath', label: 'Auto Pathing', slot: 4, name: 'Scourge Auto Pathing', hot: 'autopath-hot.package.bin' };
 
 // The other robots' slots. Slot 2 is the same file for every robot. Chronos never had names for its slots, only
-// for its programs, so its labels are empty.
+// for its programs, so its labels are empty. Fireball's slot 8 is its measuring program, slot 3 its first drives.
 const OTHER_SLOTS = {
   Chronos: [{ ...MODES[0], label: '', name: 'Chronos' }, { ...MODES[1], label: '', name: 'Chronos 2' }],
-  Fireball: [{ ...MODES[0], name: 'Fireball' }, { ...MODES[1], label: 'Skills', name: 'Fireball Skills' }],
+  Fireball: [{ ...MODES[0], name: 'Fireball' }, { ...MODES[1], label: 'Skills', name: 'Fireball Skills' },
+    { id: 'first-steps', label: 'First Steps', slot: 3, name: 'Fireball First Steps', hot: 'first-steps-hot.package.bin' },
+    { id: 'first-day', label: 'First Day', slot: 8, name: 'Fireball First Day', hot: 'first-day-hot.package.bin' }],
 };
 
 const REQUIRED = ['hot.package.bin', 'cold.package.bin', 'project.pros'];
@@ -67,7 +69,7 @@ export function modeById(build, modeId) {
     const m = slot4Mode(build);
     return m.id === modeId ? m : MODES[3];
   }
-  return MODES.find((m) => m.id === modeId) || null;
+  return [...MODES, ...OTHER_SLOTS.Fireball].find((m) => m.id === modeId) || null;
 }
 
 export function modeAvailable(build, modeId) {
@@ -77,12 +79,12 @@ export function modeAvailable(build, modeId) {
   return !!build.files[mode.hot] && !!build.files['cold.package.bin'] && !!build.files['project.pros'];
 }
 
-// The slots a build would fill, in slot order: four for Meteor, two for the others. present: false means
-// the build has no program for that slot. With no build, `robot` says whose slots to list.
+// The slots a build would fill, in slot order: 1 to 4 for Meteor, 1 and 2 for Chronos, 1, 2, 3 and 8 for Fireball.
+// present: false means the build has no program for that slot. With no build, `robot` says whose slots to list.
 export function slotModes(build, robot = build ? listedRobot(build.release) : DEFAULT_ROBOT) {
   // A build with its own program name (Chronos) puts that name on slot 1.
   const notes = build && build.release && build.release.notes;
-  const [one, two] = OTHER_SLOTS[robot] || MODES;
+  const [one, two, ...rest] = OTHER_SLOTS[robot] || MODES;
   const own = programName(notes);
   const first = own ? { ...one, name: own } : one;
   const s2 = slot2Name(notes);
@@ -90,7 +92,7 @@ export function slotModes(build, robot = build ? listedRobot(build.release) : DE
   if (s2) second.name = s2;
   // No name of its own: slot 1's, numbered, so a Chronos program is never called Scourge on the brain.
   else if (robot === 'Chronos' && own) second.name = `${own.slice(0, 18).trim()} 2`;
-  const modes = OTHER_SLOTS[robot] ? [first, second] : [first, second, MODES[2], slot4Mode(build)];
+  const modes = OTHER_SLOTS[robot] ? [first, second, ...rest] : [first, second, MODES[2], slot4Mode(build)];
   return modes.map((m) => ({ ...m, present: !!build && modeAvailable(build, m.id) }));
 }
 
@@ -296,6 +298,20 @@ export function lostText(lost) {
 
 export function erasedSlots(files) {
   return [...new Set((files || []).map((f) => Number((/^slot_(\d+)\.bin$/.exec(f) || [])[1])))].filter((n) => n);
+}
+
+/**
+ * Looks at the Brain before anything is sent to it. True means go on.
+ * readPrograms() gives [{ slot, name }] and may fail; ask(question) shows the question and gives true for "go on".
+ * Returns { go, why }: why is the line to show when nothing was sent.
+ */
+export async function checkBrain(robot, readPrograms, ask) {
+  if (!BRAIN_CHECK[robot]) return { go: true, why: '' };
+  let programs = null;
+  try { programs = await readPrograms(); } catch (e) { /* not read: the question says so */ }
+  const question = brainQuestion(programs, robot);
+  if (!question || (await ask(question)) === true) return { go: true, why: '' };
+  return { go: false, why: notUploaded(question, robot) };
 }
 
 /**

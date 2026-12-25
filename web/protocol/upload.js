@@ -257,6 +257,53 @@ export async function queryBrain(port, opts = {}) {
   }
 }
 
+const INI_MAX_BYTES = 2048; // a program's ini is about 200 bytes
+
+/** V5Device.read_file (flash) for a small file. */
+async function readSmallFile(dev, name) {
+  const { addr } = await dev.getFileMetadataByName(name, 'user');
+  const meta = await dev.ftInitialize(name, { function: 'download', addr });
+  try {
+    const size = Math.min(meta.fileSize, INI_MAX_BYTES);
+    if (meta.maxPacketSize <= 0) throw v5Error('BAD_RESPONSE', { why: 'max packet size of 0', meta });
+    const out = new Uint8Array(size);
+    for (let at = 0; at < size; at += meta.maxPacketSize) out.set(await dev.ftRead(addr + at, Math.min(meta.maxPacketSize, size - at)), at);
+    return out;
+  } finally {
+    await dev.ftComplete();
+  }
+}
+
+/**
+ * The names of the programs in `slots`, as the Brain's own screen shows them: [{ slot, name }], in slot order.
+ * Changes nothing on the Brain. Throws when it can't be read, or takes longer than limitMs.
+ */
+export async function readProgramNames(port, slots, { limitMs = 8000, ...opts } = {}) {
+  const { conn, dev } = openDevice(port, { retries: 1, ...opts });
+  const end = Date.now() + limitMs;
+  const inTime = () => { if (Date.now() > end) throw v5Error('NO_RESPONSE', { why: `the programs were not read in ${limitMs} ms` }); };
+  try {
+    // Over the radio an answer takes longer, as in withDownloadChannel. The channel itself stays as it is.
+    if ((await firstContact(dev)).product === PRODUCT.CONTROLLER) dev.defaultTimeout = 2;
+    const files = new Set();
+    const count = await dev.getDirCount('user');
+    for (let i = 0; i < count; i++) {
+      inTime();
+      files.add((await dev.getFileMetadataByIdx(i)).filename);
+    }
+    const out = [];
+    for (const slot of slots) {
+      if (!files.has(`slot_${slot}.ini`)) continue;
+      inTime();
+      const text = new TextDecoder().decode(await readSmallFile(dev, `slot_${slot}.ini`));
+      out.push({ slot, name: (/^\s*name\s*=\s*(.*?)\s*$/im.exec(text) || [])[1] || '' });
+    }
+    return out;
+  } finally {
+    await conn.close();
+  }
+}
+
 /**
  * Upload a PROS program the way `pros upload` does (quirk 0).
  *

@@ -265,6 +265,10 @@ cached copies are only read after the password check.
   - Lockdown: a session token is required (`401` without it, including with
     `X-Team-Code`). Every send is labelled.
   - Senders can't set labels themselves either way.
+  - A run from the practice page has the title `Practice run <date> (simulated)`
+    and the word SIMULATED in its first line; each needs the other. It is filed
+    with the label `simulated`, never `team`, and answers `on_map: false`, so
+    nothing that reads the robot's results takes it for one. Lockdown only.
 - `POST /plans`, with team auth and `X-Scourge-Client`: files a route someone drew
   on the map as one issue titled `Proposed auto plan: <name>`, labelled
   `proposed-auto-plan` when the label exists. Answers `201 {ok, issue}`. A plan

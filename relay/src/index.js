@@ -9,6 +9,10 @@ const MAX_PARTS = 12; // 600000 chars always fits: part headers and whole-line p
 const MAX_RECORDED_BYTES = 10_000_000;
 const PAGES_ORIGIN = "https://whyater.github.io";
 const TEAM_LABEL = "team";
+// Runs from the practice page, sent by the apps. Never labelled "team" and never titled "Robot data", so nothing that
+// reads the robot's results takes one for a robot run.
+const SIMULATED_LABEL = "simulated";
+const PRACTICE_TITLE = /^Practice run \d{4}-\d{2}-\d{2} \(simulated\)$/;
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": PAGES_ORIGIN,
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -1747,7 +1751,8 @@ async function handleResults(request, env) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return resultsResponse({ ok: false, error: "JSON must be an object" }, 400);
   }
-  if (typeof payload.title !== "string" || !/^Robot data \d{4}-\d{2}-\d{2}$/.test(payload.title)) {
+  const simulated = locked && typeof payload.title === "string" && PRACTICE_TITLE.test(payload.title);
+  if (!simulated && (typeof payload.title !== "string" || !/^Robot data \d{4}-\d{2}-\d{2}$/.test(payload.title))) {
     return resultsResponse({ ok: false, error: "invalid title" }, 400);
   }
   if (typeof payload.body !== "string") {
@@ -1763,7 +1768,7 @@ async function handleResults(request, env) {
   }
   const lineEnding = payload.body[firstBreak] === "\r" ? "\r\n" : "\n";
   const header = payload.body.slice(0, firstBreak);
-  if (!header.startsWith("Uploader ") || header.length > 300) {
+  if (!header.startsWith("Uploader ") || header.length > 300 || header.includes("SIMULATED") !== simulated) {
     return resultsResponse({ ok: false, error: "invalid body header" }, 400);
   }
   const afterHeader = payload.body.slice(firstBreak + lineEnding.length);
@@ -1785,8 +1790,8 @@ async function handleResults(request, env) {
 
   // Only the relay sets the label: a sender can only earn it with the team code, and a wrong code still files.
   // In lockdown every send got past the password, so every send is labelled.
-  const onMap = locked || (Boolean(env.TEAM_CODE) && sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE));
-  const labels = onMap ? { labels: [TEAM_LABEL] } : {};
+  const onMap = !simulated && (locked || (Boolean(env.TEAM_CODE) && sameSecret(request.headers.get("X-Team-Code"), env.TEAM_CODE)));
+  const labels = simulated ? { labels: [SIMULATED_LABEL] } : onMap ? { labels: [TEAM_LABEL] } : {};
 
   const numbers = [];
   let allLabelled = onMap;
@@ -1796,7 +1801,7 @@ async function handleResults(request, env) {
     try {
       response = await createIssue(env, { ...fields, ...labels });
       // A label problem must never lose the results: file them unlabelled, and say they won't reach the map.
-      if (onMap && response.status === 422) {
+      if (labels.labels && response.status === 422) {
         allLabelled = false;
         response = await createIssue(env, fields);
       }

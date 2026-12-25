@@ -1273,3 +1273,28 @@ test("practice: a page that is too big is refused, by header and by size", async
   assert.equal((await worker.fetch(signed("publish", sha(big), { body: big }), env)).status, 413);
   assert.equal((await worker.fetch(signed("publish", PAGE_SHA, { body: "x", over: { "Content-Length": "20000001" } }), env)).status, 413);
 });
+
+/* ---------- simulated runs ---------- */
+
+test("results: a practice run is filed as simulated, never as the robot's", async () => {
+  const filed = [];
+  const stub = async (url, options) => { filed.push(JSON.parse(options.body)); return Response.json({ number: 240 + filed.length, labels: (filed.at(-1).labels ?? []).map((name) => ({ name })) }, { status: 201 }); };
+  const title = "Practice run 2026-12-24 (simulated)";
+  const first = "Uploader 1.15.0, SIMULATED practice, not a robot, UTC 2026-12-24T23:00:00Z";
+  const send = (fields, headers = { ...authed, "X-Scourge-Client": "mac-uploader 1.15.0" }) => withFetch(stub, () => worker.fetch(call("/results", { method: "POST", headers, body: JSON.stringify(fields) }), lockedEnv()));
+  const ok = await send({ title, body: `${first}\n\nFILE run.json\nabc` });
+  assert.deepEqual([ok.status, await ok.json()], [201, { ok: true, issues: [241], on_map: false }]);
+  assert.deepEqual([filed[0].title, filed[0].labels], [title, ["simulated"]]);
+  // A long one is split, and every part says so.
+  const long = await send({ title, body: `${first}\n\n${"x".repeat(76).concat("\n").repeat(1500)}` });
+  assert.equal(long.status, 201);
+  assert.ok(filed.length >= 3 && filed.slice(1).every((i) => i.title.startsWith(title) && i.body.startsWith(first) && i.labels.join() === "simulated"));
+  const before = filed.length;
+  assert.equal((await send({ title, body: "Uploader 1.15.0, tester build 9\n\nabc" })).status, 400, "the title alone");
+  assert.equal((await send({ title: "Robot data 2026-12-24", body: `${first}\n\nabc` })).status, 400, "simulated data under the robot's title");
+  assert.equal((await send({ title: "Practice run 2026-12-24", body: `${first}\n\nabc` })).status, 400);
+  assert.equal((await send({ title, body: `${first}\n\nabc` }, { "X-Scourge-Client": "x", "X-Partner-Code": "archive-pass" })).status, 401, "no session");
+  assert.equal(filed.length, before);
+  const robot = await send({ title: "Robot data 2026-12-24", body: "Uploader 1.15.0, tester build 9\n\nR,1,2" });
+  assert.deepEqual([(await robot.json()).on_map, filed.at(-1).labels], [true, ["team"]], "the robot's own results as before");
+});

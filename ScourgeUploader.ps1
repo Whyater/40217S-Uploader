@@ -120,7 +120,7 @@ $script:OtherModes = @{
 # The robot picked in the Robot code section (robot.json). Everything on the Upload view follows it;
 # the Route Map is always Meteor's.
 $script:Robot = 'Meteor'
-$script:UploaderVersion = '2.15.0'
+$script:UploaderVersion = '2.16.0'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
@@ -140,7 +140,8 @@ $script:PollSeconds = 5        # how often to check for a plugged-in brain while
 $script:UploadTimeoutSec = 600 # wireless uploads through a controller can take minutes
 $script:LinkWaitSec = 30       # how long to wait for the controller's radio link between slots
 $script:ResultsUrl = $script:RelayBase + '/results'
-# The web uploader with its Practice tab showing. The browser signs in with the team password by itself; this app's
+# The web uploader with its Practice tab showing, for a computer that can't show the simulator in this window. The
+# browser signs in with the team password by itself; this app's
 # session token is never put in an address.
 $script:PracticeUrl = $script:RelayBase + '/?tab=practice'
 $script:OpenAddress = { param($Address) Start-Process $Address } # -SelfTest puts its own here
@@ -787,6 +788,145 @@ $SharedCode = {
         } finally {
             Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
         }
+    }
+
+    # The practice simulator: one private page the relay hands to a signed-in team member. It is kept in the app's own
+    # folder so the tab works with no internet, named by its fingerprint. Returns @{ Sha; Updated; File } or $null when
+    # there is none or the file is not what was saved.
+    function Get-PracticeCopy {
+        param([string]$InstallDir)
+        try {
+            $dir = Join-Path $InstallDir 'practice'
+            $d = [System.IO.File]::ReadAllText((Join-Path $dir 'current.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            $sha = [string]$d.sha256
+            if ($sha -cnotmatch '^[0-9a-f]{64}$') { return $null }
+            $file = Join-Path $dir ($sha + '.html')
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -cne $sha) { return $null }
+            return @{ Sha = $sha; Updated = [string]$d.updated; File = $file }
+        } catch { return $null }
+    }
+
+    function Remove-PracticeCopy {
+        param([string]$InstallDir)
+        Remove-Item -LiteralPath (Join-Path $InstallDir 'practice') -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # Asks the relay for the page, telling it which one is here, and keeps a newer one. The page counts only when it is
+    # the one its fingerprint names. Taken down by the team (404) or a session that ended (401): the copy here goes too.
+    # Returns @{ Status = 'fresh' | 'unchanged' | 'notfound' | 'unauthorized' | 'offline' | 'error'; Error }.
+    function Update-PracticeCopy {
+        param([string]$RelayBase, [string]$Code, [string]$InstallDir)
+        $uri = $RelayBase.TrimEnd('/') + '/practice'
+        if (-not (Test-RelayUrl $uri)) { return @{ Status = 'error'; Error = 'The relay address is not secure, so it was not used.' } }
+        $have = Get-PracticeCopy $InstallDir
+        $response = $null
+        try {
+            $request = [System.Net.HttpWebRequest]::Create($uri)
+            $request.AllowAutoRedirect = $false
+            $request.Timeout = 30000
+            $request.ReadWriteTimeout = 30000
+            $request.AutomaticDecompression = [System.Net.DecompressionMethods]'GZip, Deflate'
+            $request.UserAgent = 'ScourgeUploader-Windows'
+            if ($Code) { $request.Headers.Add('X-Scourge-Session', $Code) }
+            if ($null -ne $have) { $request.Headers.Add('If-None-Match', '"' + $have.Sha + '"') }
+            try { $response = $request.GetResponse() } catch {
+                # Every answer but a 2xx comes as an exception, a 304 too.
+                $web = $_.Exception
+                while (($null -ne $web) -and ($web -isnot [System.Net.WebException])) { $web = $web.InnerException }
+                if ($null -eq $web) { return @{ Status = 'error'; Error = $_.Exception.Message } }
+                if ($null -eq $web.Response) { return @{ Status = 'offline'; Error = $web.Message } }
+                $response = $web.Response
+            }
+            $http = [int]$response.StatusCode
+            if (($http -eq 304) -and ($null -ne $have)) { return @{ Status = 'unchanged'; Error = '' } }
+            if ($http -eq 401) { Remove-PracticeCopy $InstallDir; return @{ Status = 'unauthorized'; Error = 'The team password was not accepted.' } }
+            if ($http -eq 404) { Remove-PracticeCopy $InstallDir; return @{ Status = 'notfound'; Error = 'The team has no simulator up right now.' } }
+            if ($http -ne 200) { return @{ Status = 'error'; Error = ('The relay answered with HTTP ' + $http + '.') } }
+            $named = ([string]$response.Headers['ETag']).Replace('W/', '').Trim('"', ' ')
+            $memory = New-Object System.IO.MemoryStream
+            $stream = $response.GetResponseStream()
+            try {
+                $buffer = New-Object byte[] 65536
+                while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $memory.Write($buffer, 0, $n)
+                    if ($memory.Length -gt 25000000) { return @{ Status = 'error'; Error = 'The simulator is too big.' } }
+                }
+            } finally { $stream.Dispose() }
+            $bytes = $memory.ToArray()
+            $hash = [System.Security.Cryptography.SHA256]::Create()
+            try { $sha = ([BitConverter]::ToString($hash.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant() } finally { $hash.Dispose() }
+            if ($sha -cne $named) { return @{ Status = 'error'; Error = 'The simulator did not download whole.' } }
+            # The page first, then the record that points to it, then the old page goes.
+            $dir = Join-Path $InstallDir 'practice'
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $dir ($sha + '.html')), $bytes)
+            [System.IO.File]::WriteAllText((Join-Path $dir 'current.json'), (@{ sha256 = $sha; updated = [string]$response.Headers['Last-Modified'] } | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+            Get-ChildItem -LiteralPath $dir -Filter '*.html' | Where-Object { $_.Name -cne ($sha + '.html') } | Remove-Item -Force -ErrorAction SilentlyContinue
+            return @{ Status = 'fresh'; Error = '' }
+        } catch {
+            return @{ Status = 'error'; Error = $_.Exception.Message }
+        } finally { if ($null -ne $response) { $response.Close() } }
+    }
+
+    # Microsoft's WebView2 for .NET (BSD licence, see THIRD_PARTY_NOTICES.md): three files that put the web view every
+    # current Windows has into this window. Taken once from nuget.org, each checked against the fingerprint written here,
+    # and checked again each time before use. Returns @{ Status = 'ok' | 'missing' | 'error'; Dir; Error }.
+    function Get-WebViewKit {
+        param([string]$InstallDir, [switch]$Download)
+        $version = '1.0.4402.50'
+        $arch = 'x64'
+        if ([IntPtr]::Size -eq 4) { $arch = 'x86' } elseif ([string]$env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { $arch = 'arm64' }
+        $loader = @{ x64 = 'aab9cedc175f7c4173a864e4d8b5708ccde7a2bd5fd07ea7365e85944e6aaff3'; x86 = '7782c66ae298078f23ac495e3a764b893c2188ee2d228504d1162c46349a2516'; arm64 = 'd5f5467191f52532241655de80558723eb6301c4bc6277cb3b4c5589eda9e8f6' }
+        $files = @(
+            @{ From = 'lib/net462/Microsoft.Web.WebView2.Core.dll'; Name = 'Microsoft.Web.WebView2.Core.dll'; Sha = 'e0d7ce1a7cd11f5ba3ca15986eef8fee405b40b72aa69d0fa98030baa910b9e7' },
+            @{ From = 'lib/net462/Microsoft.Web.WebView2.WinForms.dll'; Name = 'Microsoft.Web.WebView2.WinForms.dll'; Sha = '8427511721a4cb7ada8d0e4466a46ef34106a20f9dfdf51f3ff0b12d969ec494' },
+            @{ From = ('runtimes/win-' + $arch + '/native/WebView2Loader.dll'); Name = 'WebView2Loader.dll'; Sha = $loader[$arch] })
+        $dir = Join-Path $InstallDir ('webview2\' + $version + '-' + $arch)
+        $good = {
+            foreach ($f in $files) {
+                $p = Join-Path $dir $f.Name
+                if (-not (Test-Path -LiteralPath $p)) { return $false }
+                if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -cne $f.Sha) { return $false }
+            }
+            return $true
+        }
+        try {
+            if (& $good) { return @{ Status = 'ok'; Dir = $dir; Error = '' } }
+            if (-not $Download) { return @{ Status = 'missing'; Dir = $dir; Error = '' } }
+            $zip = Join-Path ([System.IO.Path]::GetTempPath()) ('scourge-webview2-' + [Guid]::NewGuid().ToString('N') + '.zip')
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -Uri ('https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/' + $version) -OutFile $zip -UseBasicParsing -TimeoutSec 120
+                if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b') { return @{ Status = 'error'; Dir = $dir; Error = 'The WebView2 download did not match its fingerprint, so it was not used.' } }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+                try {
+                    foreach ($f in $files) { [System.IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($f.From), (Join-Path $dir $f.Name), $true) }
+                } finally { $archive.Dispose() }
+            } finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+            if (& $good) { return @{ Status = 'ok'; Dir = $dir; Error = '' } }
+            return @{ Status = 'error'; Dir = $dir; Error = 'The WebView2 files did not match their fingerprints, so they were not used.' }
+        } catch { return @{ Status = 'error'; Dir = $dir; Error = $_.Exception.Message } }
+    }
+
+    # A run or a set of drills from the simulator as the relay takes it: its own title and first line say it is simulated,
+    # so it never counts as the robot's. Packed (deflate, then text), because a run is thousands of numbers in one line.
+    function New-PracticeIssue {
+        param([string]$Name, [byte[]]$Bytes, [string]$Version, [datetime]$Now = [DateTime]::UtcNow)
+        $memory = New-Object System.IO.MemoryStream
+        $packer = New-Object System.IO.Compression.DeflateStream($memory, [System.IO.Compression.CompressionMode]::Compress, $true)
+        $packer.Write($Bytes, 0, $Bytes.Length)
+        $packer.Dispose()
+        $text = [Convert]::ToBase64String($memory.ToArray())
+        $lines = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt $text.Length; $i += 76) { $lines.Add($text.Substring($i, [math]::Min(76, $text.Length - $i))) }
+        $hash = [System.Security.Cryptography.SHA256]::Create()
+        try { $sha = ([BitConverter]::ToString($hash.ComputeHash($Bytes))).Replace('-', '').ToLowerInvariant() } finally { $hash.Dispose() }
+        $clean = ($Name -replace '[^A-Za-z0-9._-]', '')
+        if ($clean.Length -gt 100) { $clean = $clean.Substring(0, 100) }
+        $body = 'Uploader ' + $Version + ', SIMULATED practice, not a robot, UTC ' + $Now.ToString('yyyy-MM-ddTHH:mm:ssZ') + "`n`nFILE " + $clean + ', ' + $Bytes.Length + ' bytes, sha256 ' + $sha + "`nPACKED deflate, base64`n" + ($lines.ToArray() -join "`n")
+        return @{ Title = ('Practice run ' + $Now.ToLocalTime().ToString('yyyy-MM-dd') + ' (simulated)'); Body = $body }
     }
 
     # Logs in: POST <relay>/login with {"code": <password>}. This is the only place the password is sent; the relay
@@ -3300,6 +3440,13 @@ $CheckBody    = {
     $r.Robot = [string]$A.Robot
     $r
 }
+# What the Practice tab still needs: the web view's files and the newest page.
+$PracticeBody = {
+    $page = Update-PracticeCopy -RelayBase $A.RelayBase -Code $A.Code -InstallDir $A.InstallDir
+    if ($A.Download) { $kit = Get-WebViewKit -InstallDir $A.InstallDir -Download } else { $kit = Get-WebViewKit -InstallDir $A.InstallDir }
+    return @{ Kit = $kit; Page = $page }
+}
+
 $SendBody = {
     $result = @{ Status = 'error'; Error = '' }
     try {
@@ -4712,16 +4859,34 @@ function New-MainForm {
     $ui.HeaderSub = New-Label '40217S robot code' 0 0 10 10 $f.Sub $c.Muted
     $ui.Header.Controls.AddRange(@($ui.HeaderTitle, $ui.HeaderSub))
     $ui.HeaderLine = New-Line 0 0 10
-    # View switch, right side of the header: Upload and Route Map. Practice stands apart from them: it opens the
-    # browser (the arrow says so), where game controllers are known to work, and nothing in this window changes.
+    # View switch, right side of the header: Upload, Route Map and Practice.
     $ui.SegUpload = New-FlatButton 'Upload' 0 0 10 10 $false
     $ui.SegMap = New-FlatButton 'Route Map' 0 0 10 10 $false
     $ui.SegUpload.Tag = 'segment'
     $ui.SegMap.Tag = 'segment'
-    $ui.PracticeButton = New-FlatButton ('Practice ' + [char]0x2197) 0 0 10 10 $false
-    $ui.PracticeButton.AccessibleName = 'Practice, opens in your browser'
-    $ui.Header.Controls.AddRange(@($ui.SegUpload, $ui.SegMap, $ui.PracticeButton))
+    $ui.PracticeButton = New-FlatButton 'Practice' 0 0 10 10 $false
+    $ui.PracticeButton.Tag = 'segment'
+    $ui.PracticeFull = New-FlatButton 'Full screen (F11)' 0 0 10 10 $false
+    $ui.PracticeFull.Visible = $false
+    $ui.Header.Controls.AddRange(@($ui.SegUpload, $ui.SegMap, $ui.PracticeButton, $ui.PracticeFull))
     $form.Controls.AddRange(@($ui.Header, $ui.HeaderLine))
+    # The Practice tab's own few words and buttons. The simulator itself is put in by Show-PracticePage.
+    $ui.PracticeWords = New-Label '' 0 0 10 10 $f.Base $c.Muted
+    $ui.PracticeWords.AutoEllipsis = $false
+    $ui.PracticeWords.TextAlign = [System.Drawing.ContentAlignment]::BottomCenter
+    $ui.PracticeNote = New-Label '' 0 0 10 10 $f.Base $c.Muted
+    $ui.PracticeNewer = New-Object System.Windows.Forms.LinkLabel
+    $ui.PracticeNewer.Text = 'Open it'
+    $ui.PracticeNewer.TextAlign = [System.Drawing.ContentAlignment]::TopRight
+    $ui.PracticeNewer.LinkBehavior = [System.Windows.Forms.LinkBehavior]::HoverUnderline
+    $ui.PracticeNewer.LinkColor = $c.Accent
+    $ui.PracticeNewer.ActiveLinkColor = $c.AccentDown
+    $ui.PracticeNewer.Font = $f.Base
+    $ui.PracticeAgain = New-FlatButton 'Try again' 0 0 10 10 $false
+    $ui.PracticeBrowse = New-FlatButton 'Open in browser' 0 0 10 10 $false
+    $ui.PracticeControls = @($ui.PracticeWords, $ui.PracticeNote, $ui.PracticeNewer, $ui.PracticeAgain, $ui.PracticeBrowse)
+    foreach ($ctl in $ui.PracticeControls) { $ctl.Visible = $false }
+    $form.Controls.AddRange($ui.PracticeControls)
 
     # Robot code section
     $ui.CodeLabel = New-Label 'ROBOT CODE' 0 0 10 10 $f.Section $c.Muted
@@ -4750,7 +4915,8 @@ function New-MainForm {
     $ui.BuildBox.Visible = $false
     # The closed box cuts a long note or name short; hovering it shows the picked build's whole row.
     $ui.BuildTip = New-Object System.Windows.Forms.ToolTip
-    $ui.BuildTip.SetToolTip($ui.PracticeButton, 'Open the driving simulator in your browser. Sign in there once with the team password.')
+    $ui.BuildTip.SetToolTip($ui.PracticeButton, 'The driving simulator')
+    $ui.BuildTip.SetToolTip($ui.PracticeFull, 'F11 goes in and out of full screen')
     $ui.BuildMeta = New-Label '' 0 0 10 10 $f.Small $c.Muted
     $ui.BuildMeta.AutoEllipsis = $false
     # Keep, rename, or stop keeping the picked build. Only the ones that apply show.
@@ -4917,7 +5083,12 @@ function New-MainForm {
     $ui.PasswordLink.Add_LinkClicked({ Invoke-Safe { Switch-TeamPassword } })
     $ui.SegUpload.Add_Click({ Invoke-Safe { Set-View 'upload' } })
     $ui.SegMap.Add_Click({ Invoke-Safe { Set-View 'map' } })
-    $ui.PracticeButton.Add_Click({ Invoke-Safe { Open-Practice } })
+    $ui.PracticeButton.Add_Click({ Invoke-Safe { Set-View 'practice' } })
+    $ui.PracticeFull.Add_Click({ Invoke-Safe { Set-PracticeFull (-not $script:Practice.Full) } })
+    $ui.PracticeAgain.Add_Click({ Invoke-Safe { Close-PracticePage; Open-Practice } })
+    $ui.PracticeBrowse.Add_Click({ Invoke-Safe { Open-PracticeBrowser } })
+    $ui.PracticeNewer.Add_LinkClicked({ Invoke-Safe { Close-PracticePage; Open-Practice } })
+    $form.Add_SizeChanged({ Invoke-Safe { Update-PracticeLayout } })
     $ui.MapWholeButton.Add_Click({ Invoke-Safe { Switch-MapWhole } })
     $ui.MapRefresh.Add_LinkClicked({ Invoke-Safe { Start-MapRefresh } })
     $ui.MapRouteBox.Add_SelectedIndexChanged({ Invoke-Safe { Select-CloudRoute } })
@@ -4979,6 +5150,7 @@ function New-MainForm {
         }
         $script:Ui.JobTimer.Stop()
         $script:Ui.PollTimer.Stop()
+        Close-PracticePage
         # Kill any pros.exe still running. Otherwise it could keep holding the
         # brain's USB port and the next upload would fail.
         Stop-Background
@@ -4996,6 +5168,7 @@ function Update-Layout {
     $form = $ui.Form
     if ($null -eq $form) { return }
     if ($script:View -eq 'map') { Update-MapLayout; return }
+    if ($script:View -eq 'practice') { Update-PracticeLayout; return }
     $scrolled = Reset-FormScroll
     $W = Px 480
     $M = Px 24
@@ -5437,6 +5610,7 @@ function Update-ViewButtons {
     $ui = $script:Ui
     Set-SegmentStyle $ui.SegUpload ($script:View -eq 'upload')
     Set-SegmentStyle $ui.SegMap ($script:View -eq 'map')
+    Set-SegmentStyle $ui.PracticeButton ($script:View -eq 'practice')
     Set-SegmentStyle $ui.MapWholeButton ([bool]$script:Map.Whole)
     # Skills has one fixed start: Left shows as the only side and neither button works. Drawing a plan still picks a side.
     $p = $script:Plan
@@ -5452,19 +5626,426 @@ function Update-ViewButtons {
     $ui.MapSideR.Enabled = $sideFree -and ($only -cne 'L')
 }
 
-# Opens the practice simulator in the browser. It touches nothing here, so it may be opened in the middle of a job.
-function Open-Practice {
+# ---------------------------------------------------------------------------
+# The Practice tab: the team's driving simulator in the web view Windows brings along (WebView2). Its page comes from
+# this computer's copy (Update-PracticeCopy) and can reach no address. The web view exists only while the tab shows and
+# no upload or recording runs, so a run and the robot never share the controller or the computer. Controllers: the web
+# view's own Gamepad API, the same one Edge and Chrome have. Without WebView2 the tab opens the browser, as it did before.
+# ---------------------------------------------------------------------------
+
+$script:PracticePage = $script:RelayBase + '/practice'
+$script:Practice = @{ Stage = 'closed'; Web = $null; Newer = $false; Full = $false; Note = ''; Problem = ''; Wait = $null; Files = $null; Saves = $null; Run = 0; Shown = ''; Asking = $false; Sending = $false }
+$script:Practice.Files = New-Object System.Collections.ArrayList
+$script:Practice.Saves = New-Object System.Collections.ArrayList
+
+# The same rules the relay sends with the page: it can run, and it can reach nothing.
+$script:PracticeRules = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' data: blob:; worker-src blob:; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; media-src data: blob:; connect-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+# Runs before anything of the page: files go to this app's own question instead of a share window, and F11 reaches the app.
+$script:PracticeHelper = @'
+(() => {
+  Object.defineProperty(Navigator.prototype, 'canShare', { value: () => false });
+  Object.defineProperty(window, 'SCOURGE_APP', { value: Object.freeze({ system: 'windows', version: 'VERSION' }) });
+  addEventListener('keydown', (e) => { if (e.code === 'F11') { e.preventDefault(); e.stopImmediatePropagation(); chrome.webview.postMessage('fullscreen'); } }, true);
+})();
+'@
+
+# Opens the web uploader's Practice tab in the browser.
+function Open-PracticeBrowser {
     try { & $script:OpenAddress $script:PracticeUrl } catch {
         Add-LogText ('Could not open the browser: ' + $_.Exception.Message)
         if (-not $script:Busy) { Set-Status ('Could not open the browser. Open ' + $script:PracticeUrl + ' yourself.') 'error' }
     }
 }
 
-# The two view buttons sit in the header, joined edge to edge, with Practice to the right of them at the header's end.
+# This computer can't show the simulator in the window: say why in the log, open the browser instead, and go back.
+function Use-PracticeBrowser {
+    param([string]$Why)
+    Add-LogText ('Practice: ' + $Why + ' The browser is used instead.')
+    if ($script:View -ceq 'practice') { Set-View 'upload' }
+    Open-PracticeBrowser
+    if (-not $script:Busy) { Set-Status 'The simulator opened in your browser, because it could not open in this window. Details says why.' 'info' }
+}
+
+# True while an upload or a recording needs the robot.
+function Test-PracticeHeld { return ([bool]$script:Recording -or ($script:Busy -and ($script:BusyKind -eq 'upload'))) }
+
+function Open-Practice {
+    $p = $script:Practice
+    $p.Note = ''
+    $p.Problem = ''
+    $p.Newer = $false
+    if (Test-PracticeHeld) { $p.Stage = 'waiting'; Update-PracticeLayout; return }
+    $p.Stage = 'loading'
+    Update-PracticeLayout
+    # With everything here already the page opens at once; the relay is asked for a newer one meanwhile.
+    $kit = Get-WebViewKit -InstallDir $InstallDir
+    $copy = Get-PracticeCopy $InstallDir
+    if (($kit.Status -eq 'ok') -and ($null -ne $copy)) { Show-PracticePage $kit.Dir $copy }
+    if ($script:View -ceq 'practice') { Start-PracticeFetch }
+}
+
+# Gets what is missing: the web view's files (first time only) and the newest page.
+function Start-PracticeFetch {
+    param([switch]$Quiet)
+    $p = $script:Practice
+    Initialize-Cloud
+    if ($p.Asking -or (-not $script:Cloud.Code)) { return }
+    $p.Asking = $true
+    Start-BgJob $PracticeBody @{ RelayBase = $script:RelayBase; Code = [string]$script:Cloud.Code; InstallDir = $InstallDir; Download = (-not $Quiet) } {
+        param($r)
+        $script:Practice.Asking = $false
+        Complete-PracticeFetch $r
+    }
+}
+
+function Complete-PracticeFetch {
+    param($R)
+    $p = $script:Practice
+    $status = [string]$R.Page.Status
+    if ($script:View -cne 'practice') { return }
+    if ($status -eq 'unauthorized') {
+        Set-View 'upload'
+        if (Resolve-RelayUnauthorized) { Set-View 'practice' }
+        return
+    }
+    if ($status -eq 'notfound') { Close-PracticePage; $p.Stage = 'problem'; $p.Problem = [string]$R.Page.Error; Update-PracticeLayout; return }
+    # A page is up already, or on its way up: a newer one waits until it is asked for.
+    if ($null -ne $p.Web) {
+        if ($status -eq 'fresh') { $p.Newer = $true; Update-PracticeLayout }
+        return
+    }
+    if ($p.Stage -ne 'loading') { return }
+    if ([string]$R.Kit.Status -ne 'ok') { Use-PracticeBrowser ('the web view files could not be had: ' + [string]$R.Kit.Error); return }
+    $copy = Get-PracticeCopy $InstallDir
+    if ($null -eq $copy) {
+        $p.Stage = 'problem'
+        $p.Problem = 'The simulator could not be had: ' + [string]$R.Page.Error
+        if ($status -eq 'offline') { $p.Problem = 'There is no internet, and this computer has not opened the simulator before. Open it once with internet, then it works without.' }
+        Update-PracticeLayout
+        return
+    }
+    Show-PracticePage ([string]$R.Kit.Dir) $copy
+}
+
+# Puts the web view into the window and the page into the web view.
+function Show-PracticePage {
+    param([string]$KitDir, $Copy)
+    $p = $script:Practice
+    try {
+        if (-not ('Microsoft.Web.WebView2.WinForms.WebView2' -as [type])) {
+            Add-Type -Path (Join-Path $KitDir 'Microsoft.Web.WebView2.Core.dll')
+            Add-Type -Path (Join-Path $KitDir 'Microsoft.Web.WebView2.WinForms.dll')
+            [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($KitDir)
+        }
+        # Throws when this Windows has no WebView2.
+        $runtime = [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::GetAvailableBrowserVersionString()
+        if (-not $runtime) { throw 'WebView2 is not on this computer.' }
+        $web = New-Object Microsoft.Web.WebView2.WinForms.WebView2
+        $made = New-Object Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties
+        $made.UserDataFolder = Join-Path $InstallDir 'webview-data'
+        # Without this the page has no sound until somebody clicks in it, and a controller's button is no click.
+        $made.AdditionalBrowserArguments = '--autoplay-policy=no-user-gesture-required'
+        $web.CreationProperties = $made
+        $web.DefaultBackgroundColor = [System.Drawing.Color]::Black
+        $p.Run++
+        $p.Web = $web
+        $p.Shown = [string]$Copy.Sha
+        $p.Html = [System.IO.File]::ReadAllBytes([string]$Copy.File)
+        $web.Add_CoreWebView2InitializationCompleted({ param($s, $e) Invoke-Safe { Initialize-PracticeWeb $s $e } })
+        $script:Ui.Form.Controls.Add($web)
+        Update-PracticeLayout
+        [void]$web.EnsureCoreWebView2Async([Microsoft.Web.WebView2.Core.CoreWebView2Environment]$null)
+    } catch {
+        $why = $_.Exception.Message
+        if ($null -ne $_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+        Close-PracticePage
+        Use-PracticeBrowser $why
+    }
+}
+
+function Initialize-PracticeWeb {
+    param($Web, $Done)
+    $p = $script:Practice
+    if (($null -eq $p.Web) -or (-not [object]::ReferenceEquals($p.Web, $Web))) { return }
+    if (-not $Done.IsSuccess) {
+        $why = 'WebView2 did not start.'
+        if ($null -ne $Done.InitializationException) { $why = $Done.InitializationException.Message }
+        Close-PracticePage
+        Use-PracticeBrowser $why
+        return
+    }
+    $core = $Web.CoreWebView2
+    $set = $core.Settings
+    foreach ($off in 'AreDevToolsEnabled', 'AreDefaultContextMenusEnabled', 'AreBrowserAcceleratorKeysEnabled', 'IsStatusBarEnabled', 'IsZoomControlEnabled', 'IsPasswordAutosaveEnabled', 'IsGeneralAutofillEnabled', 'IsSwipeNavigationEnabled', 'AreHostObjectsAllowed') {
+        try { $set.$off = $false } catch { }
+    }
+    # Every address is answered here: the page itself from this computer's copy, everything else not at all.
+    $core.AddWebResourceRequestedFilter('*', [Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext]::All)
+    $core.Add_WebResourceRequested({
+        param($s, $e)
+        try {
+            if (($e.Request.Uri -ceq $script:PracticePage) -and ($null -ne $script:Practice.Html)) {
+                $stream = New-Object System.IO.MemoryStream(, [byte[]]$script:Practice.Html)
+                $e.Response = $s.Environment.CreateWebResourceResponse($stream, 200, 'OK', ("Content-Type: text/html; charset=utf-8`r`nCache-Control: no-store`r`nReferrer-Policy: no-referrer`r`nContent-Security-Policy: " + $script:PracticeRules))
+            } else {
+                $e.Response = $s.Environment.CreateWebResourceResponse($null, 403, 'Blocked', 'Cache-Control: no-store')
+            }
+        } catch { Add-LogText ('Practice: ' + $_.Exception.Message) }
+    })
+    $core.Add_NavigationStarting({ param($s, $e) if ($e.Uri -cne $script:PracticePage) { $e.Cancel = $true } })
+    $core.Add_NewWindowRequested({ param($s, $e) $e.Handled = $true })
+    $core.Add_PermissionRequested({ param($s, $e) $e.State = [Microsoft.Web.WebView2.Core.CoreWebView2PermissionState]::Deny })
+    $core.Add_NavigationCompleted({ param($s, $e) $ok = $e.IsSuccess; Invoke-Safe { Complete-PracticeLoad $ok } })
+    $core.Add_ProcessFailed({
+        param($s, $e)
+        $kind = [string]$e.ProcessFailedKind
+        # The other helpers of the web view (graphics, sound) come back by themselves.
+        if (($kind -like 'BrowserProcess*') -or ($kind -like 'RenderProcess*')) { [void]$script:Practice.Files.Add(@{ Failed = $kind }) }
+    })
+    $core.Add_WebMessageReceived({ param($s, $e) $m = ''; try { $m = $e.TryGetWebMessageAsString() } catch { }; if ($m -ceq 'fullscreen') { Invoke-Safe { Set-PracticeFull (-not $script:Practice.Full) } } })
+    $core.Add_DownloadStarting({
+        param($s, $e)
+        try {
+            $e.Handled = $true # no download bar: the app asks where it goes
+            $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('scourge-practice-' + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $path = Join-Path $dir ([System.IO.Path]::GetFileName($e.ResultFilePath))
+            $e.ResultFilePath = $path
+            [void]$script:Practice.Saves.Add(@{ Op = $e.DownloadOperation; Path = $path })
+        } catch { $e.Cancel = $true; Add-LogText ('Practice: a file could not be taken: ' + $_.Exception.Message) }
+    })
+    $p.Wait = @{ Task = $core.AddScriptToExecuteOnDocumentCreatedAsync($script:PracticeHelper.Replace('VERSION', $script:UploaderVersion)); Run = $p.Run }
+}
+
+function Complete-PracticeLoad {
+    param([bool]$Ok)
+    $p = $script:Practice
+    if ($p.Stage -ne 'loading') { return }
+    if (-not $Ok) { Close-PracticePage; $p.Stage = 'problem'; $p.Problem = 'The simulator could not be opened.'; Update-PracticeLayout; return }
+    $p.Stage = 'open'
+    Update-PracticeLayout
+    try { [void]$p.Web.Focus() } catch { }
+}
+
+# Takes the web view out of the window. The page's own storage (its run history) stays on this computer.
+function Close-PracticePage {
+    $p = $script:Practice
+    $web = $p.Web
+    $p.Web = $null
+    $p.Html = $null
+    $p.Wait = $null
+    $p.Saves.Clear()
+    $p.Files.Clear()
+    if ($null -ne $web) {
+        try { $script:Ui.Form.Controls.Remove($web) } catch { }
+        try { $web.Dispose() } catch { }
+    }
+}
+
+function Close-Practice {
+    Set-PracticeFull $false
+    Close-PracticePage
+    $script:Practice.Stage = 'closed'
+}
+
+# Every 100 ms (Update-Jobs): what the web view has finished meanwhile, and whether the robot is being worked with.
+function Update-Practice {
+    $p = $script:Practice
+    if ($script:View -cne 'practice') { return }
+    if ((Test-PracticeHeld) -and ($p.Stage -ne 'waiting')) { Set-PracticeFull $false; Close-PracticePage; $p.Stage = 'waiting'; Update-PracticeLayout; return }
+    if (($p.Stage -eq 'waiting') -and (-not (Test-PracticeHeld))) { Open-Practice; return }
+    if (($null -ne $p.Wait) -and $p.Wait.Task.IsCompleted) {
+        $run = $p.Wait.Run
+        $p.Wait = $null
+        if (($run -eq $p.Run) -and ($null -ne $p.Web)) { $p.Web.CoreWebView2.Navigate($script:PracticePage) }
+    }
+    foreach ($s in @($p.Saves)) {
+        $state = [string]$s.Op.State
+        if ($state -eq 'InProgress') { continue }
+        [void]$p.Saves.Remove($s)
+        if ($state -eq 'Completed') { [void]$p.Files.Add(@{ Path = $s.Path }) } else { $p.Note = 'That file did not come through. Try again.'; Update-PracticeLayout }
+    }
+    if ($p.Files.Count -gt 0) {
+        $f = $p.Files[0]
+        $p.Files.RemoveAt(0)
+        if ($f.Failed) { Add-LogText ('Practice: the web view stopped (' + $f.Failed + ').'); Close-PracticePage; $p.Stage = 'problem'; $p.Problem = 'The simulator stopped. Runs that were finished are kept.'; Update-PracticeLayout; return }
+        Receive-PracticeFile ([string]$f.Path)
+    }
+}
+
+# A file the page handed over: send it to the team, save it, or neither.
+function Receive-PracticeFile {
+    param([string]$Path)
+    $p = $script:Practice
+    try { $bytes = [System.IO.File]::ReadAllBytes($Path) } catch { $p.Note = 'That file could not be read.'; Update-PracticeLayout; return } finally { Remove-Item -LiteralPath (Split-Path $Path -Parent) -Recurse -Force -ErrorAction SilentlyContinue }
+    $name = [System.IO.Path]::GetFileName($Path)
+    $answer = Show-PracticeDialog $name
+    if ($answer -ceq 'send') { Send-PracticeFile $name $bytes } elseif ($answer -ceq 'save') { Save-PracticeFile $name $bytes }
+}
+
+function New-PracticeDialog {
+    param([string]$Name)
+    $c = $script:Colors
+    $W = Px 400
+    $M = Px 20
+    $d = New-AppDialog 'Practice' $W 10
+    $words = New-Label ('Where should ' + $Name + ' go? Sending puts it with the robot''s results, marked as simulated.') 0 0 10 10 $script:Fonts.Base $c.Text
+    $words.AutoEllipsis = $false
+    Set-WrappedLabel $words $M (Px 18) ($W - 2 * $M)
+    $y = (Px 18) + $words.Height + (Px 16)
+    $gap = Px 8
+    $bw = [int](($W - 2 * $M - 2 * $gap) / 3)
+    $send = New-FlatButton 'Send to the team' $M $y $bw (Px 34) $false
+    Set-PrimaryLook $send
+    $save = New-FlatButton 'Save as a file...' ($M + $bw + $gap) $y $bw (Px 34) $false
+    $none = New-FlatButton 'Cancel' ($M + 2 * ($bw + $gap)) $y $bw (Px 34) $false
+    $send.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+    $save.DialogResult = [System.Windows.Forms.DialogResult]::No
+    $none.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $d.Controls.AddRange(@($words, $send, $save, $none))
+    $d.AcceptButton = $send
+    $d.CancelButton = $none
+    $d.ClientSize = New-Object System.Drawing.Size($W, ($y + (Px 34) + (Px 18)))
+    return $d
+}
+
+function Show-PracticeDialog {
+    param([string]$Name)
+    $d = New-PracticeDialog $Name
+    try { $r = $d.ShowDialog($script:Ui.Form) } finally { $d.Dispose() }
+    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { return 'send' }
+    if ($r -eq [System.Windows.Forms.DialogResult]::No) { return 'save' }
+    return ''
+}
+
+function Send-PracticeFile {
+    param([string]$Name, [byte[]]$Bytes)
+    $p = $script:Practice
+    if ($p.Sending) { $p.Note = 'The file before is still being sent.'; Update-PracticeLayout; return }
+    $issue = New-PracticeIssue -Name $Name -Bytes $Bytes -Version $script:UploaderVersion
+    $p.Sending = $true
+    $p.Note = 'Sending...'
+    Update-PracticeLayout
+    Start-BgJob $SendBody @{ ResultsUrl = $script:ResultsUrl; Title = $issue.Title; Body = $issue.Body; Version = $script:UploaderVersion; Code = [string]$script:Cloud.Code } {
+        param($r)
+        $script:Practice.Sending = $false
+        if ($r.Status -eq 'success') { $script:Practice.Note = 'Sent to the team as simulated practice (issue #' + (@($r.Issues) -join ', #') + ').' }
+        else { $script:Practice.Note = 'Not sent. ' + [string]$r.Error + ' Save it as a file, or try again.' }
+        if ($script:View -ceq 'practice') { Update-PracticeLayout }
+    }
+}
+
+function Save-PracticeFile {
+    param([string]$Name, [byte[]]$Bytes)
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    try {
+        $dialog.FileName = $Name
+        $dialog.Filter = 'Practice file (*.json)|*.json|All files|*.*'
+        if ($dialog.ShowDialog($script:Ui.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        try { [System.IO.File]::WriteAllBytes($dialog.FileName, $Bytes); $script:Practice.Note = 'Saved ' + [System.IO.Path]::GetFileName($dialog.FileName) + '.' }
+        catch { $script:Practice.Note = 'Could not save there. ' + $_.Exception.Message }
+    } finally { $dialog.Dispose() }
+    Update-PracticeLayout
+}
+
+# Full screen: no frame, no header, only the page. F11 goes in and out, also from inside the page.
+function Set-PracticeFull {
+    param([bool]$On)
+    $p = $script:Practice
+    if ($p.Full -eq $On) { return }
+    if ($On -and ($p.Stage -ne 'open')) { return }
+    $p.Full = $On
+    $form = $script:Ui.Form
+    $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+    if ($On) { $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None; $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized }
+    else { $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable }
+    Update-PracticeLayout
+    if ($null -ne $p.Web) { try { [void]$p.Web.Focus() } catch { } }
+}
+
+# The window may be dragged to any size on this tab only.
+function Set-PracticeFrame {
+    param([bool]$On)
+    $form = $script:Ui.Form
+    if ($On) {
+        [void](Reset-FormScroll)
+        $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+        $form.MaximizeBox = $true
+        $wa = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
+        $frame = $form.Size - $form.ClientSize
+        $w = [math]::Min((Px 1200), ($wa.Width - $frame.Width))
+        $h = [math]::Min((Px 780), ($wa.Height - $frame.Height))
+        $form.ClientSize = New-Object System.Drawing.Size($w, $h)
+        $form.MinimumSize = New-Object System.Drawing.Size([math]::Min((Px 860), $wa.Width), [math]::Min((Px 560), $wa.Height))
+    } else {
+        $form.MinimumSize = [System.Drawing.Size]::Empty
+        $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+        $form.MaximizeBox = $false
+    }
+}
+
+function Update-PracticeLayout {
+    if ($script:View -cne 'practice') { return }
+    $p = $script:Practice
+    $ui = $script:Ui
+    $form = $ui.Form
+    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }
+    $W = $form.ClientSize.Width
+    $H = $form.ClientSize.Height
+    $M = Px 24
+    $form.SuspendLayout()
+    foreach ($ctl in @($ui.Header, $ui.HeaderLine)) { $ctl.Visible = (-not $p.Full) }
+    $top = 0
+    if (-not $p.Full) {
+        $ui.Header.SetBounds(0, 0, $W, (Px 72))
+        $ui.HeaderTitle.SetBounds($M, (Px 12), ($W - 2 * $M), (Px 30))
+        $ui.HeaderSub.SetBounds($M, (Px 42), ($W - 2 * $M), (Px 20))
+        $ui.HeaderLine.SetBounds(0, (Px 72), $W, 1)
+        Set-ViewButtonBounds $W $M
+        $ui.PracticeFull.SetBounds(($ui.SegUpload.Left - (Px 24) - (Px 118)), $ui.SegUpload.Top, (Px 118), $ui.SegUpload.Height)
+        Set-HeaderRoom $ui.PracticeFull.Left
+        $top = Px 73
+    }
+    $ui.PracticeFull.Visible = (-not $p.Full)
+    $ui.PracticeFull.Enabled = ($p.Stage -eq 'open')
+    $line = [string]$p.Note
+    if ($p.Newer) { $line = 'A newer simulator is here.' }
+    $hasLine = ([bool]$line) -and (-not $p.Full) -and ($p.Stage -eq 'open')
+    $ui.PracticeNote.Visible = $hasLine
+    $ui.PracticeNewer.Visible = ($hasLine -and $p.Newer)
+    if ($hasLine) {
+        $ui.PracticeNote.Text = $line
+        $linkW = 0
+        if ($p.Newer) { $linkW = Px 70; $ui.PracticeNewer.SetBounds(($W - $M - $linkW), ($top + (Px 7)), $linkW, (Px 20)) }
+        $ui.PracticeNote.SetBounds($M, ($top + (Px 7)), ($W - 2 * $M - $linkW), (Px 20))
+        $top += Px 34
+    }
+    $showWeb = ($null -ne $p.Web) -and ($p.Stage -eq 'open')
+    if ($null -ne $p.Web) { $p.Web.SetBounds(0, $top, $W, ($H - $top)); $p.Web.Visible = $showWeb }
+    $words = ''
+    if ($p.Stage -eq 'loading') { $words = 'Getting the simulator...' }
+    if ($p.Stage -eq 'waiting') { $words = 'The uploader is working with the robot. The simulator opens when that is done.' }
+    if ($p.Stage -eq 'problem') { $words = [string]$p.Problem }
+    $ui.PracticeWords.Visible = [bool]$words
+    $mid = $top + [int](($H - $top) / 2)
+    if ($words) {
+        $ui.PracticeWords.Text = $words
+        $ww = [math]::Min((Px 520), ($W - 2 * $M))
+        $ui.PracticeWords.SetBounds([int](($W - $ww) / 2), ($mid - (Px 60)), $ww, (Px 60))
+    }
+    foreach ($b in @($ui.PracticeAgain, $ui.PracticeBrowse)) { $b.Visible = ($p.Stage -eq 'problem') }
+    $ui.PracticeAgain.SetBounds([int]($W / 2 - (Px 138)), ($mid + (Px 12)), (Px 132), (Px 32))
+    $ui.PracticeBrowse.SetBounds([int]($W / 2 + (Px 6)), ($mid + (Px 12)), (Px 132), (Px 32))
+    $form.ResumeLayout($false)
+    if ($script:LookOn) { $form.Invalidate($true) }
+}
+
+# Upload and Route Map sit in the header, joined edge to edge, with Practice to the right of them at the header's end.
 function Set-ViewButtonBounds {
     param([int]$W, [int]$M)
     $ui = $script:Ui
-    $segW = Px 82
     $segH = Px 30
     $segY = Px 21
     # Joined when plain; pills side by side with a look on.
@@ -5472,8 +6053,15 @@ function Set-ViewButtonBounds {
     if ($script:LookOn) { $apart = Px 6 }
     $practiceW = Px 76
     $ui.PracticeButton.SetBounds(($W - $M - $practiceW), $segY, $practiceW, $segH)
-    $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - $segW), $segY, $segW, $segH)
-    $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - $segW), $segY, $segW, $segH)
+    $ui.SegMap.SetBounds(($ui.PracticeButton.Left - (Px 6) - (Px 92)), $segY, (Px 92), $segH)
+    $ui.SegUpload.SetBounds(($ui.SegMap.Left - $apart - (Px 70)), $segY, (Px 70), $segH)
+    Set-HeaderRoom $ui.SegUpload.Left
+}
+
+# The title and the line under it end where the buttons begin. They lie above the buttons, so wider ones would cover them.
+function Set-HeaderRoom {
+    param([int]$Left)
+    foreach ($l in @($script:Ui.HeaderTitle, $script:Ui.HeaderSub)) { $l.Width = [math]::Max((Px 40), ($Left - $l.Left - (Px 4))) }
 }
 
 # The three robot buttons, joined edge to edge at the right end of the Robot code heading, the same size
@@ -5656,21 +6244,30 @@ function Update-MapLayout {
     $form.ResumeLayout($false)
 }
 
-# Switches between the Upload and Route Map views. NoLoad is for -SelfTest, which
+# Switches between the Upload, Route Map and Practice views. NoLoad is for -SelfTest, which
 # fills the data itself.
 function Set-View {
     param([string]$View, [switch]$NoLoad)
     $ui = $script:Ui
     if ($script:View -eq $View) { return }
+    if ($script:View -eq 'practice') {
+        Close-Practice
+        Set-PracticeFrame $false
+        foreach ($ctl in $ui.PracticeControls + @($ui.PracticeFull)) { $ctl.Visible = $false }
+        $ui.Header.Visible = $true
+        $ui.HeaderLine.Visible = $true
+    }
     $script:View = $View
     $isMap = ($View -eq 'map')
-    foreach ($ctl in $ui.UploadControls) { $ctl.Visible = (-not $isMap) }
+    foreach ($ctl in $ui.UploadControls) { $ctl.Visible = ($View -eq 'upload') }
     foreach ($ctl in $ui.MapControls) { $ctl.Visible = $isMap }
     Update-ViewButtons
+    if ($View -eq 'practice') { Set-PracticeFrame $true }
     Update-Layout
     # The window changed size, so keep it on the screen in either view.
     Move-FormOnScreen
     if ($isMap -and (-not $NoLoad)) { Start-MapRefresh }
+    if (($View -eq 'practice') -and (-not $NoLoad)) { Open-Practice }
 }
 
 function Move-FormOnScreen {
@@ -6032,6 +6629,7 @@ function Save-TeamCode {
 # The settings file holds only the code, so clearing it removes the file.
 function Clear-TeamCode {
     Remove-Item -LiteralPath $script:SettingsPath -Force -ErrorAction SilentlyContinue
+    Remove-PracticeCopy $InstallDir
 }
 
 function Initialize-Cloud {
@@ -8931,6 +9529,7 @@ function Update-Jobs {
     while ($script:Sync.Log.TryDequeue([ref]$line)) { [void]$sb.AppendLine($line) }
     if ($sb.Length -gt 0) { Add-LogText $sb.ToString() }
     if ($script:Recording) { Update-RecordingStatus }
+    Update-Practice
 
     # 2. Show elapsed time while busy so it is clear the app is still working.
     if ($script:Busy) {
@@ -8965,6 +9564,8 @@ function Update-Jobs {
 # Checks for a plugged-in brain. Only while idle, one check at a time.
 function Start-ConnectionCheck {
     if ($script:Busy -or $script:LsusbRunning -or (-not $script:ProsExe)) { return }
+    # A V5 controller that drives the simulator is not to be asked for the robot, and starting PROS costs pictures.
+    if ($script:View -eq 'practice') { return }
     $script:LsusbRunning = $true
     Start-BgJob $LsusbBody @{ ProsExe = $script:ProsExe; WorkDir = $InstallDir } {
         param($r)
@@ -9635,6 +10236,8 @@ function Start-App {
         Start-ReleaseCheck
     }
     Start-UploaderCheck -ForClick:$false
+    # Once the simulator has been opened here, its newest page comes down quietly, so the tab opens at once and offline.
+    if (Test-Path -LiteralPath (Join-Path $InstallDir 'practice')) { Start-PracticeFetch -Quiet }
     if ($AfterUpdate) { Start-Download -SkipUploaderUpdate }
 }
 
@@ -12228,13 +12831,14 @@ if ($SelfTest) {
                 Update-Layout
                 $rbs = $ui.RobotButtons
                 & $expectR (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Left -ge $ui.CodeLabel.Right) -and ($rbs[2].Right -eq $ui.GetButton.Right) -and ($rbs[2].Bottom -lt $ui.GetButton.Top) -and ($rbs[2].Bottom -lt $ui.BuildBox.Top)) ('at ' + $sc + 'x the robot buttons sit wrong: ' + $rbs[0].Bounds + ' to ' + $rbs[2].Bounds + ', button ' + $ui.GetButton.Bounds)
-                & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Size -eq $ui.SegUpload.Size)) ('at ' + $sc + 'x the robot buttons should be joined and as big as the view buttons')
+                & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Height -eq $ui.SegUpload.Height)) ('at ' + $sc + 'x the robot buttons should be joined and as tall as the view buttons')
                 & $expectR (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ('plain' + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $mid = New-Object System.Drawing.Point(($pbn.Left + [int]($pbn.Width / 2)), ($pbn.Top + [int]($pbn.Height / 2))); & $expectR ([object]::ReferenceEquals($ui.Header.GetChildAtPoint($mid), $pbn)) ('plain' + ' at ' + $sc + 'x: something lies over the ' + $pbn.Text + ' button') }
                 $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleB
                 & $expectR (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
-                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR ($need -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
+                foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR (($need + (Px 12)) -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
             }
-            # Practice opens the browser at the web uploader's own tab, with no token in the address, also in the middle of a job.
+            # The way out opens the browser at the web uploader's own tab, with no token in the address, also in the middle of a job.
             $openWas = $script:OpenAddress
             $busyWas = $script:Busy
             $viewWas = $script:View
@@ -12242,11 +12846,11 @@ if ($SelfTest) {
                 $script:Opened = @()
                 $script:OpenAddress = { param($Address) $script:Opened += $Address }
                 $script:Busy = $true
-                Open-Practice
+                Open-PracticeBrowser
                 & $expectR ((($script:Opened -join '|') -ceq 'https://scourge-results.scourge.workers.dev/?tab=practice') -and ($script:View -ceq $viewWas)) ('Practice opened: ' + ($script:Opened -join '|'))
                 $script:Busy = $false
                 $script:OpenAddress = { param($Address) throw 'no browser' }
-                Open-Practice
+                Open-PracticeBrowser
                 & $expectR ($ui.Status.Text -like 'Could not open the browser. Open https://*') ('with no browser Practice should say so, got: ' + $ui.Status.Text)
             } finally { $script:OpenAddress = $openWas; $script:Busy = $busyWas }
             Set-Status 'x' 'info'
@@ -12288,8 +12892,9 @@ if ($SelfTest) {
             [void](& $take 'check')
             Start-Download
             & $expectR ((-not $ui.RobotButtons[0].Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot buttons should wait while the app checks for its own update'
-            $jobS = & $take 'self'
-            & $jobS.OnDone @{ Status = 'offline'; ForClick = $true; Error = 'x' }
+            # Not $jobS: PowerShell takes that for $Jobs, the app's own list.
+            $selfJob = & $take 'self'
+            & $selfJob.OnDone @{ Status = 'offline'; ForClick = $true; Error = 'x' }
             $jobD = & $take 'download'
             & $expectR (($null -ne $jobD) -and ($jobD.Args.Robot -ceq 'Chronos') -and ($jobD.Args.SelectedTag -ceq $b875) -and $ui.RobotButtons[0].Enabled -and (-not $ui.UploadButton.Enabled)) 'the download should be for Chronos, and the robot buttons on while it runs'
             & $press 'Fireball'
@@ -12590,9 +13195,10 @@ if ($SelfTest) {
                     & $expectL (($rbs[0].Left -eq $ui.UploadButton.Left) -and ($rbs[2].Right -eq $ui.UploadButton.Right)) ($who + ' at ' + $sc + 'x: the robot buttons should line up with the upload button')
                     & $expectL (($ui.SegMap.Left - $ui.SegUpload.Right) -eq (Px 6)) ($who + ' at ' + $sc + 'x: Upload and Route Map should stand apart')
                     & $expectL (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ($who + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
+                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $mid = New-Object System.Drawing.Point(($pbn.Left + [int]($pbn.Width / 2)), ($pbn.Top + [int]($pbn.Height / 2))); & $expectL ([object]::ReferenceEquals($ui.Header.GetChildAtPoint($mid), $pbn)) ($who + ' at ' + $sc + 'x: something lies over the ' + $pbn.Text + ' button') }
                     $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleL
                     & $expectL (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ($who + ' at ' + $sc + 'x: the title runs into the Upload button')
-                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL ($need -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
+                    foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleL; & $expectL (($need + (Px 12)) -le $pbn.Width) ($who + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }
                     & $expectL (($rbs[0].Top -ge $ui.HeaderLine.Bottom) -and ($rbs[0].Bottom -lt $ui.GetButton.Top) -and ($rbs[0].Bottom -lt $ui.BuildTitle.Top)) ($who + ' at ' + $sc + 'x: the banners touch what is around them')
                 }
                 $script:Scale = $savedScaleL
@@ -12817,6 +13423,270 @@ if ($SelfTest) {
             foreach ($lf in $lookFails) { $failures.Add('robot themes: ' + $lf) }
             Write-Host ('  Robot themes: FAIL (' + ($lookFails -join '; ') + ')')
         }
+    # 0h. The Practice tab. The copy on disk and the send against a stand-in service, then the tab itself: the real web
+    # view in the real window with a stand-in page (the simulator is private and never in here). A computer with no
+    # WebView2 skips that last part; CI insists on it.
+    $practiceFails = New-Object System.Collections.Generic.List[string]
+    $script:PracticeChecks = 0
+    $expectG = { param($ok, $what) $script:PracticeChecks++; if (-not $ok) { $practiceFails.Add($what) } }
+    $practiceRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('scourge-practice-test-' + [Guid]::NewGuid().ToString('N'))
+    $practiceWeb = 'skipped (no WebView2 on this computer)'
+    $savedG = @{ Install = $InstallDir; Relay = $script:RelayBase; Page = $script:PracticePage; Open = $script:OpenAddress; Inited = $script:Cloud.Inited; Code = $script:Cloud.Code; Dialog = ${function:Show-PracticeDialog}; Settings = $script:SettingsPath }
+    $listenG = $null
+    $hostG = $null
+    try {
+        New-Item -ItemType Directory -Path $practiceRoot -Force | Out-Null
+        $utfG = New-Object System.Text.UTF8Encoding($false)
+        $shaG = { param([byte[]]$b) $h = [System.Security.Cryptography.SHA256]::Create(); try { ([BitConverter]::ToString($h.ComputeHash($b))).Replace('-', '').ToLowerInvariant() } finally { $h.Dispose() } }
+        $standIn = {
+            param([string]$Mark)
+            , $utfG.GetBytes(@'
+<!doctype html><html><head><title>MARK</title></head><body style="background:#123;color:#fff;font:40px sans-serif">MARK<a id="file">.</a><script>
+window.starts = Number(localStorage.getItem('starts') || 0) + 1; localStorage.setItem('starts', starts);
+window.net = 'asking'; fetch('/session').then(() => { net = 'reached'; }, () => { net = 'blocked'; });
+window.pic = 'asking'; const i = new Image(); i.onload = () => { pic = 'reached'; }; i.onerror = () => { pic = 'blocked'; }; i.src = 'https://www.nuget.org/favicon.ico';
+window.offer = (name, text) => { const a = document.getElementById('file'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; a.click(); };
+</script></body></html>
+'@.Replace('MARK', $Mark))
+        }
+        $oneG = & $standIn 'one'
+        $twoG = & $standIn 'two'
+        $portG = Get-Random -Minimum 49200 -Maximum 64900
+        $stateG = [hashtable]::Synchronized(@{ Page = $oneG; Tag = (& $shaG $oneG); Status = 200; Stop = $false; Asked = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
+        $listenG = New-Object System.Net.HttpListener
+        $listenG.Prefixes.Add('http://127.0.0.1:' + $portG + '/')
+        $listenG.Start()
+        $hostG = [powershell]::Create()
+        [void]$hostG.AddScript({
+            param($L, $S)
+            while (-not $S.Stop) {
+                $ar = $L.BeginGetContext($null, $null)
+                while (-not $ar.AsyncWaitHandle.WaitOne(50)) { if ($S.Stop) { return } }
+                $ctx = $L.EndGetContext($ar)
+                $q = $ctx.Request
+                $body = ''
+                if ($q.HasEntityBody) { $sr = New-Object System.IO.StreamReader($q.InputStream, [System.Text.Encoding]::UTF8); $body = $sr.ReadToEnd(); $sr.Dispose() }
+                [void]$S.Asked.Add(@{ Path = ($q.HttpMethod + ' ' + $q.Url.PathAndQuery); Code = [string]$q.Headers['X-Scourge-Session']; Have = [string]$q.Headers['If-None-Match']; Body = $body })
+                $out = $null
+                if ([string]$q.Headers['X-Scourge-Session'] -cne 'selftest-session') { $ctx.Response.StatusCode = 401 }
+                elseif ($q.Url.AbsolutePath -eq '/results') { $ctx.Response.StatusCode = 201; $ctx.Response.ContentType = 'application/json'; $out = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"issues":[240],"on_map":false}') }
+                elseif ($S.Status -ne 200) { $ctx.Response.StatusCode = [int]$S.Status }
+                elseif ([string]$q.Headers['If-None-Match'] -ceq ('"' + $S.Tag + '"')) { $ctx.Response.StatusCode = 304 }
+                else { $ctx.Response.Headers.Add('ETag', 'W/"' + $S.Tag + '"'); $ctx.Response.Headers.Add('Last-Modified', 'Thu, 24 Dec 2026 23:08:03 GMT'); $out = [byte[]]$S.Page }
+                if ($null -ne $out) { $ctx.Response.ContentLength64 = $out.Length; $ctx.Response.OutputStream.Write($out, 0, $out.Length) }
+                $ctx.Response.Close()
+            }
+        }).AddArgument($listenG).AddArgument($stateG)
+        [void]$hostG.BeginInvoke()
+        $urlG = 'http://127.0.0.1:' + $portG
+        $askG = { param([string]$Code = 'selftest-session') Update-PracticeCopy -RelayBase $urlG -Code $Code -InstallDir $practiceRoot }
+
+        & $expectG ($null -eq (Get-PracticeCopy $practiceRoot)) 'copy: there should be none at first'
+        $r = & $askG
+        $c1 = Get-PracticeCopy $practiceRoot
+        & $expectG (($r.Status -eq 'fresh') -and ($null -ne $c1) -and ($c1.Sha -ceq $stateG.Tag) -and ($c1.Updated -like 'Thu, 24 Dec*')) ('copy: the page should be fetched and kept, got ' + $r.Status + ' ' + $r.Error)
+        $a = $stateG.Asked[$stateG.Asked.Count - 1]
+        & $expectG (($a.Path -ceq 'GET /practice') -and ($a.Code -ceq 'selftest-session') -and (-not $a.Have)) ('copy: asked for with the session and nothing in the address, got ' + $a.Path)
+        $r = & $askG
+        & $expectG ($r.Status -eq 'unchanged') ('copy: the same page should not be sent again, got ' + $r.Status + ' ' + $r.Error)
+        $stateG.Page = $twoG; $stateG.Tag = 'f' * 64
+        $r = & $askG
+        & $expectG ($r.Status -eq 'error') 'copy: a page that does not match its fingerprint should not count'
+        & $expectG ((Get-PracticeCopy $practiceRoot).Sha -ceq $c1.Sha) 'copy: and the one before should stay'
+        $stateG.Tag = & $shaG $twoG
+        $r = & $askG
+        & $expectG (($r.Status -eq 'fresh') -and (@(Get-ChildItem (Join-Path $practiceRoot 'practice') -Filter '*.html').Count -eq 1)) 'copy: a new page should take the old one''s place'
+        [System.IO.File]::WriteAllText((Get-PracticeCopy $practiceRoot).File, 'changed')
+        & $expectG ($null -eq (Get-PracticeCopy $practiceRoot)) 'copy: a file that is not what was saved should not count'
+        [void](& $askG)
+        $stateG.Status = 503
+        $r = & $askG
+        & $expectG (($r.Status -eq 'error') -and ($null -ne (Get-PracticeCopy $practiceRoot))) 'copy: a relay in trouble should leave the copy'
+        $stateG.Status = 404
+        $r = & $askG
+        & $expectG (($r.Status -eq 'notfound') -and ($null -eq (Get-PracticeCopy $practiceRoot))) 'copy: taken down by the team, it should go'
+        $stateG.Status = 200
+        [void](& $askG)
+        $r = & $askG 'an-old-session'
+        & $expectG (($r.Status -eq 'unauthorized') -and ($null -eq (Get-PracticeCopy $practiceRoot))) 'copy: with a session that ended it should go'
+        $r = Update-PracticeCopy -RelayBase 'http://127.0.0.1:1' -Code 'x' -InstallDir $practiceRoot
+        & $expectG ($r.Status -eq 'offline') ('copy: no answer at all should read as offline, got ' + $r.Status)
+        & $expectG ((Update-PracticeCopy -RelayBase 'http://example.com' -Code 'x' -InstallDir $practiceRoot).Status -eq 'error') 'copy: the session should never go to an address that is not secure'
+
+        $fileG = $utfG.GetBytes('{"path":[' + ((0..20000) -join ',') + ']}')
+        $issue = New-PracticeIssue -Name "run 1/../x`n@you.json" -Bytes $fileG -Version '2.16.0' -Now ([datetime]::SpecifyKind([datetime]'2026-12-24T23:08:03', 'Utc'))
+        $linesG = $issue.Body -split "`n"
+        & $expectG ($issue.Title -cmatch '^Practice run \d{4}-\d{2}-\d{2} \(simulated\)$') ('send: the title should say simulated, got ' + $issue.Title)
+        & $expectG (($linesG[0] -ceq 'Uploader 2.16.0, SIMULATED practice, not a robot, UTC 2026-12-24T23:08:03Z') -and ($linesG[1] -ceq '')) ('send: the first line was ' + $linesG[0])
+        & $expectG ($linesG[2] -ceq ('FILE run1..xyou.json, ' + $fileG.Length + ' bytes, sha256 ' + (& $shaG $fileG))) ('send: the name should not break out of its line, got ' + $linesG[2])
+        $packedG = New-Object System.IO.MemoryStream(, [Convert]::FromBase64String(($linesG[4..($linesG.Count - 1)] -join '')))
+        $unpackG = New-Object System.IO.Compression.DeflateStream($packedG, [System.IO.Compression.CompressionMode]::Decompress)
+        $backG = New-Object System.IO.MemoryStream
+        $unpackG.CopyTo($backG)
+        & $expectG ((& $shaG $backG.ToArray()) -ceq (& $shaG $fileG)) 'send: the file should come back whole'
+
+        # The tab in the window. The relay is the stand-in, the browser a list, and the question answers itself.
+        $script:RelayBase = $urlG
+        $script:PracticePage = $urlG + '/practice'
+        $InstallDir = $practiceRoot
+        $script:Cloud.Inited = $true
+        $script:Cloud.Code = 'selftest-session'
+        $script:Opened = @()
+        $script:OpenAddress = { param($Address) $script:Opened += $Address }
+        $pumpG = {
+            param([scriptblock]$Until, [double]$Seconds = 30)
+            $end = (Get-Date).AddSeconds($Seconds)
+            while (-not (& $Until)) {
+                if ((Get-Date) -gt $end) { return $false }
+                [System.Windows.Forms.Application]::DoEvents()
+                Update-Jobs
+                Start-Sleep -Milliseconds 15
+            }
+            return $true
+        }
+        $jsG = {
+            param([string]$Code)
+            $task = $script:Practice.Web.CoreWebView2.ExecuteScriptAsync($Code)
+            if (-not (& $pumpG { $task.IsCompleted } 10)) { return 'no answer' }
+            return [string]$task.Result
+        }
+        $sizeG = $testForm.ClientSize
+        $testForm.Show()
+        if ($env:SCOURGE_SCREENSHOT) {
+            $testForm.Location = New-Object System.Drawing.Point(0, 0)
+            $testForm.Activate(); $testForm.Refresh()
+            [void](& $pumpG { $false } 0.4)
+            $bG = New-Object System.Drawing.Bitmap $testForm.Width, ([math]::Min($testForm.Height, 700))
+            $gG = [System.Drawing.Graphics]::FromImage($bG)
+            try { $gG.CopyFromScreen($testForm.Location, [System.Drawing.Point]::Empty, $bG.Size) } finally { $gG.Dispose() }
+            $bG.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) 'uploader-practice-0-upload-tab.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bG.Dispose()
+        }
+        # No web view files and no way to get them: the browser opens, and the window is as before.
+        $savedKit = ${function:Get-WebViewKit}
+        ${function:Get-WebViewKit} = { param([string]$InstallDir, [switch]$Download) return @{ Status = 'error'; Dir = ''; Error = 'none for this check' } }
+        try {
+            Set-View 'practice'
+            Complete-PracticeFetch @{ Kit = @{ Status = 'error'; Error = 'none for this check' }; Page = @{ Status = 'fresh'; Error = '' } }
+            & $expectG (($script:View -ceq 'upload') -and (($script:Opened -join '|') -ceq 'https://scourge-results.scourge.workers.dev/?tab=practice')) ('tab: without WebView2 the browser should open, got ' + ($script:Opened -join '|') + ' and view ' + $script:View)
+            [void](& $pumpG { -not $script:Practice.Asking } 30)
+        } finally { ${function:Get-WebViewKit} = $savedKit }
+        & $expectG (($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::FixedSingle) -and (-not $testForm.MaximizeBox) -and ($testForm.ClientSize -eq $sizeG)) ('tab: leaving should give the window its size back, ' + $sizeG + ' became ' + $testForm.ClientSize)
+
+        $kitG = Get-WebViewKit -InstallDir $practiceRoot -Download
+        & $expectG ($kitG.Status -eq 'ok') ('web view: the files from nuget.org should match their fingerprints, got ' + $kitG.Status + ' ' + $kitG.Error)
+        $haveRuntime = ''
+        if ($kitG.Status -eq 'ok') {
+            foreach ($f in Get-ChildItem -LiteralPath $kitG.Dir -Filter '*.dll') {
+                $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
+                & $expectG (([string]$sig.Status -eq 'Valid') -and ($sig.SignerCertificate.Subject -like '*O=Microsoft Corporation*')) ('web view: ' + $f.Name + ' should be signed by Microsoft, got ' + $sig.Status)
+            }
+            Add-Type -Path (Join-Path $kitG.Dir 'Microsoft.Web.WebView2.Core.dll')
+            Add-Type -Path (Join-Path $kitG.Dir 'Microsoft.Web.WebView2.WinForms.dll')
+            [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($kitG.Dir)
+            try { $haveRuntime = [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::GetAvailableBrowserVersionString() } catch { }
+        }
+        if ($haveRuntime) {
+            $stateG.Page = $oneG; $stateG.Tag = & $shaG $oneG
+            $script:Opened = @()
+            Remove-PracticeCopy $practiceRoot
+            Set-View 'practice'
+            $openG = & $pumpG { $script:Practice.Stage -ne 'loading' } 60
+            & $expectG ($openG -and ($script:Practice.Stage -eq 'open') -and ($script:Opened.Count -eq 0)) ('tab: the page should open in the window, got ' + $script:Practice.Stage + ' ' + $script:Practice.Problem)
+            if ($script:Practice.Stage -eq 'open') {
+                $practiceWeb = 'in WebView2 ' + $haveRuntime
+                [void](& $pumpG { (& $jsG 'net + pic') -notlike '*asking*' } 15)
+                & $expectG ((& $jsG 'document.title + net + pic') -ceq '"oneblockedblocked"') ('tab: the page should run and reach no address, got ' + (& $jsG 'document.title + net + pic'))
+                & $expectG ((& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + (navigator.getGamepads().length >= 4)') -ceq '"windowsfalsefunctiontrue"') ('tab: the page should know the app and have the Gamepad API, got ' + (& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + (navigator.getGamepads().length >= 4)'))
+                [void](& $jsG 'location.href = "https://example.com/"')
+                [void](& $pumpG { $false } 0.5)
+                & $expectG ((& $jsG 'document.title') -ceq '"one"') 'tab: the page should go nowhere else'
+                $uiG = $script:Ui
+                & $expectG (($script:Practice.Web.Top -ge $uiG.HeaderLine.Bottom) -and ($script:Practice.Web.Width -eq $testForm.ClientSize.Width) -and ($script:Practice.Web.Bottom -eq $testForm.ClientSize.Height) -and ($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::Sizable)) ('tab: the page should fill the window under the header, got ' + $script:Practice.Web.Bounds + ' in ' + $testForm.ClientSize)
+                & $expectG (($uiG.PracticeButton.BackColor -eq $script:Colors.Accent) -and ($uiG.SegUpload.BackColor -eq $script:Colors.Back)) 'tab: Practice should be the picked one in the header'
+                & $expectG (@($uiG.UploadControls + $uiG.MapControls | Where-Object { $_.Visible }).Count -eq 0) 'tab: nothing of the other two tabs should show'
+                foreach ($bG in @($uiG.SegUpload, $uiG.SegMap, $uiG.PracticeButton, $uiG.PracticeFull)) {
+                    $midG = New-Object System.Drawing.Point(($bG.Left + [int]($bG.Width / 2)), ($bG.Top + [int]($bG.Height / 2)))
+                    & $expectG ([object]::ReferenceEquals($uiG.Header.GetChildAtPoint($midG), $bG)) ('tab: something lies over the ' + $bG.Text + ' button')
+                }
+                if ($env:SCOURGE_SCREENSHOT) {
+                    foreach ($lookG in @('plain', 'Meteor', 'Chronos', 'Fireball')) {
+                        if ($lookG -ne 'plain') { $script:Robot = $lookG; Set-Look $true }
+                        Update-PracticeLayout
+                        $testForm.Activate(); $testForm.Refresh()
+                        [void](& $pumpG { $false } 0.8)
+                        $bG = New-Object System.Drawing.Bitmap $testForm.Width, $testForm.Height
+                        $gG = [System.Drawing.Graphics]::FromImage($bG)
+                        try { $gG.CopyFromScreen($testForm.Location, [System.Drawing.Point]::Empty, $testForm.Size) } finally { $gG.Dispose() }
+                        $bG.Save((Join-Path (Split-Path $env:SCOURGE_SCREENSHOT -Parent) ('uploader-practice-' + $lookG.ToLowerInvariant() + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+                        $bG.Dispose()
+                    }
+                    Set-Look $false
+                    $script:Robot = 'Meteor'
+                    Write-Host '  Practice tab screenshots saved'
+                }
+                # Full screen and back.
+                Set-PracticeFull $true
+                & $expectG (($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::None) -and ($script:Practice.Web.Top -eq 0) -and ($script:Practice.Web.Height -eq $testForm.ClientSize.Height) -and (-not $uiG.Header.Visible)) 'full screen: only the page should show'
+                [void](& $jsG 'dispatchEvent(new KeyboardEvent("keydown", { code: "F11" }))')
+                & $expectG ((& $pumpG { -not $script:Practice.Full } 5) -and $uiG.Header.Visible -and ($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::Sizable)) 'full screen: F11 in the page should leave it'
+                # A file from the page, sent.
+                $script:AskedG = @()
+                ${function:Show-PracticeDialog} = { param([string]$Name) $script:AskedG += $Name; return 'send' }
+                $script:ResultsWas = $script:ResultsUrl
+                $script:ResultsUrl = $urlG + '/results'
+                try {
+                    [void](& $jsG 'offer("run-1.json", "{\"a\":1}")')
+                    $sentG = & $pumpG { $script:Practice.Note -like 'Sent*' -or $script:Practice.Note -like 'Not sent*' } 20
+                    & $expectG ($sentG -and (($script:AskedG -join '|') -ceq 'run-1.json') -and ($script:Practice.Note -ceq 'Sent to the team as simulated practice (issue #240).')) ('files: a save in the page should be asked about and sent, got ' + ($script:AskedG -join '|') + ' / ' + $script:Practice.Note)
+                    $postG = @($stateG.Asked | Where-Object { $_.Path -ceq 'POST /results' })
+                    & $expectG (($postG.Count -eq 1) -and ($postG[0].Body -like '*(simulated)*') -and ($postG[0].Body -like '*SIMULATED practice, not a robot*')) 'files: what is sent should say it is simulated'
+                } finally { $script:ResultsUrl = $script:ResultsWas }
+                # The robot comes first.
+                $script:Recording = $true
+                Update-Practice
+                & $expectG (($script:Practice.Stage -eq 'waiting') -and ($null -eq $script:Practice.Web)) 'robot: a recording should close the page'
+                $script:Recording = $false
+                $stateG.Page = $twoG; $stateG.Tag = & $shaG $twoG
+                & $expectG ((& $pumpG { $script:Practice.Stage -eq 'open' } 30) -and ((& $jsG 'document.title + starts') -ceq '"one2"')) ('robot: after it the page should come back from the copy with its storage, got ' + $script:Practice.Stage)
+                & $expectG (& $pumpG { $script:Practice.Newer } 20) 'tab: a newer page should be offered, not forced'
+                Close-PracticePage
+                Open-Practice
+                & $expectG ((& $pumpG { $script:Practice.Stage -eq 'open' } 30) -and ((& $jsG 'document.title + starts') -ceq '"two3"')) 'tab: and open when asked for'
+                $stateG.Stop = $true
+                [void](& $pumpG { $false } 0.3)
+                $listenG.Stop()
+                Set-View 'upload'
+                & $expectG (($null -eq $script:Practice.Web) -and ($script:Practice.Stage -eq 'closed') -and ($testForm.ClientSize -eq $sizeG) -and ($testForm.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::FixedSingle)) ('tab: leaving should close the page and give the window back, ' + $sizeG + ' became ' + $testForm.ClientSize)
+                Set-View 'practice'
+                & $expectG ((& $pumpG { $script:Practice.Stage -eq 'open' } 30) -and ((& $jsG 'document.title + starts') -ceq '"two4"')) 'tab: with no internet the copy should open'
+                Set-View 'upload'
+                $script:SettingsPath = Join-Path $practiceRoot 'settings.json'
+                Clear-TeamCode
+                & $expectG ($null -eq (Get-PracticeCopy $practiceRoot)) 'sign-in: when the session is forgotten the copy should go too'
+            }
+        } elseif ($env:SCOURGE_SCREENSHOT) { $practiceFails.Add('this computer has no WebView2, so the tab was not tried') }
+    } catch {
+        $practiceFails.Add('threw: ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber)
+    } finally {
+        if ($script:View -ceq 'practice') { try { Set-View 'upload' } catch { } }
+        $script:Recording = $false
+        $script:SettingsPath = $savedG.Settings
+        ${function:Show-PracticeDialog} = $savedG.Dialog
+        $InstallDir = $savedG.Install; $script:RelayBase = $savedG.Relay; $script:PracticePage = $savedG.Page; $script:OpenAddress = $savedG.Open
+        $script:Cloud.Inited = $savedG.Inited; $script:Cloud.Code = $savedG.Code
+        if ($null -ne $stateG) { $stateG.Stop = $true }
+        Start-Sleep -Milliseconds 200
+        try { if ($null -ne $listenG) { $listenG.Close() } } catch { }
+        try { if ($null -ne $hostG) { $hostG.Dispose() } } catch { }
+        try { $testForm.Hide() } catch { }
+        Remove-Item -LiteralPath $practiceRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($practiceFails.Count -eq 0) { Write-Host ('  Practice tab: OK (' + $script:PracticeChecks + ' checks, ' + $practiceWeb + ')') } else {
+        foreach ($gf in $practiceFails) { $failures.Add('practice: ' + $gf) }
+        Write-Host ('  Practice tab: FAIL (' + ($practiceFails -join '; ') + ')')
+    }
+
         # If starting the read throws, the tab must not stay on "Reading recordings...".
         $realFolderFn = ${function:Get-ResultsFolder}
         try {

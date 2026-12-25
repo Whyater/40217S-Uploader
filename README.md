@@ -189,6 +189,14 @@ To run one test by itself, use the brain's left and right buttons (or D-pad Left
 
 The results are also saved on the laptop in `Documents\Scourge Robot Data`. The **Open folder** link opens it.
 
+## Practice (Windows and Mac)
+
+The **Practice** tab runs the team's driving simulator inside the app's own window, with the app's own sign-in. F11 on Windows, or the button in the header, makes it full screen. The page is private and not part of this repository: the app gets it from the relay, keeps a copy on this computer so it opens without internet, and says when a newer one is there. The copy goes when the sign-in ends. The page can reach no address.
+
+The simulator and the robot never run at once: it closes while an upload or a recording runs and comes back after. **Save this run** in the simulator asks where the file goes: to the team, where it is filed as simulated and never as a robot run, or into a file.
+
+On Windows the page runs in WebView2, which current Windows brings along. The first opening gets three small files of Microsoft's from nuget.org (about 10 MB to download), checked by fingerprint. If WebView2 is missing or fails, the simulator opens in the browser instead, and **Show details** says why.
+
 ## Route Map (Windows)
 
 The **Route Map** tab at the top right of the window shows the path recordings that the robot sends over USB. The **Upload** tab is the same as always.

@@ -12883,8 +12883,9 @@ if ($SelfTest) {
             [void](& $take 'check')
             Start-Download
             & $expectR ((-not $ui.RobotButtons[0].Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot buttons should wait while the app checks for its own update'
-            $jobS = & $take 'self'
-            & $jobS.OnDone @{ Status = 'offline'; ForClick = $true; Error = 'x' }
+            # Not $jobS: PowerShell takes that for $Jobs, the app's own list.
+            $selfJob = & $take 'self'
+            & $selfJob.OnDone @{ Status = 'offline'; ForClick = $true; Error = 'x' }
             $jobD = & $take 'download'
             & $expectR (($null -ne $jobD) -and ($jobD.Args.Robot -ceq 'Chronos') -and ($jobD.Args.SelectedTag -ceq $b875) -and $ui.RobotButtons[0].Enabled -and (-not $ui.UploadButton.Enabled)) 'the download should be for Chronos, and the robot buttons on while it runs'
             & $press 'Fireball'
@@ -13478,7 +13479,7 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
         & $expectG (($a.Path -ceq 'GET /practice') -and ($a.Code -ceq 'selftest-session') -and (-not $a.Have)) ('copy: asked for with the session and nothing in the address, got ' + $a.Path)
         $r = & $askG
         & $expectG ($r.Status -eq 'unchanged') ('copy: the same page should not be sent again, got ' + $r.Status + ' ' + $r.Error)
-        $stateG.Page = $twoG
+        $stateG.Page = $twoG; $stateG.Tag = 'f' * 64
         $r = & $askG
         & $expectG ($r.Status -eq 'error') 'copy: a page that does not match its fingerprint should not count'
         & $expectG ((Get-PracticeCopy $practiceRoot).Sha -ceq $c1.Sha) 'copy: and the one before should stay'

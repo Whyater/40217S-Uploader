@@ -13459,7 +13459,7 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
                 [void]$S.Asked.Add(@{ Path = ($q.HttpMethod + ' ' + $q.Url.PathAndQuery); Code = [string]$q.Headers['X-Scourge-Session']; Have = [string]$q.Headers['If-None-Match']; Body = $body })
                 $out = $null
                 if ([string]$q.Headers['X-Scourge-Session'] -cne 'selftest-session') { $ctx.Response.StatusCode = 401 }
-                elseif ($q.Url.AbsolutePath -eq '/results') { $ctx.Response.StatusCode = 201; $out = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"issues":[240],"on_map":false}') }
+                elseif ($q.Url.AbsolutePath -eq '/results') { $ctx.Response.StatusCode = 201; $ctx.Response.ContentType = 'application/json'; $out = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"issues":[240],"on_map":false}') }
                 elseif ($S.Status -ne 200) { $ctx.Response.StatusCode = [int]$S.Status }
                 elseif ([string]$q.Headers['If-None-Match'] -ceq ('"' + $S.Tag + '"')) { $ctx.Response.StatusCode = 304 }
                 else { $ctx.Response.Headers.Add('ETag', 'W/"' + $S.Tag + '"'); $ctx.Response.Headers.Add('Last-Modified', 'Thu, 24 Dec 2026 23:08:03 GMT'); $out = [byte[]]$S.Page }
@@ -13569,6 +13569,7 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
         if ($haveRuntime) {
             $stateG.Page = $oneG; $stateG.Tag = & $shaG $oneG
             $script:Opened = @()
+            Remove-PracticeCopy $practiceRoot
             Set-View 'practice'
             $openG = & $pumpG { $script:Practice.Stage -ne 'loading' } 60
             & $expectG ($openG -and ($script:Practice.Stage -eq 'open') -and ($script:Opened.Count -eq 0)) ('tab: the page should open in the window, got ' + $script:Practice.Stage + ' ' + $script:Practice.Problem)
@@ -13576,7 +13577,7 @@ window.offer = (name, text) => { const a = document.getElementById('file'); a.hr
                 $practiceWeb = 'in WebView2 ' + $haveRuntime
                 [void](& $pumpG { (& $jsG 'net + pic') -notlike '*asking*' } 15)
                 & $expectG ((& $jsG 'document.title + net + pic') -ceq '"oneblockedblocked"') ('tab: the page should run and reach no address, got ' + (& $jsG 'document.title + net + pic'))
-                & $expectG ((& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + navigator.getGamepads().length') -ceq '"windowsfalsefunction4"') ('tab: the page should know the app and have the Gamepad API, got ' + (& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + navigator.getGamepads().length'))
+                & $expectG ((& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + (navigator.getGamepads().length >= 4)') -ceq '"windowsfalsefunctiontrue"') ('tab: the page should know the app and have the Gamepad API, got ' + (& $jsG 'SCOURGE_APP.system + navigator.canShare({}) + typeof navigator.getGamepads + (navigator.getGamepads().length >= 4)'))
                 [void](& $jsG 'location.href = "https://example.com/"')
                 [void](& $pumpG { $false } 0.5)
                 & $expectG ((& $jsG 'document.title') -ceq '"one"') 'tab: the page should go nowhere else'

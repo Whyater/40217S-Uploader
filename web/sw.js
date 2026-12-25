@@ -9,6 +9,8 @@
 const CACHE_PREFIX = 'scourge-shell-';
 const POINTER = CACHE_PREFIX + 'current'; // holds the name of the cache with the set in use
 const LOOK_CACHE = 'scourge-look';
+const PRACTICE = '/practice'; // the simulator: one private page of several megabytes, not part of the set
+const PRACTICE_CACHE = 'scourge-practice';
 const WAIT_MS = 10000; // how long the rest of a new set may take before the page opens without it
 // Paths that carry session data or team data: never cached, never answered from the shell.
 const NEVER = ['/builds', '/asset', '/map', '/session', '/login', '/logout', '/partners', '/partner/map', '/results', '/plans', '/manifest', '/download', '/install.ps1'];
@@ -31,6 +33,8 @@ const SHELL = [
   './mapcloud.js',
   './net.js',
   './mapshare.js',
+  './practice.js',
+  './practice.css',
   './partnerdata.js',
   './manifest.webmanifest',
   './protocol/index.js',
@@ -135,6 +139,27 @@ async function openPage(req) {
   } catch { return (await saved()) || page; }
 }
 
+// The simulator: always asked for, and sent again only when it has changed. The copy is for offline and for a server in
+// trouble. A session that has ended gets the server's refusal and loses the copy.
+async function openPractice(event) {
+  const cache = await caches.open(PRACTICE_CACHE);
+  const had = await cache.match(PRACTICE);
+  const mark = had && had.headers.get('etag');
+  const stop = new AbortController();
+  const timer = had ? setTimeout(() => stop.abort(), WAIT_MS) : null; // only the wait for an answer, not the download
+  let res;
+  try {
+    res = await fetch(PRACTICE, { cache: 'no-store', credentials: 'same-origin', headers: mark ? { 'If-None-Match': mark } : {}, signal: stop.signal });
+  } catch (e) {
+    if (had) return had;
+    throw e;
+  } finally { clearTimeout(timer); }
+  if (had && (res.status === 304 || res.status >= 500)) return had;
+  if (res.status === 401 || res.status === 404) await caches.delete(PRACTICE_CACHE);
+  else if (res.ok && !res.redirected) event.waitUntil(cache.put(PRACTICE, res.clone()).catch(() => {})); // no room: it needs the internet then
+  return res;
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     // All or nothing: if any file fails, install fails and the previous worker (with its complete set) keeps serving.
@@ -158,6 +183,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === PRACTICE) { event.respondWith(openPractice(event)); return; }
   if (NEVER.some((p) => url.pathname === p || url.pathname.startsWith(p + '/'))) return;
   // The alliance partner page never uses this cache. It is not part of the offline app, and a
   // map.html cached from an older deploy may not have partner mode. Its map frame asks with

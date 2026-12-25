@@ -21,7 +21,7 @@ The secret `UPLOADER_PASSWORD` turns the lockdown on. Set it with
   `/map`, `/plans` and `/partners` take `X-Team-Code` equal to `TEAM_CODE`, and
   browsers may call them from `https://whyater.github.io`. The routes added
   with the lockdown (`/login`, `/logout`, `/session`, `/builds`, `/manifest`,
-  `/download`, `/install.ps1`) and every web app path answer
+  `/download`, `/install.ps1`, `/practice`) and every web app path answer
   `503 {"ok":false,"error":"not set up"}`. Deploying this code with the secret
   unset changes nothing for today's users.
 - Set means lockdown. One password, `UPLOADER_PASSWORD`, opens the whole
@@ -184,6 +184,32 @@ The Worker serves `web/` as static files and runs before every request.
   once, checked, and that decoded path is what the Worker asks `web/` for.
 - Signed-in pages are sent with `Cache-Control: no-store`, other files with
   `private, no-cache`, so no shared cache keeps them.
+
+### The practice page (lockdown only, team auth)
+
+- `GET /practice`: the page the web app's Practice tab shows. It is private, so
+  it is not in `web/` or anywhere in this repository: it lives in the `MAP`
+  namespace, and only this route reads it. Without a session every request is a
+  `401` and the store is not read. Partner passwords open nothing here. `404`
+  when no page is published, `304` when the browser already has this one. `HEAD`
+  answers with its date only.
+- The answer is `no-store` and carries a content security policy that lets the
+  page run but load from and send to no address, and lets only this site frame
+  it. The web app's service worker keeps a copy for offline use and deletes it
+  at sign-out or when the session has ended.
+- `POST /practice` with an Ed25519 signature changes the page: `publish`,
+  `back` (to the page before), `off`, and `status`. The Worker holds the public
+  key only; the private one is a file on the team's own computer. No session,
+  password or token can change the page. A request that is unsigned, or signed
+  more than five minutes ago, is a `401` before its body is read.
+
+`node relay/practice.mjs publish <page.html>` does it all: it checks the file
+(one page, its size, no outside address), signs and sends it, waits until the
+site shows it, and then checks that a visitor without a session still gets a
+`401`. If one doesn't, it turns the page off. `back`, `off` and `status` are the
+other commands. Nothing has to be deployed. The file must stay outside this
+repository: the command refuses one inside it, `.gitignore` skips
+`practice*.html`, and a test fails if a page like it is ever added.
 
 ### Builds and app downloads (lockdown only, team auth)
 

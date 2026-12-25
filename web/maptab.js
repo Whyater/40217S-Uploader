@@ -1,4 +1,4 @@
-// The Upload / Route Map switch and the Route Map tab. app.js owns the Upload tab and is not touched.
+// The Upload / Route Map / Practice switch and the Route Map tab. practice.js owns the Practice tab. app.js owns the Upload tab and is not touched.
 import { readTab, planAdd, buildInput, summaryText, formatBytes, acceptHeight, MAX_BYTES } from './mapdata.js';
 import { listFiles, putFiles, removeFile, loadCloud, saveCloud, clearCloud, state as storeState } from './mapstore.js';
 import { acceptPlanSend, cleanResponse, describe, replyToPlanPage, sendPlan, syncCloud } from './mapcloud.js';
@@ -11,7 +11,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   page: $('page'), tabs: $('tabs'),
   tabBtns: [...document.querySelectorAll('#tabs [role="tab"]')],
-  viewUpload: $('view-upload'), viewMap: $('view-map'),
+  viewUpload: $('view-upload'), viewMap: $('view-map'), viewPractice: $('view-practice'),
   file: $('map-file'), add: $('map-add'), addEmpty: $('map-add-empty'),
   empty: $('map-empty'), bar: $('map-bar'), summary: $('map-summary'),
   manage: $('map-manage'), list: $('map-list'), volatile: $('map-volatile'),
@@ -35,7 +35,18 @@ function saveTab(tab) {
   try { localStorage.setItem(TAB_KEY, tab); } catch { /* private mode: the choice just isn't remembered */ }
 }
 function loadTab() {
-  try { return readTab(localStorage.getItem(TAB_KEY)); } catch { return readTab(null); }
+  // A link can name the tab (the Mac and Windows apps open ?tab=practice). It counts once: after that the last tab does.
+  const query = new URLSearchParams(location.search);
+  const asked = query.get('tab');
+  if (asked !== null) {
+    query.delete('tab');
+    try { history.replaceState(null, '', `${location.pathname}${query.size ? `?${query}` : ''}`); } catch { /* the address just keeps it */ }
+  }
+  let last = null;
+  try { last = localStorage.getItem(TAB_KEY); } catch { /* blocked storage */ }
+  const known = (tab) => el.tabBtns.some((b) => b.dataset.tab === tab);
+  if (known(asked)) { saveTab(asked); return asked; }
+  return known(last) ? last : readTab(last);
 }
 
 function showTab(tab, { focus = false, save = true } = {}) {
@@ -50,6 +61,7 @@ function showTab(tab, { focus = false, save = true } = {}) {
   }
   el.viewUpload.hidden = tab !== 'upload';
   el.viewMap.hidden = tab !== 'map';
+  if (el.viewPractice) el.viewPractice.hidden = tab !== 'practice'; // practice.js sees the tab change by itself
   if (save) saveTab(tab);
   if (tab === 'map') { syncMap(); openCloud({ force: false }); renderRobotNote(); }
   window.scrollTo(0, 0);

@@ -274,6 +274,7 @@ function renderRobots() {
 function render() {
   const busy = S.busy || S.downloading;
   const stop = stopText();
+  document.body.dataset.busy = String(S.busy || S.recording); // the Practice tab keeps out of the way meanwhile
   renderRobots();
 
   // Build panel

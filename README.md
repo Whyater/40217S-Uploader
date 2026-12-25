@@ -57,6 +57,8 @@ The web version also has a **Route Map** tab beside **Upload**. It shows the rob
 
 ### Share the match auton with an alliance partner
 
+The third tab, **Practice**, opens the team's driving simulator in the page, with a **Full Screen** button and short steps for a VEX V5, PlayStation or Xbox controller. It opens only for someone signed in with the team password, never for an alliance partner, and its page is not part of this repository (see `relay/README.md`). After it has been opened once it works offline too. It closes when you leave the tab and stays closed while an upload or a recording runs.
+
 Once you are signed in, the Route Map tab has a **Share with an Alliance Partner** panel. Add a team by name and give it its own password, at least 8 characters. Each partner team gets a different one. Pick which build they see: the one on the map, or **Always the newest build**. Then tick which route maps that team may see (new teams start with the match auton from both starts), and tap **Copy Message** and send it to them. It reads like this:
 
 ```text

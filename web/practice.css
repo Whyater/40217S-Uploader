@@ -1,0 +1,58 @@
+/* The Practice tab, and the switch above every tab now that it has three. Not in styles.css, which the partner page
+   loads without signing in. */
+#tabs { grid-template-columns: repeat(3, 1fr); }
+#tabs .seg-thumb { width: calc((100% - 4px) / 3); }
+#tabs .seg-btn { padding: 0 6px; }
+#tabs[data-tab="practice"] .seg-thumb { transform: translateX(200%); }
+
+.page[data-tab="practice"] { max-width: 1680px; }
+
+.practice-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--hit); }
+.practice-bar .btn { flex: none; }
+#practice-note { min-width: 0; max-width: 70ch; }
+
+.practice-card {
+  position: relative;
+  /* As tall as the window allows with the tabs and the bar above it and the first line of the steps below. */
+  height: max(420px, calc(100vh - 176px));
+  height: max(420px, calc(100dvh - 176px));
+  border: 0.5px solid var(--sep);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #060404; /* the simulator's own ground, so nothing flashes while it opens */
+}
+.practice-card iframe { display: block; width: 100%; height: 100%; border: 0; opacity: 0; }
+.practice-card[data-state="open"] iframe { opacity: 1; }
+/* With nothing to show, the box shrinks and the steps move up. */
+.practice-card[data-state="none"], .practice-card[data-state="offline"], .practice-card[data-state="error"], .practice-card[data-state="busy"] { display: none; }
+
+/* iPhones: the frame covers the page instead of the screen. */
+.practice-card[data-filled="true"] { position: fixed; inset: 0; z-index: 20; height: auto; border: 0; border-radius: 0; }
+html:has(.practice-card[data-filled="true"]) { overflow: hidden; }
+#practice-exit { position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); }
+
+.practice-steps { gap: 14px; }
+.practice-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.practice-pick h2 { margin: 0; font-size: inherit; }
+.pads { grid-template-columns: repeat(3, 1fr); width: 300px; align-self: auto; }
+.pads .seg-thumb { width: calc((100% - 4px) / 3); }
+.pads .seg-btn { display: flex; align-items: center; justify-content: center; padding: 0 6px; }
+.pads .seg-btn:has(:checked) { font-weight: 600; }
+.pads .seg-btn:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pads:has([value="playstation"]:checked) .seg-thumb { transform: translateX(100%); }
+.pads:has([value="xbox"]:checked) .seg-thumb { transform: translateX(200%); }
+.practice-steps [data-pad] { display: none; flex-direction: column; gap: 10px; }
+.practice-steps:has([value="vex"]:checked) [data-pad="vex"],
+.practice-steps:has([value="playstation"]:checked) [data-pad="playstation"],
+.practice-steps:has([value="xbox"]:checked) [data-pad="xbox"] { display: flex; }
+
+.practice-steps ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px 28px; }
+.practice-steps ol:not(:has(li:nth-child(4))) { grid-template-columns: repeat(3, 1fr); }
+.practice-steps li { counter-increment: step; display: grid; grid-template-columns: auto 1fr; gap: 0 8px; max-width: 60ch; }
+.practice-steps li::before { content: counter(step); font-weight: 700; color: var(--accent); }
+.practice-steps .caption { max-width: 100ch; }
+@media (max-width: 1000px) { .practice-steps ol { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 720px) {
+  .pads { width: 100%; }
+  .practice-steps ol, .practice-steps ol:not(:has(li:nth-child(4))) { grid-template-columns: 1fr; }
+}

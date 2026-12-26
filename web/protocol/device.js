@@ -10,7 +10,7 @@ import { VEX_CRC32 } from './crc.js';
 import { V5Error, v5Error } from './errors.js';
 import {
   EXT_COMMAND, FT_COMPLETE, PRODUCT, RX_HEADER,
-  buildExtPacket, formSimplePacket, ftCompletePayload, ftInitializePayload, ftWritePayload,
+  buildExtPacket, formSimplePacket, ftCompletePayload, ftInitializePayload, ftReadPayload, ftWritePayload,
   parseExtResponse, parseFileMetadata, parseFtInit, parseSystemStatus, parseSystemVersion,
   resolveVid, transferChannelPayload, twoBytePayload, vidOptionsNamePayload,
 } from './framing.js';
@@ -183,6 +183,15 @@ export class V5Device {
   /** Ext 0x13 */
   ftWrite(addr, data) {
     return this._retry(() => this.txrxExt(0x13, ftWritePayload(addr, data), 0));
+  }
+
+  /** Ext 0x14. The answer has no ACK byte: the address, then the bytes. */
+  ftRead(addr, count) {
+    const whole = count + ((4 - (count % 4)) % 4);
+    return this._retry(async () => {
+      const p = await this.txrxExt(0x14, ftReadPayload(addr, whole), 4 + whole, { checkAck: false, exact: true });
+      return p.slice(4, 4 + count);
+    });
   }
 
   /** Ext 0x15 */

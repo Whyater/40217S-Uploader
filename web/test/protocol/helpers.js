@@ -57,17 +57,24 @@ const cstr = (b) => {
  * opts.nack         { [extCmd]: [code, code, ...] } NACK the next calls with these codes
  * opts.silentAfter  stop answering after this many packets (timeout tests)
  * opts.silent       never answer
+ * opts.onBoard      { "slot_1.ini": "text", ... } files that are on the brain already (vid 1)
  * opts.answer(pkt)  optional override: return Uint8Array to send instead
  */
 export function fakeBrain(opts = {}) {
   const {
     product = 0x10, flags = 0x00, maxPacket = 512, nack = {}, silentAfter = Infinity, silent = false,
-    version = [1, 1, 5, 0, 13], status = [1, 1, 5, 0], answer,
+    version = [1, 1, 5, 0, 13], status = [1, 1, 5, 0], onBoard = null, answer,
   } = opts;
   let ctrl;
   const readable = new ReadableStream({ start(c) { ctrl = c; } });
   const brain = { packets: [], files: {}, current: null, port: null };
   const nackQ = Object.fromEntries(Object.entries(nack).map(([k, v]) => [k, [...v]]));
+
+  const names = Object.keys(onBoard ?? {});
+  const text = (name) => Buffer.from(onBoard[name], 'ascii');
+  const fixed = (v, n) => [...Buffer.from(v.padEnd(n, '\0').slice(0, n), 'ascii')];
+  const metadata = (name, first) => [first, ...u32(text(name).length), ...u32(0x07800000), ...u32(0), ...fixed('ini', 4), ...u32(0), ...u32(0x01000000), ...fixed(name, 24)];
+  let reading = null;
 
   function respond(b) {
     if (b[0] !== 0xc9 || b[1] !== 0x36 || b[2] !== 0xb8 || b[3] !== 0x47) throw new Error('bad header');
@@ -94,6 +101,12 @@ export function fakeBrain(opts = {}) {
     switch (ext) {
       case 0x10: return extReply(ext, 0x76);
       case 0x11: {
+        if (p[0] === 2) { // download
+          reading = cstr(p.slice(28, 52));
+          rec.name = reading;
+          if (!names.includes(reading)) return extReply(ext, 0xd9);
+          return extReply(ext, 0x76, [maxPacket & 0xff, maxPacket >> 8, ...u32(text(reading).length), ...u32(0)]);
+        }
         const length = rdU32(p, 4);
         brain.current = {
           vid: p[2], length, addr: rdU32(p, 8), crc: rdU32(p, 12), type: cstr(p.slice(16, 20)),
@@ -111,6 +124,13 @@ export function fakeBrain(opts = {}) {
         c.data.set(data.slice(0, Math.max(0, Math.min(data.length, c.length - off2))), off2);
         return extReply(ext, 0x76);
       }
+      case 0x14: { // the one answer with no ACK byte
+        const at = rdU32(p, 0);
+        const n = p[4] | (p[5] << 8);
+        const part = text(reading).subarray(at - 0x07800000, at - 0x07800000 + n);
+        const [ack, ...rest] = [...u32(at), ...part, ...new Array(n - part.length).fill(0)];
+        return extReply(ext, ack, rest);
+      }
       case 0x15:
         brain.current.link = { vid: p[0], name: cstr(p.slice(2, 26)) };
         return extReply(ext, 0x76);
@@ -122,8 +142,12 @@ export function fakeBrain(opts = {}) {
         }
         return extReply(ext, 0x76);
       case 0x18: return extReply(ext, 0x76);
-      case 0x19: return extReply(ext, 0xd9); // nothing on the brain yet
-      case 0x16: return extReply(ext, 0x76, [0, 0]);
+      case 0x19: {
+        const name = cstr(p.slice(2, 26));
+        return names.includes(name) ? extReply(ext, 0x76, metadata(name, 0)) : extReply(ext, 0xd9);
+      }
+      case 0x17: return p[0] < names.length ? extReply(ext, 0x76, metadata(names[p[0]], p[0])) : extReply(ext, 0xd9);
+      case 0x16: return extReply(ext, 0x76, [p[0] === 1 ? names.length : 0, 0]);
       case 0x22: return extReply(ext, 0x76, [0, ...status, ...status, ...status, 0, 0, 0, 3, ...u32(0x1234), ...new Array(12).fill(0), 0, 0, 0, 0]);
       default: throw new Error(`fake brain: unhandled ext 0x${ext.toString(16)}`);
     }

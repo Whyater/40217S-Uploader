@@ -160,6 +160,7 @@ jobs:
             ${{ runner.temp }}\uploader-practice-*.png
             ${{ runner.temp }}\uploader-picker.png
             ${{ runner.temp }}\uploader-keep-dialog.png
+            ${{ runner.temp }}\uploader-brain-*.png
             ${{ runner.temp }}\uploader-older-dialog.png
             ${{ runner.temp }}\uploader-route-map.png
             ${{ runner.temp }}\uploader-route-map-predicted.png

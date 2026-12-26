@@ -127,7 +127,7 @@ $script:Robot = 'Meteor'
 # $false brings back the way it was: "Upload to robot", and no question.
 $script:BrainCheck = @{ Meteor = $true; Chronos = $true; Fireball = $true }
 $script:BrainReadSec = 30
-$script:UploaderVersion = '2.17.0'
+$script:UploaderVersion = '2.17.1'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
@@ -1374,6 +1374,14 @@ look()
         return ('No ' + $Robot + ' build is published yet, so there is nothing to upload.')
     }
 
+    # The list came, but without this robot's builds, because the place they are in did not answer. $Have: one is here.
+    function Get-UnreachableText {
+        param([string]$Robot, [bool]$Have)
+        $rest = ' Try again later.'
+        if ($Have) { $rest = ' The one you have may not be the newest.' }
+        return ($Robot + "'s builds can't be reached right now." + $rest)
+    }
+
     # The line on top of the Route Map. '' for the robot whose routes it draws.
     function Get-MapRobotNote {
         param([string]$Robot)
@@ -1522,7 +1530,9 @@ look()
         if (($null -eq $d) -or ($null -eq $d.PSObject.Properties['releases'])) { return (& $fail 'error' 'The answer is not a list of builds.') }
         $list = @(Read-PublishedRows $d.releases)
         if ($list.Count -eq 0) { return (& $fail 'error' 'The answer lists no builds.') }
-        return @{ Status = 'ok'; Source = 'relay'; Builds = @(Sort-Builds $list); Partial = $false; ApiError = ''; Error = '' }
+        $away = @()
+        if ($null -ne $d.PSObject.Properties['unreachable']) { $away = @($d.unreachable | ForEach-Object { [string]$_ }) }
+        return @{ Status = 'ok'; Source = 'relay'; Builds = @(Sort-Builds $list); Partial = $false; ApiError = ''; Error = ''; Unreachable = $away }
     }
 
     # A full-builds.json tag: build-<number>-<7 lowercase hex>, with chronos- or fireball- in front for those robots.
@@ -1579,16 +1589,19 @@ look()
     # else the last good copy, else an empty list. Never throws: Get latest code must not fail over it.
     # The relay's /builds answer carries full-builds.json as full_builds, and the published builds beside it.
     # Returns @{ Status = 'ok' | 'cache' | 'none'; Builds; Skipped (entries left out); Error;
-    #            Published (Read-PublishedRows, $null when the list was not read); Relay (Get-RelayText's Status) }.
+    #            Published (Read-PublishedRows, $null when the list was not read); Unreachable (robots whose builds the
+    #            relay could not read); Relay (Get-RelayText's Status) }.
     function Get-FullBuilds {
         param([string]$RelayBase, [string]$Code = '', [string]$CachePath)
         $err = ''
         $published = $null
+        $away = @()
         $got = Get-RelayText -Uri ($RelayBase.TrimEnd('/') + '/builds') -Code $Code -TimeoutSec 30
         if ($got.Status -eq 'ok') {
             try {
                 $d = $got.Text | ConvertFrom-Json
                 if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['releases']) -and ($null -ne $d.releases)) { $published = @(Read-PublishedRows $d.releases) }
+                if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['unreachable'])) { $away = @($d.unreachable | ForEach-Object { [string]$_ }) }
                 $fb = $null
                 if (($null -ne $d) -and ($null -ne $d.PSObject.Properties['full_builds'])) { $fb = $d.full_builds }
                 if ($null -eq $fb) {
@@ -1605,7 +1618,7 @@ look()
                                 Move-Item -LiteralPath $part -Destination $CachePath -Force
                             } catch { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
                         }
-                        return @{ Status = 'ok'; Builds = $r.Builds; Skipped = $r.Skipped; Error = ''; Published = $published; Relay = 'ok' }
+                        return @{ Status = 'ok'; Builds = $r.Builds; Skipped = $r.Skipped; Error = ''; Published = $published; Unreachable = $away; Relay = 'ok' }
                     }
                     $err = 'The published full-builds.json is damaged. ' + $r.Error
                 }
@@ -1616,8 +1629,8 @@ look()
             $err = [string]$got.Error
         }
         $c = Read-FullBuildsCache $CachePath
-        if ($c.Ok) { return @{ Status = 'cache'; Builds = $c.Builds; Skipped = $c.Skipped; Error = $err; Published = $published; Relay = [string]$got.Status } }
-        return @{ Status = 'none'; Builds = @(); Skipped = @(); Error = $err; Published = $published; Relay = [string]$got.Status }
+        if ($c.Ok) { return @{ Status = 'cache'; Builds = $c.Builds; Skipped = $c.Skipped; Error = $err; Published = $published; Unreachable = $away; Relay = [string]$got.Status } }
+        return @{ Status = 'none'; Builds = @(); Skipped = @(); Error = $err; Published = $published; Unreachable = $away; Relay = [string]$got.Status }
     }
 
     # The full builds the drop-down shows and this computer keeps: the $Count newest (for Meteor the
@@ -2092,7 +2105,8 @@ look()
     # Meteor: $Info, the answer for the tag "latest", as always. If that is another robot's build, marked
     # Latest by mistake, Meteor's newest published build is asked for instead.
     # The others never ask for "latest". Returns what Get-LatestRelease returns, plus the Status 'empty':
-    # the list was read and names no build of this robot. A list that was not read is never 'empty'.
+    # the list was read and names no build of this robot. A list that was not read is never 'empty', and one without this
+    # robot's builds because the relay could not read them is 'unreachable'.
     function Get-RobotRelease {
         param([string]$RelayBase, [string]$Code, [string]$Robot, $Info, $Full, [hashtable]$Facts = @{})
         if ($Robot -ceq 'Meteor') {
@@ -2108,6 +2122,7 @@ look()
         $Facts = $Facts.Clone()
         if ($latest) { $Facts[$latest] = @{ Robot = (Get-ListedRobot -Tag $latest -Notes $Info.Release.Notes -Title $Info.Release.Name); When = '' } }
         $want = Get-NewestFor -Robot $Robot -Latest $latest -Published $Full.Published -FullBuilds $Full.Builds -Facts $Facts
+        if ((-not $want) -and (@($Full.Unreachable) -ccontains $Robot)) { return @{ Status = 'unreachable'; Error = '' } }
         if (-not $want) { return @{ Status = 'empty'; Error = '' } }
         $got = Get-LatestRelease -RelayBase $RelayBase -Code $Code -Tag $want
         if (($got.Status -eq 'ok') -and ($got.Release.Tag -cne $want)) { return @{ Status = 'error'; Error = ('The release information for ' + $want + ' names a different build.') } }
@@ -2128,7 +2143,7 @@ look()
     #     when a full-builds list was read and kept.json could be read (both when the window started,
     #     $KeptDamaged false, and again just before removing): without both, a build to keep cannot be
     #     told from the rest, so nothing is removed.
-    # Returns @{ Status = 'downloaded' | 'current' | 'empty' | 'none' | 'unauthorized' | 'offline' | 'error'; Release (the newest);
+    # Returns @{ Status = 'downloaded' | 'current' | 'empty' | 'unreachable' | 'none' | 'unauthorized' | 'offline' | 'error'; Release (the newest);
     #            Downloaded (tags fetched this time); Failed (tag -> reason); Evicted (tags removed);
     #            FullBuilds; FullStatus; Published; Error }.
     function Save-LatestRelease {
@@ -9667,6 +9682,7 @@ function Start-OlderBuildList {
         Set-Published $r.Builds
         # The list holds every robot's builds; only the picked robot's are offered.
         $mine = @(Select-RobotBuilds -Builds $r.Builds -Robot $script:Robot -Facts (Get-WindowFacts))
+        if (($mine.Count -eq 0) -and (@($r.Unreachable) -ccontains $script:Robot)) { Set-Status (Get-UnreachableText $script:Robot $false) 'error'; return }
         if ($mine.Count -eq 0) { Set-Status (Get-NothingPublishedText $script:Robot) 'info'; return }
         Set-Status '' 'info'
         $tag = Show-OlderBuildDialog -Builds $mine -Source ([string]$r.Source) -Partial ([bool]$r.Partial)
@@ -9821,6 +9837,13 @@ function Start-ReleaseCheck {
                 if ((-not $script:InstalledTag) -and (-not $script:Busy)) { Set-Status (Get-NothingPublishedText $script:Robot) 'info' }
                 return
             }
+            if ($r.Status -eq 'unreachable') {
+                $script:LatestTag = ''
+                $script:NoBuilds = $false
+                Update-BuildInfo
+                if (-not $script:Busy) { Set-Status (Get-UnreachableText $script:Robot ([bool]$script:InstalledTag)) 'error' }
+                return
+            }
         }
         Update-BuildPicker
         Update-Notice
@@ -9944,6 +9967,7 @@ function Start-Download {
                 $script:NoBuilds = $false
                 if (Test-RobotTests) { $script:TesterBuildTag = $latest }
             } elseif ([string]$r.Status -eq 'empty') { $script:LatestTag = ''; $script:NoBuilds = $true }
+            elseif ([string]$r.Status -eq 'unreachable') { $script:LatestTag = ''; $script:NoBuilds = $false }
         }
         # Someone on the newest build moves up to the new newest; a build picked on purpose stays picked.
         $facts = Get-WindowFacts
@@ -9988,6 +10012,7 @@ function Start-Download {
                 if ($here -and $script:InstalledTag) { Set-Status ('No ' + $robot + ' build is published right now. The code you have is still ready to upload.') 'info' }
                 else { Set-Status (Get-NothingPublishedText $robot) 'info' }
             }
+            'unreachable' { Set-Status (Get-UnreachableText $robot ([bool]($here -and $script:InstalledTag))) 'error' }
             'none'       {
                 if ($script:InstalledTag) {
                     Set-Status 'Waiting for the next build to be published. The code you have is still ready to upload.' 'info'
@@ -12520,6 +12545,7 @@ if ($SelfTest) {
             param([string]$Inst, [string]$R, [string[]]$Have, [string[]]$Full = $fullMeteor, $Rels = $relR, [string]$Selected = '')
             foreach ($no in $Have) { [void](& $putR $Inst $byNo[$no]) }
             $script:RelayAnswer = @{ Status = 'ok'; Http = 200; Text = (& $buildsText $Rels -Full $Full); Error = '' }
+            if ($script:AwayR) { $script:RelayAnswer.Text = $script:RelayAnswer.Text.TrimEnd().TrimEnd('}') + ', "unreachable": ["Fireball"]}' }
             $script:AskedR = New-Object System.Collections.ArrayList
             Save-LatestRelease -RelayBase 'https://x.example' -Code 'x' -InstallDir $Inst -AssetNames $script:AssetNames -SelectedTag $Selected -FullBuildsCache '' -FullCount 3 -Robot $R
         }
@@ -12535,6 +12561,12 @@ if ($SelfTest) {
         & $expectR (((@($g3.Evicted | Sort-Object) -join ',') -ceq 'build-601-427398c,build-877-eb0aff9') -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('with Chronos full builds listed only old Chronos builds go, left ' + (& $here $i1))
         $g4 = & $getR $i1 'Fireball' @() $fullMeteor @($relR | Where-Object { $_.robot -ne 'Fireball' })
         & $expectR (($g4.Status -eq 'empty') -and ($script:AskedR.Count -eq 0) -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('Fireball with nothing published should say so and change nothing, got ' + $g4.Status)
+        $script:AwayR = $true
+        $g4 = & $getR $i1 'Fireball' @() $fullMeteor @($relR | Where-Object { $_.robot -ne 'Fireball' })
+        & $expectR (($g4.Status -ceq 'unreachable') -and ($script:AskedR.Count -eq 0) -and ((& $here $i1) -ceq '12,300,437,874,875,925')) ('Fireball''s builds out of reach are not "nothing published", got ' + $g4.Status)
+        $g4 = & $getR $i1 'Chronos' @()
+        & $expectR ($g4.Status -ceq 'current') ('Chronos should not notice that, got ' + $g4.Status)
+        $script:AwayR = $false
         $script:LatestR = 'build-874-762d86a'
         $g5 = & $getR (Join-Path $robotRoot 'get5') 'Meteor' @()
         & $expectR (($g5.Release.Tag -ceq 'build-925-ad50dc5')) ('a Chronos build marked Latest must not come down for Meteor, got ' + $g5.Release.Tag)
@@ -13449,6 +13481,9 @@ if ($SelfTest) {
             & $jobT.OnDone @{ Status = 'offline'; Robot = 'Fireball'; Error = 'x'; FullStatus = 'none'; Published = $null }
             & $expectR ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') 'offline must not read as "no Fireball build yet"'
             $rowsB = @(@{ Tag = $b925; BuiltAt = '2026-12-16T20:51:43Z'; Robot = 'Meteor'; Name = '' }, @{ Tag = $b874; BuiltAt = '2026-12-12T21:26:38Z'; Robot = 'Chronos'; Name = 'RED Chronos' }, @{ Tag = $b875; BuiltAt = '2026-12-12T21:01:46Z'; Robot = 'Chronos'; Name = 'Chronos FWD' }, @{ Tag = $b877; BuiltAt = '2026-12-12T20:56:58Z'; Robot = 'Chronos'; Name = 'Chronos' })
+            & $jobT.OnDone @{ Status = 'unreachable'; Robot = 'Fireball'; Error = ''; FullStatus = 'none'; Published = $rowsB }
+            & $expectR (($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') -and ($ui.Status.Text -ceq "Fireball's builds can't be reached right now. Try again later.") -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('out of reach it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
+            & $expectR ((Get-UnreachableText 'Fireball' $true) -ceq "Fireball's builds can't be reached right now. The one you have may not be the newest.") 'the words with a build here'
             & $jobT.OnDone @{ Status = 'empty'; Robot = 'Fireball'; FullStatus = 'none'; Published = $rowsB }
             & $expectR (($ui.BuildTitle.Text -ceq 'No Fireball build yet') -and ($ui.Status.Text -ceq 'No Fireball build is published yet, so there is nothing to upload.') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('with no Fireball build published it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
             Start-Upload

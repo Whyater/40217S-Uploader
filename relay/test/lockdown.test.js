@@ -1127,12 +1127,13 @@ test("private: /builds joins Fireball's own repository, and Latest stays Meteor'
 test("private: a Fireball build in the public repository is not listed", async () => {
   const body = await builds(twoRepos({ open: [FIREBALL, METEOR] }).stub);
   assert.deepEqual(body.releases.map((r) => r.tag), [METEOR.tag_name]);
+  assert.equal("unreachable" in body, false, "an empty repository that answers is not unreachable");
 });
 
 test("private: no such repository, no access or an outage changes nothing for Meteor and Chronos", async () => {
   const plain = await builds(twoRepos({ open: [METEOR, CHRONOS] }).stub, lockedEnv());
   for (const closedStatus of [401, 403, 404]) {
-    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), plain, String(closedStatus));
+    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), { ...plain, unreachable: ["Fireball"] }, String(closedStatus));
   }
 });
 
@@ -1144,6 +1145,7 @@ test("private: a repository that never answers holds nobody up, and is not asked
   const first = await builds(stuck, env);
   assert.ok(Date.now() - start < 4500, `${Date.now() - start} ms`);
   assert.deepEqual(first.releases.map((r) => r.tag), [METEOR.tag_name, CHRONOS.tag_name]);
+  assert.deepEqual(first.unreachable, ["Fireball"], "and the apps are told why Fireball has none");
   const before = asked.filter((a) => a === "private").length;
   const again = Date.now();
   await builds(stuck, env);

@@ -5,7 +5,7 @@ import {
   checkLatest, downloadByTag, loadBuild, loadBuildByTag, listStored, setPicked,
   getRobot, setRobot, robotByTag, getKept, setKept, removeKept, KEPT_RESET_TEXT, KEPT_UNREADABLE_TEXT, loadFullBuilds, loadPublished, cleanupStored,
 } from './releases.js';
-import { DEFAULT_ROBOT, NAMED_SLOTS, nothingPublished, uploadLabel, uploadStop } from './robots.js';
+import { DEFAULT_ROBOT, NAMED_SLOTS, nothingPublished, unreachableText, uploadLabel, uploadStop } from './robots.js';
 import { queryBrain, readProgramNames, uploadProgram } from './protocol/index.js';
 import { Recorder, requestRecordPort, knownRecordPort } from './record.js';
 import { recordRules, idleLine, lineKind, RECORD_HELP } from './recordui.js';
@@ -402,8 +402,9 @@ async function useBuild(tag) {
 }
 
 async function publishedList(force) {
-  if (S.published && !force) return S.published;
-  S.published = await loadPublished();
+  // A copy without this robot's builds may be from when they could not be read.
+  if (S.published && !force && S.published.some((p) => robotByTag(p.tag) === S.robot)) return S.published;
+  S.published = await loadPublished(S.robot);
   return S.published;
 }
 
@@ -467,6 +468,12 @@ async function checkForNew({ download = false, auto = true } = {}) {
       renderNet();
       S.newestTag = null;
       log(nothingPublished(robot));
+    } else if (r.unreachable) {
+      S.offline = false;
+      renderNet();
+      S.newestTag = null;
+      S.result = { kind: 'warn', text: unreachableText(robot, !!S.build) };
+      log(unreachableText(robot, !!S.build), 'error');
     } else if (r.offline && r.error) {
       // Online but something (often public Wi-Fi sign-in) answered instead of the server.
       S.result = { kind: 'warn', text: S.build ? `${r.error} You can still upload the build you already have.` : r.error };

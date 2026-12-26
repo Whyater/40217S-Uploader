@@ -3,7 +3,7 @@
 // they replace anything.
 
 import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
-import { BRAIN_CHECK, DEFAULT_ROBOT, brainAgain, brainMoved, brainOwner, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, uploadStop } from './robots.js';
+import { BRAIN_CHECK, DEFAULT_ROBOT, brainAgain, brainMoved, brainOwner, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, unreachableText, uploadStop } from './robots.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -745,9 +745,12 @@ function publishedIn(index) {
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
-// Every published build of every robot, newest first. Throws a plain message.
-export async function loadPublished() {
+const cantReach = (index, robot) => Array.isArray(index.unreachable) && index.unreachable.includes(robot);
+
+// Every published build of every robot, newest first. Throws a plain message, also when `robot`'s could not be read.
+export async function loadPublished(robot) {
   const j = await loadBuildsIndex();
+  if (cantReach(j, robot)) throw new Error(unreachableText(robot, false));
   if (!Array.isArray(j.releases)) throw new Error(CAPTIVE_MESSAGE);
   return publishedIn(j);
 }
@@ -769,7 +772,7 @@ const assetUrl = (tag, name) => `/asset?tag=${encodeURIComponent(tag)}&name=${en
 // Offline or unreadable answers never throw: the result has offline: true, and
 // `error` holds a plain message when the cause was something other than no
 // connection (for example a captive portal returning a web page). none: true means the list was read and this
-// robot has no builds in it.
+// robot has no builds in it. unreachable: true means its builds could not be read, though the list was.
 export async function checkLatest(robot = DEFAULT_ROBOT) {
   const have = ((await loadBuild(robot)) || {}).release || null;
   let text;
@@ -777,6 +780,7 @@ export async function checkLatest(robot = DEFAULT_ROBOT) {
     const index = await loadBuildsIndex();
     const newest = newestIn(index, robot);
     if (!newest) {
+      if (cantReach(index, robot)) return { release: have, isNew: false, offline: false, unreachable: true };
       return robot === DEFAULT_ROBOT
         ? { release: have, isNew: false, offline: true, error: noneText(robot) }
         : { release: null, isNew: false, offline: false, none: true };

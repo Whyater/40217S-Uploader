@@ -8,6 +8,7 @@ import {
   loadPublished, loadFullBuilds, listStored, cleanupStored, getPicked, setPicked, storedTag, setKept, getRobot, setRobot,
   runSlotUploads, resultText, idleUploadText,
 } from '../releases.js';
+import { unreachableText } from '../robots.js';
 
 const cases = JSON.parse(readFileSync(new URL('./fixtures/robots.json', import.meta.url), 'utf8'));
 const real = (n) => cases.find((c) => c.case === 'published release' && c.tag.startsWith(`build-${n}-`));
@@ -135,6 +136,19 @@ test('checkLatest and downloadLatest follow the robot, and a robot with no build
   const none = await checkLatest('Fireball');
   assert.deepEqual([none.none, none.offline, none.isNew, none.release], [true, false, false, null]);
   await assert.rejects(downloadLatest(null, 'Fireball'), /No Fireball build is published yet/);
+  // The relay could not read Fireball's place: that is not "none", and Meteor and Chronos don't notice.
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    const res = await real(url, options);
+    return String(url).endsWith('/builds') ? Response.json({ ...(await res.json()), unreachable: ['Fireball'] }) : res;
+  };
+  const cut = await checkLatest('Fireball');
+  assert.deepEqual([!!cut.none, cut.unreachable, cut.offline, cut.release], [false, true, false, null]);
+  await assert.rejects(loadPublished('Fireball'), /Fireball's builds can't be reached right now\. Try again later\./);
+  assert.equal((await checkLatest('Chronos')).release.tag, c874.release.tag);
+  assert.ok((await loadPublished('Chronos')).length > 0);
+  assert.equal(unreachableText('Fireball', true), "Fireball's builds can't be reached right now. The one you have may not be the newest.");
+  globalThis.fetch = real;
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
   const off = await checkLatest('Fireball');
   assert.deepEqual([!!off.none, off.offline], [false, true]);

@@ -65,6 +65,9 @@ export function uploadStop(release, robot) {
 
 export const nothingPublished = (robot) => `No ${robot} build is published yet, so there is nothing to upload.`;
 
+// The list came, but without this robot's builds, because the place they are in did not answer. have: one is on this device.
+export const unreachableText = (robot, have) => `${robot}'s builds can't be reached right now. ${have ? 'The one you have may not be the newest.' : 'Try again later.'}`;
+
 // The line on top of the Route Map tab. '' for the robot whose routes it draws.
 export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These routes are ${DEFAULT_ROBOT}'s. ${robot} has none here yet.`);
 

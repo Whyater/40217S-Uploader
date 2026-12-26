@@ -1081,8 +1081,8 @@ test("/asset serves a Fireball build by its tag and refuses robots it does not k
 
 /* ---------- Fireball's private repository ---------- */
 
-const PRIVATE = "Whyater/40217S-Fireball-Builds";
-const privateEnv = (extra = {}) => lockedEnv({ FIREBALL_REPOSITORY: PRIVATE, ...extra });
+const PRIVATE = "Whyater/40217S-Builds";
+const privateEnv = (extra = {}) => lockedEnv({ BUILDS_REPOSITORY: PRIVATE, ...extra });
 
 // Two repositories. asked keeps every api.github.com path, so a test can say where a build was looked for.
 function twoRepos({ open = [], closed = [], closedStatus = 200, closedFull = null, full = { version: 1, builds: [] } } = {}) {
@@ -1127,12 +1127,13 @@ test("private: /builds joins Fireball's own repository, and Latest stays Meteor'
 test("private: a Fireball build in the public repository is not listed", async () => {
   const body = await builds(twoRepos({ open: [FIREBALL, METEOR] }).stub);
   assert.deepEqual(body.releases.map((r) => r.tag), [METEOR.tag_name]);
+  assert.equal("unreachable" in body, false, "an empty repository that answers is not unreachable");
 });
 
 test("private: no such repository, no access or an outage changes nothing for Meteor and Chronos", async () => {
   const plain = await builds(twoRepos({ open: [METEOR, CHRONOS] }).stub, lockedEnv());
   for (const closedStatus of [401, 403, 404]) {
-    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), plain, String(closedStatus));
+    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), { ...plain, unreachable: ["Fireball"] }, String(closedStatus));
   }
 });
 
@@ -1144,6 +1145,7 @@ test("private: a repository that never answers holds nobody up, and is not asked
   const first = await builds(stuck, env);
   assert.ok(Date.now() - start < 4500, `${Date.now() - start} ms`);
   assert.deepEqual(first.releases.map((r) => r.tag), [METEOR.tag_name, CHRONOS.tag_name]);
+  assert.deepEqual(first.unreachable, ["Fireball"], "and the apps are told why Fireball has none");
   const before = asked.filter((a) => a === "private").length;
   const again = Date.now();
   await builds(stuck, env);
@@ -1167,7 +1169,7 @@ test("private: a Fireball file comes from its repository only, a Meteor file nev
 
 test("the private repository is named once, in wrangler.toml, and is not the public one", async () => {
   const toml = await (await import("node:fs/promises")).readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
-  const name = /^FIREBALL_REPOSITORY = "([^"]*)"$/m.exec(toml)[1];
+  const name = /^BUILDS_REPOSITORY = "([^"]*)"$/m.exec(toml)[1];
   assert.notEqual(name, "Whyater/40217S-Uploader");
   assert.ok(name === "" || /^Whyater\/[\w.-]+$/.test(name), name);
 });

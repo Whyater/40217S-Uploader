@@ -74,7 +74,8 @@ export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These ro
 // false brings back the way it was: "Upload to Robot", and no question.
 export const BRAIN_CHECK = { Meteor: true, Chronos: true, Fireball: true };
 
-// The slots that hold programs of ours, in the order they are looked at.
+// The slots each robot's programs go in (slot 8: Meteor's tester, Fireball's First Day), and all of them together.
+export const ROBOT_SLOTS = { Meteor: [1, 2, 3, 4, 8], Chronos: [1, 2], Fireball: [1, 2, 3, 8] };
 export const NAMED_SLOTS = [1, 2, 3, 4, 8];
 
 // "Scourge Auton Test" is the first robot's, from before the robots had names. Two robots in one name is no answer.
@@ -86,7 +87,8 @@ export function robotInProgram(name) {
 /**
  * What to ask before anything is sent, or null when the Brain is the picked robot's.
  * programs: [{ slot, name }] as read from the Brain, or null when it could not be read.
- * The first slot that names a robot decides: a Fireball Brain may still have an old program in a slot Fireball never fills.
+ * Every slot the picked robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it
+ * never fills count only when those say nothing, because a Fireball Brain may still have an old program in slot 4.
  */
 export function brainQuestion(programs, robot) {
   const look = 'Look at the robot in front of you before you go on.';
@@ -94,15 +96,18 @@ export function brainQuestion(programs, robot) {
   if (!programs) {
     return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
   }
-  const named = [...programs].sort((a, b) => a.slot - b.slot).find((p) => robotInProgram(p.name));
-  if (!named) {
+  const naming = [...programs].sort((a, b) => a.slot - b.slot).filter((p) => robotInProgram(p.name));
+  const filled = naming.filter((p) => ROBOT_SLOTS[robot].includes(p.slot));
+  const counted = filled.length ? filled : naming;
+  if (!counted.length) {
     return { kind: 'new', title: `Is this ${robot}?`, text: `Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ${robot}'s programs are on it. ${look}`, go: yes };
   }
-  const own = robotInProgram(named.name);
-  if (own === robot) return null;
+  const wrong = counted.find((p) => robotInProgram(p.name) !== robot);
+  if (!wrong) return null;
+  const own = robotInProgram(wrong.name);
   return {
     kind: 'other', robot: own, title: `This looks like ${own}, not ${robot}`,
-    text: `Slot ${named.slot} of this Brain has "${named.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
+    text: `Slot ${wrong.slot} of this Brain has "${wrong.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
     go: `Put ${robot} on It Anyway`,
   };
 }

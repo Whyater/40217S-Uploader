@@ -800,6 +800,11 @@ const REPOSITORY_NAME = /^[\w-]+\/[\w.-]+$/;
 const privateRepository = (env) => (REPOSITORY_NAME.test(env.FIREBALL_REPOSITORY ?? "") ? env.FIREBALL_REPOSITORY : null);
 // Goes by the tag alone, so a build is only ever looked for in one place.
 const isPrivateTag = (env, tag) => privateRepository(env) !== null && tag.startsWith(`${PRIVATE_ROBOT.toLowerCase()}-`);
+// A private repository that is missing, closed or slow must not hold up the others' list, so its reads get this long.
+// A miss is remembered for as long as an answer is.
+const PRIVATE_READ_MS = 3000;
+const privateRead = async (env, key, read) => JSON.parse(await cachedText(env, `private/${key}`, async () =>
+  JSON.stringify(await Promise.race([read(), sleep(PRIVATE_READ_MS).then(() => null)]))));
 const repositoryOf = (env, tag) => (isPrivateTag(env, tag) ? privateRepository(env) : ASSET_REPOSITORY);
 const ASSET_RETRY_MS = 800;
 const MAX_ASSET_BYTES = 8_000_000; // the largest file, a cold package, is about 2.3 MB
@@ -1147,7 +1152,8 @@ async function handleBuilds(request, env) {
   const own = privateRepository(env);
   const [open, latest, fullText, closed, closedFullText] = await Promise.all([
     releaseList(env), latestTag(env), repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES),
-    own ? releaseList(env, own) : [], own ? repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES, own) : null,
+    own ? privateRead(env, "releases", () => releaseList(env, own)) : [],
+    own ? privateRead(env, "full", () => repoText(env, "full-builds.json", MAX_JSON_FILE_BYTES, own)) : null,
   ]);
   if (!open) return noStoreJson({ ok: false, error: "GitHub did not answer" }, 502, API_CORS_HEADERS);
   // The private repository not answering (not made yet, no access) never costs the other robots their list.

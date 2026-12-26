@@ -1246,8 +1246,9 @@ $SharedCode = {
     }
 
     # What to ask before anything is sent, or $null when the brain is the picked robot's.
-    # $Read is $false when the brain could not be read. $Programs: @{ Slot; Name }, in any order. The first slot that
-    # names a robot decides: a Fireball brain may still have an old program in a slot Fireball never fills.
+    # $Read is $false when the brain could not be read. $Programs: @{ Slot; Name }, in any order. Every slot the picked
+    # robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it never fills count
+    # only when those say nothing, because a Fireball brain may still have an old program in slot 4.
     function Get-BrainQuestion {
         param([bool]$Read, $Programs, [string]$Robot)
         $look = ' Look at the robot in front of you before you go on.'
@@ -1255,16 +1256,20 @@ $SharedCode = {
         if (-not $Read) {
             return @{ Kind = 'unread'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ("The app couldn't read what is on this Brain, so it can't tell which robot it is on." + $look); Go = $yes }
         }
-        $named = $null
-        foreach ($p in @($Programs | Where-Object { $_ } | Sort-Object { [int]$_.Slot })) { if (Get-RobotInProgram $p.Name) { $named = $p; break } }
-        if ($null -eq $named) {
+        $fills = @{ Meteor = @(1, 2, 3, 4, 8); Chronos = @(1, 2); Fireball = @(1, 2, 3, 8) }[$Robot]
+        $naming = @($Programs | Where-Object { $_ -and (Get-RobotInProgram $_.Name) } | Sort-Object { [int]$_.Slot })
+        $counted = @($naming | Where-Object { $fills -contains [int]$_.Slot })
+        if ($counted.Count -eq 0) { $counted = $naming }
+        if ($counted.Count -eq 0) {
             return @{ Kind = 'new'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ('Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ' + $Robot + "'s programs are on it." + $look); Go = $yes }
         }
-        $own = Get-RobotInProgram $named.Name
-        if ($own -ceq $Robot) { return $null }
+        $wrong = $null
+        foreach ($p in $counted) { if ((Get-RobotInProgram $p.Name) -cne $Robot) { $wrong = $p; break } }
+        if ($null -eq $wrong) { return $null }
+        $own = Get-RobotInProgram $wrong.Name
         return @{
             Kind = 'other'; Robot = $own; Title = ('This looks like ' + $own + ', not ' + $Robot)
-            Text = ('Slot ' + $named.Slot + ' of this Brain has "' + $named.Name + '" on it. ' + $Robot + "'s programs drive the wrong motors on " + $own + '.' + $look)
+            Text = ('Slot ' + $wrong.Slot + ' of this Brain has "' + $wrong.Name + '" on it. ' + $Robot + "'s programs drive the wrong motors on " + $own + '.' + $look)
             Go = ('Put ' + $Robot + ' on it anyway')
         }
     }
@@ -1275,48 +1280,50 @@ $SharedCode = {
         return 'Nothing was uploaded. Pick the robot this Brain is on, then upload again.'
     }
 
-    # PROS says "exit code 0" for some failures, so its own error lines count too.
-    function Test-ProsRead {
-        param($Run)
-        return ((-not $Run.StartError) -and (-not $Run.TimedOut) -and ($Run.ExitCode -eq 0) -and ([string]$Run.Output -notmatch '(?m)^\s*(ERROR|Traceback)\b'))
-    }
-
-    # Reads the names of the programs on the brain; writes nothing to it. Every PROS start takes seconds, so slot 1 is
-    # read first, and the rest only when that one names no robot. All of it together takes $LimitSec at most.
+    # Reads the names of the programs on the brain; writes nothing to it. One PROS start for all slots, $LimitSec at most.
+    # The Python is scripts/read_brain.py in the repo (a test compares them). PROS runs it with its own code and says
+    # exit code 0 whatever happens, so only the script's last line counts as read.
     # Returns @{ Read; Programs = @(@{ Slot; Name }); Problem }. Problem: there is no brain to ask about, in plain words.
     function Read-BrainPrograms {
         param([string]$ProsExe, [string]$WorkDir, [int]$LimitSec = 30, $Sync = $null)
-        $deadline = (Get-Date).AddSeconds($LimitSec)
+        $code = @'
+# Run by the uploader through "pros user-script": prints the names of the programs on the brain. Writes nothing to it.
+# "pros v5 read-file" can't be used: in PROS 3.5.6 it stops with an error before it opens the port.
+from pros.cli.common import resolve_v5_port
+from pros.serial.devices.vex import V5Device
+from pros.serial.ports import DirectPort
+
+
+def look():
+    port = resolve_v5_port(None, 'system')[0]
+    if not port:
+        return  # PROS has said why
+    brain = V5Device(DirectPort(port))
+    files = [brain.get_file_metadata_by_idx(i)['filename'] for i in range(brain.get_dir_count())]
+    for slot in (1, 2, 3, 4, 8):
+        name = 'slot_%d.ini' % slot
+        if name in files:
+            ini = brain.read_ini(name)
+            if ini is None:
+                raise RuntimeError('No response while reading ' + name)
+            print('BRAIN-SLOT %d %s' % (slot, ini.get('program', 'name', raw=True, fallback='')), flush=True)
+    print('BRAIN-READ', flush=True)
+
+
+look()
+'@
         $answer = @{ Read = $false; Programs = @(); Problem = '' }
-        $ask = {
-            param([string]$What)
-            $left = [int][math]::Floor(($deadline - (Get-Date)).TotalSeconds)
-            if ($left -lt 1) { return @{ ExitCode = -1; Output = ''; TimedOut = $true; StartError = '' } }
-            return (Invoke-Pros -ProsExe $ProsExe -Arguments ('v5 ' + $What + ' --no-analytics --no-sentry') -WorkDir $WorkDir -TimeoutSec $left -Sync $Sync -Quiet)
+        $file = Join-Path $WorkDir 'read_brain.py'
+        [System.IO.File]::WriteAllText($file, $code, (New-Object System.Text.UTF8Encoding($false)))
+        $run = Invoke-Pros -ProsExe $ProsExe -Arguments ('user-script "' + $file + '" --no-analytics --no-sentry') -WorkDir $WorkDir -TimeoutSec $LimitSec -Sync $Sync -Quiet
+        $answer.Programs = @(foreach ($line in ([string]$run.Output -split "`n")) {
+            if ($line -match '^BRAIN-SLOT ([1-8]) ?(.*?)\s*$') { @{ Slot = [int]$Matches[1]; Name = [string]$Matches[2] } }
+        })
+        $answer.Read = (-not $run.TimedOut) -and ([string]$run.Output -match '(?m)^BRAIN-READ\s*$')
+        if (-not $answer.Read) {
+            $why = Get-UploadOutcome -Run $run -Slot 1
+            if (@('NoPros', 'NoBrain', 'Multiple', 'NoLink', 'PortBusy') -contains [string]$why.Kind) { $answer.Problem = [string]$why.Message }
         }
-        $nameIn = { param($Run) if ([string]$Run.Output -match '(?im)^\s*name\s*=[ \t]*(.*?)\s*$') { return $Matches[1] } return '' }
-        $first = & $ask 'read-file slot_1.ini'
-        $gotFirst = Test-ProsRead $first
-        if ($gotFirst) {
-            $answer.Programs = @(@{ Slot = 1; Name = [string](& $nameIn $first) })
-            if (Get-RobotInProgram $answer.Programs[0].Name) { $answer.Read = $true; return $answer }
-        } else {
-            $why = Get-UploadOutcome -Run $first -Slot 1
-            if (@('NoPros', 'NoBrain', 'Multiple', 'NoLink', 'PortBusy') -contains [string]$why.Kind) { $answer.Problem = [string]$why.Message; return $answer }
-            if ($first.TimedOut) { return $answer }
-        }
-        $list = & $ask 'ls-files'
-        if (-not (Test-ProsRead $list)) { return $answer }
-        $slots = @([regex]::Matches([string]$list.Output, 'slot_([1-8])\.ini') | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
-        if (($slots -contains 1) -and (-not $gotFirst)) { return $answer }
-        foreach ($n in @(2, 3, 4, 8 | Where-Object { $slots -contains $_ })) {
-            $run = & $ask ('read-file slot_' + $n + '.ini')
-            if (-not (Test-ProsRead $run)) { return $answer }
-            $name = [string](& $nameIn $run)
-            $answer.Programs = @($answer.Programs) + @(@{ Slot = $n; Name = $name })
-            if (Get-RobotInProgram $name) { break }
-        }
-        $answer.Read = $true
         return $answer
     }
 
@@ -5765,7 +5772,7 @@ function Use-PracticeBrowser {
 }
 
 # True while an upload or a recording needs the robot.
-function Test-PracticeHeld { return ([bool]$script:Recording -or ($script:Busy -and ($script:BusyKind -eq 'upload'))) }
+function Test-PracticeHeld { return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'brain') -contains $script:BusyKind))) }
 
 function Open-Practice {
     $p = $script:Practice
@@ -6175,7 +6182,7 @@ function Set-RobotButtonBounds {
 # Off while something goes to or comes from the brain, and for the moment the app checks for and installs its
 # own update (it restarts then). On during a download: that is filed under its own robot.
 function Test-RobotLocked {
-    return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'check', 'update') -contains $script:BusyKind)))
+    return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'brain', 'check', 'update') -contains $script:BusyKind)))
 }
 
 function Update-RobotButtons {
@@ -8939,7 +8946,7 @@ function Update-SlotList {
             $r.Name.ForeColor = $c.Muted
         }
     }
-    $showHint = $haveCode -and (-not $script:StopText) -and (-not ($script:Busy -and ($script:BusyKind -eq 'upload')))
+    $showHint = $haveCode -and (-not $script:StopText) -and (-not ($script:Busy -and (@('upload', 'brain') -contains $script:BusyKind)))
     $changed = ($showHint -ne $script:SlotHintShown)
     if ($showHint) {
         $text = Get-IdleUploadText (Get-BuildDisplayName $script:InstalledTag) $rows
@@ -9701,6 +9708,8 @@ function Update-Jobs {
 
     # 3. Finish any background job that is done.
     foreach ($job in @($script:Jobs)) {
+        # A dialog opened by a job before this one keeps the timer going, so this one may be done already.
+        if (-not $script:Jobs.Contains($job)) { continue }
         if (-not $job.Handle.IsCompleted) { continue }
         [void]$script:Jobs.Remove($job)
         $result = $null
@@ -12142,7 +12151,7 @@ if ($SelfTest) {
                 if ($cs.go) { & $expectR ($qR.Go -eq [string]$cs.go) ('brain case "' + $cs.case + '" button was: ' + $qR.Go) }
                 if ($cs.not) { & $expectR ((Get-NotUploadedText $qR ([string]$cs.picked)) -ceq [string]$cs.not) ('brain case "' + $cs.case + '" line was: ' + (Get-NotUploadedText $qR ([string]$cs.picked))) }
             }
-            & $expectR (@($brainsR).Count -ge 15) ('brain cases: only ' + @($brainsR).Count + ' were read')
+            & $expectR (@($brainsR).Count -ge 17) ('brain cases: only ' + @($brainsR).Count + ' were read')
         }
         # Every name the app gives a program is known again as its robot.
         foreach ($who in @(Get-RobotNames)) { foreach ($mR in @(Get-RobotModes $who)) { & $expectR ((Get-RobotInProgram $mR.Name) -ceq $who) ($mR.Name + ' should be known as ' + $who + "'s") } }
@@ -12150,35 +12159,33 @@ if ($SelfTest) {
         # Reading the brain, with a stand-in for PROS: which files it asks for, and what it makes of the answers.
         $savedProsFnR = ${function:Invoke-Pros}
         try {
-            $script:FakeBrain = @{}
+            $script:FakeOut = @{}
             ${function:Invoke-Pros} = {
                 param([string]$ProsExe, [string]$Arguments, [string]$WorkDir, [int]$TimeoutSec = 60, [string]$StdinText = '', $Sync = $null, [switch]$Quiet)
-                [void]$script:FakeAsked.Add(($Arguments -replace '^v5 ', '' -replace ' --no-analytics --no-sentry$', ''))
-                $key = $script:FakeAsked[$script:FakeAsked.Count - 1]
-                if ($script:FakeBrain.ContainsKey('all')) { return $script:FakeBrain['all'] }
-                if ($key -eq 'ls-files') {
-                    $rowsF = @($script:FakeBrain.Keys | Where-Object { $_ -is [int] } | ForEach-Object { "{'idx': 0, 'size': 212, 'type': 'ini', 'filename': 'slot_" + $_ + ".ini'}" })
-                    return @{ ExitCode = 0; Output = ($rowsF -join "`n"); TimedOut = $false; StartError = '' }
-                }
-                $n = [int]($key -replace '\D', '')
-                if (-not $script:FakeBrain.ContainsKey($n)) { return @{ ExitCode = 1; Output = "ERROR - pros.cli:main - Device NACK'd with reason: Directory does not exist"; TimedOut = $false; StartError = '' } }
-                return @{ ExitCode = 0; Output = ("Downloading slot_" + $n + ".ini  [####]  100%`n[project]`nversion = 4.2.2`nide = PROS`n`n[program]`nversion = 0.0.0`nname = " + $script:FakeBrain[$n] + "`nslot = " + ($n - 1) + "`n"); TimedOut = $false; StartError = '' }
+                $script:FakeAsked = $Arguments
+                return $script:FakeOut
             }
-            $readR = { param($Brain) $script:FakeBrain = $Brain; $script:FakeAsked = New-Object System.Collections.ArrayList; $a = Read-BrainPrograms -ProsExe 'x' -WorkDir '.'; return (([string]$a.Read) + '|' + ((@($a.Programs | ForEach-Object { [string]$_.Slot + '=' + $_.Name })) -join ',') + '|' + ($script:FakeAsked -join ',') + '|' + $a.Problem) }
-            $gotB = & $readR @{ 1 = 'Scourge'; 2 = 'Scourge Auton Test' }
-            & $expectR ($gotB -ceq 'True|1=Scourge|read-file slot_1.ini|') ('slot 1 should settle it with one PROS start: ' + $gotB)
-            $gotB = & $readR @{ 3 = 'Fireball First Steps'; 8 = 'Fireball First Day' }
-            & $expectR ($gotB -ceq 'True|3=Fireball First Steps|read-file slot_1.ini,ls-files,read-file slot_3.ini|') ('half a Fireball: ' + $gotB)
-            $gotB = & $readR @{ 1 = 'Clawbot'; 5 = 'Fireball' }
-            & $expectR ($gotB -ceq 'True|1=Clawbot|read-file slot_1.ini,ls-files|') ('a slot the robots never use is not asked: ' + $gotB)
-            $gotB = & $readR @{}
-            & $expectR ($gotB -ceq 'True||read-file slot_1.ini,ls-files|') ('an empty brain is an answer: ' + $gotB)
-            $gotB = & $readR @{ all = @{ ExitCode = -1; Output = ''; TimedOut = $true; StartError = '' } }
-            & $expectR ($gotB -ceq 'False||read-file slot_1.ini|') ('a brain that takes too long is not waited for twice: ' + $gotB)
-            $gotB = & $readR @{ all = @{ ExitCode = 1; Output = "Couldn't find the response header"; TimedOut = $false; StartError = '' } }
-            & $expectR ($gotB -ceq 'False||read-file slot_1.ini,ls-files|') ('a brain that does not answer: ' + $gotB)
-            $gotB = & $readR @{ all = @{ ExitCode = 0; Output = 'ERROR - pros.cli.common:resolve_v5_port - No v5 ports were found!'; TimedOut = $false; StartError = '' } }
-            & $expectR ($gotB -like 'False||read-file slot_1.ini|No brain found.*') ('no brain at all is said, not asked: ' + $gotB)
+            $readR = {
+                param([string]$Out, [bool]$Late = $false)
+                $script:FakeOut = @{ ExitCode = 0; Output = ("Not sending analytics for this command.`nLoading read_brain from read_brain.py`n" + $Out); TimedOut = $Late; StartError = '' }
+                $a = Read-BrainPrograms -ProsExe 'x' -WorkDir $robotRoot
+                return (([string]$a.Read) + '|' + ((@($a.Programs | ForEach-Object { [string]$_.Slot + '=' + $_.Name })) -join ',') + '|' + $a.Problem)
+            }
+            New-Item -ItemType Directory -Path $robotRoot -Force | Out-Null
+            # These answers are what PROS 3.5.6 printed for a pretend brain on its serial port.
+            $gotB = & $readR "Downloading slot_1.ini`nBRAIN-SLOT 1 Scourge`nDownloading slot_2.ini`nBRAIN-SLOT 2 Scourge Auton Test`r`nBRAIN-READ"
+            & $expectR ($gotB -ceq 'True|1=Scourge,2=Scourge Auton Test|') ('the names on the brain: ' + $gotB)
+            & $expectR (($script:FakeAsked -ceq ('user-script "' + (Join-Path $robotRoot 'read_brain.py') + '" --no-analytics --no-sentry')) -and (Test-Path -LiteralPath (Join-Path $robotRoot 'read_brain.py'))) ('PROS was asked: ' + $script:FakeAsked)
+            $gotB = & $readR 'BRAIN-READ'
+            & $expectR ($gotB -ceq 'True||') ('an empty brain is an answer: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 `nBRAIN-READ"
+            & $expectR ($gotB -ceq 'True|1=|') ('a program with no name: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 Scourge`nDownloading slot_2.ini`nERROR - __main__:main - Couldn't find the response header in the device response after 1.0 s."
+            & $expectR ($gotB -clike 'False|1=Scourge|') ('a brain that stops answering is not read: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 Scourge" $true
+            & $expectR ($gotB -clike 'False|*|') ('a brain that takes too long is not read: ' + $gotB)
+            $gotB = & $readR 'ERROR - pros.cli.common:resolve_v5_port - No v5 ports were found! If you think you have a v5 plugged in, run this command again with the --debug flag - pros-cli version:3.5.6'
+            & $expectR ($gotB -like 'False||No brain found.*') ('no brain at all is said, not asked: ' + $gotB)
         } finally { ${function:Invoke-Pros} = $savedProsFnR }
 
         # The stop's words.
@@ -12833,6 +12840,11 @@ if ($SelfTest) {
                     ${function:Show-BrainQuestion} = { param($Question) throw 'injected question error' }
                     $gotQ = & $tryBrain $other $true
                     & $expectP ($gotQ -ceq '||Nothing was uploaded. Something went wrong: injected question error|False|True|True') ('a question that breaks should send nothing: ' + $gotQ)
+                    # While it looks, and while it asks, the robot can't be changed and the simulator stays away from the port.
+                    $script:LockSeen = ''
+                    ${function:Show-BrainQuestion} = { param($Question) Select-Robot 'Fireball'; $script:LockSeen = [string](Test-RobotLocked) + (Test-PracticeHeld) + $script:SlotHintShown + $script:Robot + $script:Ui.UploadButton.Text; return $false }
+                    $gotQ = & $tryBrain $other $false
+                    & $expectP ($script:LockSeen -ceq 'TrueTrueFalseMeteorChecking the brain...') ('during the question: ' + $script:LockSeen)
                     # Switched off for a robot, everything is as it was.
                     $script:BrainCheck.Meteor = $false
                     $before = $script:BrainLooks

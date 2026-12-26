@@ -1136,6 +1136,21 @@ test("private: no such repository, no access or an outage changes nothing for Me
   }
 });
 
+test("private: a repository that never answers holds nobody up, and is not asked again for a minute", async () => {
+  const { stub, asked } = twoRepos({ open: [METEOR, CHRONOS] });
+  const stuck = (url, options) => (String(url).includes(PRIVATE) ? (asked.push("private"), new Promise(() => {})) : stub(url, options));
+  const env = privateEnv();
+  const start = Date.now();
+  const first = await builds(stuck, env);
+  assert.ok(Date.now() - start < 4500, `${Date.now() - start} ms`);
+  assert.deepEqual(first.releases.map((r) => r.tag), [METEOR.tag_name, CHRONOS.tag_name]);
+  const before = asked.filter((a) => a === "private").length;
+  const again = Date.now();
+  await builds(stuck, env);
+  assert.ok(Date.now() - again < 1000);
+  assert.equal(asked.filter((a) => a === "private").length, before);
+});
+
 test("private: a Fireball file comes from its repository only, a Meteor file never does, and both need the password", async () => {
   const { stub, asked } = twoRepos({ open: [METEOR], closed: [FIREBALL] });
   const ask = (tag, name, headers = authed) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=${name}`, { headers }), privateEnv()));

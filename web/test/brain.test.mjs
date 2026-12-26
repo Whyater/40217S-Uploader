@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BRAIN_CHECK, NAMED_SLOTS, ROBOTS, brainQuestion, notUploaded, uploadLabel } from '../robots.js';
+import { BRAIN_CHECK, NAMED_SLOTS, ROBOTS, ROBOT_SLOTS, brainQuestion, notUploaded, uploadLabel } from '../robots.js';
 import { checkBrain, slotModes } from '../releases.js';
 import { readProgramNames, uploadProgram } from '../protocol/index.js';
 import { generateIni } from '../protocol/program.js';
@@ -26,6 +26,8 @@ for (const c of cases) {
 
 test('every name the app gives a program is known again as its robot', () => {
   for (const robot of ROBOTS) {
+    const slots = slotModes(null, robot).map((m) => m.slot);
+    assert.deepEqual(ROBOT_SLOTS[robot], robot === 'Meteor' ? [...slots, 8] : slots);
     for (const m of slotModes(null, robot)) {
       assert.ok(NAMED_SLOTS.includes(m.slot), `slot ${m.slot} is looked at`);
       assert.ok(m.name.length <= 20, m.name);
@@ -33,6 +35,11 @@ test('every name the app gives a program is known again as its robot', () => {
       for (const other of ROBOTS.filter((r) => r !== robot)) assert.equal(brainQuestion([{ slot: m.slot, name: m.name }], other).robot, robot);
     }
   }
+});
+
+test('the Windows app carries scripts/read_brain.py as it is', () => {
+  const at = (f) => readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  assert.ok(at('ScourgeUploader.ps1').includes(`@'\n${at('scripts/read_brain.py')}'@`));
 });
 
 test('reads the names off the Brain and writes nothing', async () => {

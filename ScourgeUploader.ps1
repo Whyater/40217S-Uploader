@@ -6200,10 +6200,18 @@ function Get-UploadButtonText {
     return 'Upload to robot'
 }
 
+# Drawn with the slot list too, so the button and the slots never name two robots, also while a download runs.
+function Update-UploadButtonText {
+    $text = Get-UploadButtonText
+    if ($script:Busy -and ($script:BusyKind -eq 'upload')) { $text = 'Uploading...' }
+    if ($script:Busy -and ($script:BusyKind -eq 'brain')) { $text = 'Checking the brain...' }
+    $script:Ui.UploadButton.Text = $text
+}
+
 # Upload is off while the build in use can't go on the picked robot. With no build, Meteor's button stays on
 # and says what to do, as it always has; another robot's is off.
 function Update-UploadButton {
-    if (-not $script:Busy) { $script:Ui.UploadButton.Text = Get-UploadButtonText }
+    Update-UploadButtonText
     $script:Ui.UploadButton.Enabled = (-not $script:Busy) -and (-not $script:StopText) -and (($script:Robot -ceq 'Meteor') -or (Test-HaveCode))
 }
 
@@ -8910,6 +8918,7 @@ function Update-RecordingStatus {
 function Update-SlotList {
     $ui = $script:Ui
     if ($null -eq $ui.SlotRows) { return }
+    Update-UploadButtonText
     $c = $script:Colors
     $haveCode = Test-HaveCode
     $rows = @(Get-BuildSlots)
@@ -8989,7 +8998,6 @@ function Set-Busy {
         $ui.TesterButton.Enabled = Test-TesterReady
         $ui.SendButton.Enabled = (-not $script:Recording) -and (Test-HaveResults)
     }
-    if ($On -and ($Kind -eq 'upload')) { $ui.UploadButton.Text = 'Uploading...' } elseif ($On -and ($Kind -eq 'brain')) { $ui.UploadButton.Text = 'Checking the brain...' } else { $ui.UploadButton.Text = Get-UploadButtonText }
     if ($On -and (@('download', 'check') -contains $Kind)) { $ui.GetButton.Text = 'Downloading...' } else { $ui.GetButton.Text = 'Get latest code' }
     Update-SlotList
     if ($On) { Set-Status $Message 'working' }
@@ -13214,6 +13222,7 @@ if ($SelfTest) {
             & $press 'Fireball'
             [void](& $take 'check')
             & $expectR (($script:Robot -ceq 'Fireball') -and $script:Busy -and (-not $ui.UploadButton.Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot can change during a download, which goes on'
+            & $expectR ($ui.UploadButton.Text -ceq 'Upload to FIREBALL') ('during the download the button should name the new robot, got: ' + $ui.UploadButton.Text)
             & $botMake $b874 'RED Chronos (Build 874)' $n874 '2026-12-12T21:26:38Z'
             & $jobD.OnDone @{ Status = 'downloaded'; Release = @{ Tag = $b874; Notes = $n874; Name = 'RED Chronos (Build 874)' }; Downloaded = @($b874); Failed = @{}; Evicted = @(); FullStatus = 'none'; Published = $rowsB }
             & $expectR ($ui.Status.Text -ceq 'Downloaded RED Chronos (Build 874). Pick Chronos to upload it.') ('a download that ended after a switch said: ' + $ui.Status.Text)
@@ -13547,6 +13556,7 @@ if ($SelfTest) {
                     Update-SlotList
                     Update-RobotButtons
                     Update-Layout
+                    & $expectL ($ui.UploadButton.Text -ceq ('Upload to ' + $who.ToUpperInvariant())) ($who + ': the button says ' + $ui.UploadButton.Text)
                     & $shootR ('uploader-look-' + $who.ToLowerInvariant() + '.png') ($who + ' theme')
                 }
                 Set-DetailsVisible $true

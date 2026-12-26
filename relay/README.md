@@ -246,7 +246,9 @@ compiled programs only, because anyone can download a release of a public one.
 `BUILDS_REPOSITORY` in `wrangler.toml` names it. Every tag that begins with
 `fireball-` is looked up there and nowhere else, its releases and its
 `full-builds.json` (if it has one) join the `/builds` answer, and `latest` never
-comes from it. If it doesn't answer, the other robots' list is unchanged. With
+comes from it. If it doesn't answer, the other robots' list is
+unchanged and the answer has `unreachable: ["Fireball"]`, so the apps don't call
+that "nothing published yet". With
 the name empty, Fireball's builds are in the Uploader repository like everyone's.
 
 Short answers (the build list, Latest, manifests, `full-builds.json`) are kept

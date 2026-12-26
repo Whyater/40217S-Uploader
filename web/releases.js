@@ -3,7 +3,7 @@
 // they replace anything.
 
 import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
-import { BRAIN_CHECK, DEFAULT_ROBOT, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, uploadStop } from './robots.js';
+import { BRAIN_CHECK, DEFAULT_ROBOT, brainAgain, brainMoved, brainOwner, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, uploadStop } from './robots.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -303,24 +303,49 @@ export function erasedSlots(files) {
 /**
  * Looks at the Brain before anything is sent to it. True means go on.
  * readPrograms() gives [{ slot, name }] and may fail; ask(question) shows the question and gives true for "go on".
- * Returns { go, why }: why is the line to show when nothing was sent.
+ * After a yes it looks once more: the cable may have been moved while the question was up.
+ * Returns { go, why, was }: why is the line to show when nothing was sent, was is whose Brain it is, for checkBrainAgain.
  */
 export async function checkBrain(robot, readPrograms, ask) {
-  if (!BRAIN_CHECK[robot]) return { go: true, why: '' };
+  if (!BRAIN_CHECK[robot]) return { go: true, why: '', was: null };
+  const { question } = await lookAtBrain(robot, readPrograms);
+  const was = brainOwner(question, robot);
+  if (!question) return { go: true, why: '', was };
+  if ((await ask(question)) !== true) return { go: false, why: notUploaded(question, robot), was };
+  return checkBrainAgain(robot, was, readPrograms, ask);
+}
+
+async function lookAtBrain(robot, readPrograms) {
   let programs = null;
-  try { programs = await readPrograms(); } catch (e) { /* not read: the question says so */ }
-  const question = brainQuestion(programs, robot);
-  if (!question || (await ask(question)) === true) return { go: true, why: '' };
-  return { go: false, why: notUploaded(question, robot) };
+  let part = [];
+  try { programs = await readPrograms(); } catch (e) { part = (e && e.programs) || []; /* not read: the question says so */ }
+  return { programs: programs || part, question: brainQuestion(programs, robot, part) };
+}
+
+/**
+ * Is it still the same Brain? was: from checkBrain or the last checkBrainAgain. wrote, done, left: see brainAgain and
+ * brainMoved. One that can't be read any more is read once more, then asked about. Returns what checkBrain returns.
+ */
+export async function checkBrainAgain(robot, was, readPrograms, ask, { wrote = null, done = [], left = [] } = {}) {
+  if (!BRAIN_CHECK[robot]) return { go: true, why: '', was };
+  for (let tries = 1; ; tries++) {
+    const { programs, question } = await lookAtBrain(robot, readPrograms);
+    const then = brainAgain(was, question, robot, programs, wrote);
+    if (then === 'go') return { go: true, why: '', was };
+    if (then === 'ask' && tries === 1) continue;
+    if (then === 'stop' || (await ask(question)) !== true) return { go: false, why: brainMoved(question, robot, done, left), was };
+    was = 'unread';
+  }
 }
 
 /**
  * Upload every program the build has, in slot order, stopping at the first
  * failure. uploadOne(mode, { erased(files) }) does one slot.
  * Returns { done, failed, notUploaded, skipped, lost }.
+ * before({ wrote, done, left }) runs ahead of every slot but the first; a text it returns stops the run there, as `stopped`.
  * With `robot` (the picked one), a build for any other robot is refused before anything is sent.
  */
-export async function runSlotUploads(build, uploadOne, { onStart, robot } = {}) {
+export async function runSlotUploads(build, uploadOne, { onStart, robot, before } = {}) {
   const stop = robot === undefined ? '' : uploadStop(build && build.release, robot);
   if (stop) throw new Error(stop);
   const plan = slotModes(build);
@@ -328,6 +353,7 @@ export async function runSlotUploads(build, uploadOne, { onStart, robot } = {}) 
   const skipped = plan.filter((m) => !m.present);
   const done = [];
   let failed = null;
+  let stopped = '';
   const alive = new Set();
   const everErased = new Set();
   let current = null;
@@ -339,8 +365,12 @@ export async function runSlotUploads(build, uploadOne, { onStart, robot } = {}) 
   for (let i = 0; i < todo.length; i++) {
     const mode = todo[i];
     current = mode;
-    if (onStart) onStart({ i: i + 1, n: todo.length, mode });
     try {
+      if (before && i > 0) {
+        stopped = (await before({ wrote: { slot: todo[i - 1].slot, name: todo[i - 1].name }, done: [...done], left: todo.slice(i).map((m) => m.slot) })) || '';
+        if (stopped) break;
+      }
+      if (onStart) onStart({ i: i + 1, n: todo.length, mode });
       await uploadOne(mode, ctx);
       done.push(mode.slot);
       alive.add(mode.slot);
@@ -352,11 +382,12 @@ export async function runSlotUploads(build, uploadOne, { onStart, robot } = {}) 
   const notUploaded = todo.filter((m) => !done.includes(m.slot) && !(failed && failed.slot === m.slot)).map((m) => m.slot);
   const redo = new Set([...notUploaded, ...(failed ? [failed.slot] : [])]);
   const lost = [...everErased].filter((n) => !alive.has(n) && !redo.has(n)).sort((a, b) => a - b);
-  return { done, failed, notUploaded, skipped, lost, current };
+  return { done, failed, stopped, notUploaded, skipped, lost, current };
 }
 
 export function resultText(label, res) {
   const parts = [];
+  if (res.stopped) return [res.stopped, ...(res.lost.length ? [lostText(res.lost)] : [])].join(' ');
   if (res.failed) {
     parts.push(res.done.length ? `${label}: ${slotList(res.done)} finished.` : `${label}: no slots finished.`);
     parts.push(`Slot ${res.failed.slot} (${res.failed.label}) failed: ${res.failed.message}`);

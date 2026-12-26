@@ -86,14 +86,17 @@ export function robotInProgram(name) {
 
 /**
  * What to ask before anything is sent, or null when the Brain is the picked robot's.
- * programs: [{ slot, name }] as read from the Brain, or null when it could not be read.
+ * programs: [{ slot, name }] as read from the Brain, or null when it could not be read. part: then, what was read before
+ * it stopped. Another robot's name in there is reason enough to say so.
  * Every slot the picked robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it
  * never fills count only when those say nothing, because a Fireball Brain may still have an old program in slot 4.
  */
-export function brainQuestion(programs, robot) {
+export function brainQuestion(programs, robot, part = []) {
   const look = 'Look at the robot in front of you before you go on.';
   const yes = `Yes, This Is ${robot}`;
   if (!programs) {
+    const seen = part.length ? brainQuestion(part, robot) : null;
+    if (seen && seen.kind === 'other') return seen;
     return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
   }
   const naming = [...programs].sort((a, b) => a.slot - b.slot).filter((p) => robotInProgram(p.name));
@@ -115,5 +118,30 @@ export function brainQuestion(programs, robot) {
 export const notUploaded = (question, robot) => (question.kind === 'other'
   ? `Nothing was uploaded. This Brain looks like ${question.robot}'s, and ${robot} is picked.`
   : `Nothing was uploaded. Pick the robot this Brain is on, then upload again.`);
+
+// Whose Brain that was: a robot's name, 'new' or 'unread'.
+export const brainOwner = (question, robot) => (!question ? robot : question.kind === 'other' ? question.robot : question.kind);
+
+/**
+ * The cable can be moved during an upload, so the Brain is looked at again after a yes and before every later slot.
+ * was: brainOwner at the last look or yes. now: brainQuestion of this look. wrote: the last program of this upload, { slot,
+ * name }, or null. 'go': the same Brain, or the picked robot's. 'stop': another one. 'ask': it can't be read any more.
+ */
+export function brainAgain(was, now, robot, programs, wrote) {
+  const own = brainOwner(now, robot);
+  if (own === robot) return 'go';
+  if (own === 'unread') return was === 'unread' ? 'go' : 'ask';
+  if (own !== 'new') return own === was ? 'go' : 'stop';
+  if (wrote) return programs.some((p) => p.slot === wrote.slot && p.name === wrote.name) ? 'go' : 'stop';
+  return was === 'new' || was === 'unread' ? 'go' : 'stop';
+}
+
+// The status line when an upload stops because the Brain is not the one from before. done and left are slot numbers.
+export function brainMoved(now, robot, done, left) {
+  const list = (s) => (s.length === 1 ? `Slot ${s[0]}` : `Slots ${s.length === 2 ? s.join(' and ') : `${s.slice(0, -1).join(', ')}, and ${s[s.length - 1]}`}`);
+  const why = now.kind === 'other' ? `This Brain looks like ${now.robot}'s, and ${robot} is picked.`
+    : now.kind === 'new' ? 'This is not the Brain the app looked at before.' : "The app couldn't read this Brain again.";
+  return `${done.length ? `${list(done)} done. ${list(left)} not uploaded.` : 'Nothing was uploaded.'} ${why} Check which robot is plugged in, then upload again.`;
+}
 
 export const uploadLabel = (robot) => (BRAIN_CHECK[robot] ? `Upload to ${robot.toUpperCase()}` : 'Upload to Robot');

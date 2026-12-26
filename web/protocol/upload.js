@@ -276,10 +276,12 @@ async function readSmallFile(dev, name) {
 
 /**
  * The names of the programs in `slots`, as the Brain's own screen shows them: [{ slot, name }], in slot order.
- * Changes nothing on the Brain. Throws when it can't be read, or takes longer than limitMs.
+ * Changes nothing on the Brain. Throws when it can't be read, or takes longer than limitMs; the error's `programs` are the
+ * ones read until then.
  */
 export async function readProgramNames(port, slots, { limitMs = 8000, ...opts } = {}) {
   const { conn, dev } = openDevice(port, { retries: 1, ...opts });
+  const out = [];
   const end = Date.now() + limitMs;
   const inTime = () => { if (Date.now() > end) throw v5Error('NO_RESPONSE', { why: `the programs were not read in ${limitMs} ms` }); };
   try {
@@ -291,7 +293,6 @@ export async function readProgramNames(port, slots, { limitMs = 8000, ...opts } 
       inTime();
       files.add((await dev.getFileMetadataByIdx(i)).filename);
     }
-    const out = [];
     for (const slot of slots) {
       if (!files.has(`slot_${slot}.ini`)) continue;
       inTime();
@@ -299,6 +300,9 @@ export async function readProgramNames(port, slots, { limitMs = 8000, ...opts } 
       out.push({ slot, name: (/^\s*name\s*=\s*(.*?)\s*$/im.exec(text) || [])[1] || '' });
     }
     return out;
+  } catch (e) {
+    if (e && typeof e === 'object') e.programs = out;
+    throw e;
   } finally {
     await conn.close();
   }

@@ -1,7 +1,7 @@
 import { support, requestBrain, knownBrain, openBrain, closeBrain } from './transport.js';
 import {
   slotModes, shortTag, buildTitle, buildCatalog, olderList, validateKeepName, idleUploadText, progressText,
-  checkBrain, runSlotUploads, resultText, lostText, erasedSlots,
+  checkBrain, checkBrainAgain, runSlotUploads, resultText, lostText, erasedSlots,
   checkLatest, downloadByTag, loadBuild, loadBuildByTag, listStored, setPicked,
   getRobot, setRobot, robotByTag, getKept, setKept, removeKept, KEPT_RESET_TEXT, KEPT_UNREADABLE_TEXT, loadFullBuilds, loadPublished, cleanupStored,
 } from './releases.js';
@@ -813,9 +813,10 @@ function askAboutBrain(question) {
   });
 }
 
-// Is this Brain on the picked robot? False when nothing may be sent; the status line then says why.
+// Is this Brain on the picked robot? False when nothing may be sent; the status line then says why. Otherwise a function
+// that looks again before a later slot: '' to go on, or the line that says why not.
 async function brainIsRight(port, robot) {
-  const { go, why } = await checkBrain(robot, async () => {
+  const read = async () => {
     setStatus('work', 'Checking which robot this Brain is on…');
     try {
       const programs = await readProgramNames(port, NAMED_SLOTS);
@@ -825,15 +826,23 @@ async function brainIsRight(port, robot) {
       log(`Could not read the Brain's programs: ${(e && e.message) || e}`, 'error');
       throw e;
     }
-  }, async (question) => {
+  };
+  const ask = async (question) => {
     log(`Asked: ${question.title}`);
     setStatus('warn', question.title);
     const go = await askAboutBrain(question);
     log(go ? 'Answer: go on' : 'Answer: cancel');
     return go;
-  });
-  if (!go) S.result = { kind: 'warn', text: why };
-  return go;
+  };
+  let { go, why, was } = await checkBrain(robot, read, ask);
+  if (!go) { S.result = { kind: 'warn', text: why }; return false; }
+  return async (at) => {
+    if (!was) return '';
+    // A cable that came out, or a controller that lost the robot, is an error with words of its own.
+    await queryBrain(port);
+    ({ go, why, was } = await checkBrainAgain(robot, was, read, ask, at));
+    return go ? '' : why;
+  };
 }
 
 // Every program the picked build has, in slot order, sharing one library.
@@ -843,7 +852,8 @@ async function onUpload() {
   const robot = S.robot;
   const label = buildLabel();
   await withBrain(`Uploading ${label}. Keep the cable plugged in.`, label, async (port) => {
-    if (!(await brainIsRight(port, robot))) return;
+    const before = await brainIsRight(port, robot);
+    if (!before) return;
     const res = await runSlotUploads(build, async (mode, ctx) => {
       log(`Slot ${mode.slot}: ${mode.label}, name "${mode.name}"`);
       await doUpload(port, build, { hot: mode.hot, cold: 'cold.package.bin', pros: 'project.pros' }, mode.slot, mode.name, onStage, (programs) => {
@@ -853,14 +863,15 @@ async function onUpload() {
       log(`Slot ${mode.slot} finished`);
     }, {
       robot,
+      before,
       onStart: ({ i, n, mode }) => { setStatus('work', progressText(label, i, n, mode)); },
     });
     if (res.failed) {
       log(`Slot ${res.failed.slot} failed: ${res.failed.message}`, 'error');
       if (res.failed.error && res.failed.error.stack) log(res.failed.error.stack);
       el.details.open = true;
-    } else log('Upload finished');
-    S.result = { kind: res.failed ? 'bad' : (res.lost.length ? 'warn' : 'good'), text: resultText(label, res) };
+    } else log(res.stopped ? `Stopped: ${res.stopped}` : 'Upload finished');
+    S.result = { kind: res.failed || res.stopped ? 'bad' : (res.lost.length ? 'warn' : 'good'), text: resultText(label, res) };
   });
 }
 el.upload.addEventListener('click', onUpload);

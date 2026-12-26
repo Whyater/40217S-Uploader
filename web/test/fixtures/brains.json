@@ -1,0 +1,22 @@
+[
+ {"case": "Fireball's own Brain", "picked": "Fireball", "programs": [[1, "Fireball"], [2, "Fireball Skills"], [3, "Fireball First Steps"], [8, "Fireball First Day"]], "kind": ""},
+ {"case": "Meteor's own Brain", "picked": "Meteor", "programs": [[1, "Scourge"], [2, "Scourge Auton Test"], [8, "Scourge Tester"]], "kind": ""},
+ {"case": "Chronos's own Brain", "picked": "Chronos", "programs": [[1, "RED Chronos"], [2, "BLUE Chronos"]], "kind": ""},
+ {"case": "Fireball picked, Meteor plugged in", "picked": "Fireball", "programs": [[1, "Scourge"], [2, "Scourge Auton Test"]], "kind": "other", "title": "This looks like Meteor, not Fireball", "text": "Slot 1 of this Brain has \"Scourge\" on it. Fireball's programs drive the wrong motors on Meteor. Look at the robot in front of you before you go on.", "go": "Put Fireball on It Anyway", "not": "Nothing was uploaded. This Brain looks like Meteor's, and Fireball is picked."},
+ {"case": "Meteor picked, Fireball plugged in", "picked": "Meteor", "programs": [[1, "Fireball"]], "kind": "other", "title": "This looks like Fireball, not Meteor"},
+ {"case": "Chronos picked, Meteor plugged in", "picked": "Chronos", "programs": [[1, "Scourge"]], "kind": "other", "title": "This looks like Meteor, not Chronos"},
+ {"case": "half a Fireball: only slots 3 and 8", "picked": "Fireball", "programs": [[8, "Fireball First Day"], [3, "Fireball First Steps"]], "kind": ""},
+ {"case": "half a Fireball, Meteor picked", "picked": "Meteor", "programs": [[8, "Fireball First Day"]], "kind": "other", "title": "This looks like Fireball, not Meteor"},
+ {"case": "an old program in a slot Fireball never fills", "picked": "Fireball", "programs": [[4, "Scourge Cascade"], [1, "Fireball"]], "kind": ""},
+ {"case": "a wrong upload that stopped after slot 1", "picked": "Fireball", "programs": [[1, "Fireball"], [2, "Scourge Auton Test"]], "kind": "other", "title": "This looks like Meteor, not Fireball", "text": "Slot 2 of this Brain has \"Scourge Auton Test\" on it. Fireball's programs drive the wrong motors on Meteor. Look at the robot in front of you before you go on."},
+ {"case": "old programs in slots Chronos never fills", "picked": "Chronos", "programs": [[1, "RED Chronos"], [2, "BLUE Chronos"], [3, "Scourge Drive Test"]], "kind": ""},
+ {"case": "slot 1 is somebody else's, slot 2 names the robot", "picked": "Fireball", "programs": [[1, "Clawbot"], [2, "Scourge Auton Test"]], "kind": "other", "title": "This looks like Meteor, not Fireball"},
+ {"case": "a new Brain", "picked": "Fireball", "programs": [], "kind": "new", "title": "Is this Fireball?", "text": "Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until Fireball's programs are on it. Look at the robot in front of you before you go on.", "go": "Yes, This Is Fireball", "not": "Nothing was uploaded. Pick the robot this Brain is on, then upload again."},
+ {"case": "only programs that name no robot", "picked": "Meteor", "programs": [[1, "Clawbot"], [3, "Chronosphere"]], "kind": "new", "title": "Is this Meteor?"},
+ {"case": "two robots in one name is no answer", "picked": "Fireball", "programs": [[1, "Fireball Chronos"]], "kind": "new", "title": "Is this Fireball?"},
+ {"case": "any case", "picked": "Fireball", "programs": [[1, "FIREBALL skills"]], "kind": ""},
+ {"case": "could not be read", "picked": "Fireball", "programs": null, "kind": "unread", "title": "Is this Fireball?", "text": "The app couldn't read what is on this Brain, so it can't tell which robot it is on. Look at the robot in front of you before you go on.", "go": "Yes, This Is Fireball", "not": "Nothing was uploaded. Pick the robot this Brain is on, then upload again."},
+ {"case": "cut short after another robot's name", "picked": "Fireball", "programs": null, "part": [[1, "Scourge"]], "kind": "other", "title": "This looks like Meteor, not Fireball", "text": "Slot 1 of this Brain has \"Scourge\" on it. Fireball's programs drive the wrong motors on Meteor. Look at the robot in front of you before you go on.", "go": "Put Fireball on It Anyway", "not": "Nothing was uploaded. This Brain looks like Meteor's, and Fireball is picked."},
+ {"case": "cut short after the robot's own name", "picked": "Fireball", "programs": null, "part": [[1, "Fireball"]], "kind": "unread", "title": "Is this Fireball?"},
+ {"case": "cut short after a name that is no robot's", "picked": "Meteor", "programs": null, "part": [[1, "Clawbot"]], "kind": "unread", "title": "Is this Meteor?"}
+]

@@ -105,8 +105,9 @@ $script:Modes = @(
     @{ Label = 'Drive Test';  Asset = 'drive-test-hot.package.bin'; Slot = 3; Name = 'Scourge Drive Test' },
     $script:SlotFourNew
 )
-# The other robots have two programs. Slot 2 is the same file for every robot. Chronos only ever had names
-# for its programs, not for its slots, so its labels are empty.
+# The other robots' programs. Slot 2 is the same file for every robot. Chronos only ever had names
+# for its programs, not for its slots, so its labels are empty. Fireball's slot 8 is its measuring program,
+# slot 3 its first drives.
 $script:OtherModes = @{
     Chronos = @(
         @{ Label = '';            Asset = 'hot.package.bin';            Slot = 1; Name = 'Chronos' },
@@ -114,13 +115,19 @@ $script:OtherModes = @{
     )
     Fireball = @(
         @{ Label = 'Competition'; Asset = 'hot.package.bin';            Slot = 1; Name = 'Fireball' },
-        @{ Label = 'Skills';      Asset = 'auton-test-hot.package.bin'; Slot = 2; Name = 'Fireball Skills' }
+        @{ Label = 'Skills';      Asset = 'auton-test-hot.package.bin'; Slot = 2; Name = 'Fireball Skills' },
+        @{ Label = 'First steps'; Asset = 'first-steps-hot.package.bin'; Slot = 3; Name = 'Fireball First Steps' },
+        @{ Label = 'First day';   Asset = 'first-day-hot.package.bin';  Slot = 8; Name = 'Fireball First Day' }
     )
 }
 # The robot picked in the Robot code section (robot.json). Everything on the Upload view follows it;
 # the Route Map is always Meteor's.
 $script:Robot = 'Meteor'
-$script:UploaderVersion = '2.16.0'
+# Whether the app looks at the brain before it uploads to this robot, and says the robot's name on the button.
+# $false brings back the way it was: "Upload to robot", and no question.
+$script:BrainCheck = @{ Meteor = $true; Chronos = $true; Fireball = $true }
+$script:BrainReadSec = 30
+$script:UploaderVersion = '2.17.0'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
@@ -171,7 +178,7 @@ $SharedCode = {
         }
         # Test-mode hot files live outside bin so PROS never sees them when it
         # uploads the Competition project folder.
-        if (($AssetName -like '*-test-hot.package.bin') -or ($AssetName -eq 'cascade-hot.package.bin')) { return Join-Path $Root ('modes\' + $AssetName) }
+        if (($AssetName -like '*-test-hot.package.bin') -or (@('cascade-hot.package.bin', 'first-steps-hot.package.bin', 'first-day-hot.package.bin') -contains $AssetName)) { return Join-Path $Root ('modes\' + $AssetName) }
         if ($fileName -eq 'project.pros') { return Join-Path $assetRoot $fileName }
         return Join-Path $assetRoot ('bin\' + $fileName)
     }
@@ -1225,6 +1232,143 @@ $SharedCode = {
         return (Get-UploadStopText -Tag $tag -Notes $notes -Title $title -Robot $Robot)
     }
 
+    # ------------------------------------------------------------------
+    # Which robot the brain is on, from the names of the programs in its slots. The same rule and words as the web
+    # app (web/robots.js); -SelfTest checks this copy against web/test/fixtures/brains.json.
+    # ------------------------------------------------------------------
+
+    # "Scourge Auton Test" is Meteor's, from before the robots had names. Two robots in one name is no answer.
+    function Get-RobotInProgram {
+        param([string]$Name)
+        $found = @($Name -csplit '[^A-Za-z0-9]+' | ForEach-Object { if ($_ -eq 'Scourge') { 'Meteor' } else { Get-KnownRobot $_ } } | Where-Object { $_ } | Select-Object -Unique)
+        if ($found.Count -eq 1) { return [string]$found[0] }
+        return ''
+    }
+
+    # What to ask before anything is sent, or $null when the brain is the picked robot's.
+    # $Read is $false when the brain could not be read; $Programs is then what was read before it stopped, and another
+    # robot's name in there is reason enough to say so. $Programs: @{ Slot; Name }, in any order. Every slot the picked
+    # robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it never fills count
+    # only when those say nothing, because a Fireball brain may still have an old program in slot 4.
+    function Get-BrainQuestion {
+        param([bool]$Read, $Programs, [string]$Robot)
+        $look = ' Look at the robot in front of you before you go on.'
+        $yes = 'Yes, this is ' + $Robot
+        if (-not $Read) {
+            if (@($Programs | Where-Object { $_ }).Count -gt 0) {
+                $seen = Get-BrainQuestion -Read $true -Programs $Programs -Robot $Robot
+                if (($null -ne $seen) -and ($seen.Kind -eq 'other')) { return $seen }
+            }
+            return @{ Kind = 'unread'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ("The app couldn't read what is on this Brain, so it can't tell which robot it is on." + $look); Go = $yes }
+        }
+        $fills = @{ Meteor = @(1, 2, 3, 4, 8); Chronos = @(1, 2); Fireball = @(1, 2, 3, 8) }[$Robot]
+        $naming = @($Programs | Where-Object { $_ -and (Get-RobotInProgram $_.Name) } | Sort-Object { [int]$_.Slot })
+        $counted = @($naming | Where-Object { $fills -contains [int]$_.Slot })
+        if ($counted.Count -eq 0) { $counted = $naming }
+        if ($counted.Count -eq 0) {
+            return @{ Kind = 'new'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ('Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ' + $Robot + "'s programs are on it." + $look); Go = $yes }
+        }
+        $wrong = $null
+        foreach ($p in $counted) { if ((Get-RobotInProgram $p.Name) -cne $Robot) { $wrong = $p; break } }
+        if ($null -eq $wrong) { return $null }
+        $own = Get-RobotInProgram $wrong.Name
+        return @{
+            Kind = 'other'; Robot = $own; Title = ('This looks like ' + $own + ', not ' + $Robot)
+            Text = ('Slot ' + $wrong.Slot + ' of this Brain has "' + $wrong.Name + '" on it. ' + $Robot + "'s programs drive the wrong motors on " + $own + '.' + $look)
+            Go = ('Put ' + $Robot + ' on it anyway')
+        }
+    }
+
+    function Get-NotUploadedText {
+        param($Question, [string]$Robot)
+        if ($Question.Kind -eq 'other') { return ('Nothing was uploaded. This Brain looks like ' + $Question.Robot + "'s, and " + $Robot + ' is picked.') }
+        return 'Nothing was uploaded. Pick the robot this Brain is on, then upload again.'
+    }
+
+    # Whose brain that was: a robot's name, 'new' or 'unread'.
+    function Get-BrainOwner {
+        param($Question, [string]$Robot)
+        if ($null -eq $Question) { return $Robot }
+        if ($Question.Kind -eq 'other') { return [string]$Question.Robot }
+        return [string]$Question.Kind
+    }
+
+    # The cable can be moved during an upload, so the brain is looked at again after a yes and before every later slot and
+    # retry. The same rule as brainAgain in web/robots.js; -SelfTest checks it against web/test/fixtures/brain-moves.json.
+    # $Was: Get-BrainOwner at the last look or yes. $Now: Get-BrainQuestion of this look. $Wrote: the last program of this
+    # upload, @{ Slot; Name }, or $null. 'go': the same brain, or the picked robot's. 'stop': another one. 'ask': it can't
+    # be read any more, or it was the picked robot's and is empty before slot 1 is on it (PROS erases the programs of an old
+    # library before it sends a new one, and the link can be lost in between).
+    function Get-BrainAgain {
+        param([string]$Was, $Now, [string]$Robot, $Programs, $Wrote)
+        $own = Get-BrainOwner -Question $Now -Robot $Robot
+        if ($own -ceq $Robot) { return 'go' }
+        if ($own -ceq 'unread') { if ($Was -ceq 'unread') { return 'go' }; return 'ask' }
+        if ($own -cne 'new') { if ($own -ceq $Was) { return 'go' }; return 'stop' }
+        if ($null -ne $Wrote) {
+            foreach ($p in @($Programs | Where-Object { $_ })) { if (([int]$p.Slot -eq [int]$Wrote.Slot) -and ([string]$p.Name -ceq [string]$Wrote.Name)) { return 'go' } }
+            return 'stop'
+        }
+        if ($Was -ceq $Robot) { return 'ask' }
+        if (@('new', 'unread') -ccontains $Was) { return 'go' }
+        return 'stop'
+    }
+
+    # Reads the names of the programs on the brain; writes nothing to it. One PROS start for all slots, $LimitSec at most.
+    # The Python is scripts/read_brain.py in the repo (a test compares them). PROS runs it with its own code and says
+    # exit code 0 whatever happens, so only the script's last line counts as read.
+    # Returns @{ Read; Programs = @(@{ Slot; Name }); Problem; Run }. Problem: there is no brain to ask about, in plain
+    # words, and Run is then what PROS answered.
+    function Read-BrainPrograms {
+        param([string]$ProsExe, [string]$WorkDir, [int]$LimitSec = 30, $Sync = $null)
+        $code = @'
+# Run by the uploader through "pros user-script": prints the names of the programs on the brain. Writes nothing to it.
+# "pros v5 read-file" can't be used: in PROS 3.5.6 it stops with an error before it opens the port.
+from pros.cli.common import resolve_v5_port
+from pros.serial.devices.vex import V5Device
+from pros.serial.ports import DirectPort
+
+
+def look():
+    port = resolve_v5_port(None, 'system')[0]
+    if not port:
+        return  # PROS has said why
+    brain = V5Device(DirectPort(port))
+    version = brain.query_system_version()
+    if version.product == V5Device.SystemVersion.Product.CONTROLLER:
+        if V5Device.SystemVersion.ControllerFlags.CONNECTED not in version.product_flags:
+            # PROS's own words when it uploads. Reading does not check it, and would only wait for an answer.
+            print("V5 Controller doesn't appear to be connected to a V5 Brain", flush=True)
+            return
+        brain.default_timeout = 2.  # over the radio, as PROS does for an upload
+    files = [brain.get_file_metadata_by_idx(i)['filename'] for i in range(brain.get_dir_count())]
+    for slot in (1, 2, 3, 4, 8):
+        name = 'slot_%d.ini' % slot
+        if name in files:
+            ini = brain.read_ini(name)
+            if ini is None:
+                raise RuntimeError('No response while reading ' + name)
+            print('BRAIN-SLOT %d %s' % (slot, ini.get('program', 'name', raw=True, fallback='')), flush=True)
+    print('BRAIN-READ', flush=True)
+
+
+look()
+'@
+        $answer = @{ Read = $false; Programs = @(); Problem = '' }
+        $file = Join-Path $WorkDir 'read_brain.py'
+        [System.IO.File]::WriteAllText($file, $code, (New-Object System.Text.UTF8Encoding($false)))
+        $run = Invoke-Pros -ProsExe $ProsExe -Arguments ('user-script "' + $file + '" --no-analytics --no-sentry') -WorkDir $WorkDir -TimeoutSec $LimitSec -Sync $Sync -Quiet
+        $answer.Programs = @(foreach ($line in ([string]$run.Output -split "`n")) {
+            if ($line -match '^BRAIN-SLOT ([1-8]) ?(.*?)\s*$') { @{ Slot = [int]$Matches[1]; Name = [string]$Matches[2] } }
+        })
+        $answer.Read = (-not $run.TimedOut) -and ([string]$run.Output -match '(?m)^BRAIN-READ\s*$')
+        if (-not $answer.Read) {
+            $why = Get-UploadOutcome -Run $run -Slot 1
+            if (@('NoPros', 'NoBrain', 'Multiple', 'NoLink', 'PortBusy') -contains [string]$why.Kind) { $answer.Problem = [string]$why.Message; $answer.Run = $run }
+        }
+        return $answer
+    }
+
     function Get-NothingPublishedText {
         param([string]$Robot)
         return ('No ' + $Robot + ' build is published yet, so there is nothing to upload.')
@@ -1755,7 +1899,7 @@ $SharedCode = {
 
         # Test-mode hot files are optional the same way: older releases do not
         # list them, and a bad one only turns that mode off.
-        $modeNames = @('auton-test-hot.package.bin', 'drive-test-hot.package.bin')
+        $modeNames = @('auton-test-hot.package.bin', 'drive-test-hot.package.bin', 'first-steps-hot.package.bin', 'first-day-hot.package.bin')
         $listedModes = @()
         if ($null -ne $rel.Sha256) {
             $listedModes = @($modeNames | Where-Object { $rel.Sha256.ContainsKey($_) })
@@ -3417,6 +3561,7 @@ $UploadBody   = {
     if ($stop) { return @{ ExitCode = -1; Output = ''; TimedOut = $false; StartError = ''; Stopped = $stop } }
     Invoke-RobotUpload -ProsExe $A.ProsExe -ProjectDir $A.ProjectDir -Slot $A.Slot -Name $A.Name -TimeoutSec $A.Timeout -Sync $Sync
 }
+$BrainBody    = { Read-BrainPrograms -ProsExe $A.ProsExe -WorkDir $A.WorkDir -LimitSec $A.LimitSec -Sync $Sync }
 $RecordBody  = { Invoke-ProsRecording -ProsExe $A.ProsExe -WorkDir $A.WorkDir -FilePath $A.FilePath -Sync $Sync -Retry $A.Retry -ScriptPath $A.ScriptPath }
 # Waits a second (the link may not have dropped yet), then asks the brain for its system version. Through a
 # controller that goes over the radio, so it fails while the link is down; lsusb cannot tell.
@@ -3534,7 +3679,7 @@ function Test-HaveCode {
            (Test-Path (Join-Path $script:BinDir 'cold.package.bin'))
 }
 
-# A robot's slots, in slot order: four for Meteor, two for the others.
+# A robot's slots, in slot order: 1 to 4 for Meteor, 1 and 2 for Chronos, 1, 2, 3 and 8 for Fireball.
 function Get-RobotModes {
     param([string]$Robot = $script:Robot)
     if ($script:OtherModes.ContainsKey($Robot)) { return $script:OtherModes[$Robot] }
@@ -3551,14 +3696,15 @@ function Get-BuildSlots {
     $held = @('cascade-hot.package.bin', 'autopath-hot.package.bin' | Where-Object { Test-Path (Get-ReleaseAssetPath -Root $Root -AssetName $_) })
     $slotFour = Resolve-SlotFour -Names $held -Tag (Split-Path $Root -Leaf)
     $rows = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt [math]::Min(3, $modes.Count); $i++) {
-        $m = $modes[$i]
+    $isMeteor = -not $script:OtherModes.ContainsKey($Robot)
+    foreach ($m in $modes) {
+        if ($isMeteor -and ([int]$m.Slot -eq 4)) { continue }
         # Slot 1 goes up under the build's program name when it has one (a different robot's code).
         $upName = Get-UploadName $m $Root
         if ($upName -cne [string]$m.Name) { $m = $m.Clone(); $m.Name = $upName }
         $rows.Add(@{ Mode = $m; Present = [bool](Test-Path (Get-ReleaseAssetPath -Root $Root -AssetName $m.Asset)) })
     }
-    if ($modes.Count -lt 4) { return $rows.ToArray() }
+    if (-not $isMeteor) { return $rows.ToArray() }
     if ($null -ne $slotFour) { $rows.Add(@{ Mode = $slotFour; Present = $true }) } else { $rows.Add(@{ Mode = $script:SlotFourNew; Present = $false }) }
     return $rows.ToArray()
 }
@@ -3571,6 +3717,22 @@ function Format-SlotList {
     if ($n.Count -eq 1) { return ('slot ' + $n[0]) }
     if ($n.Count -eq 2) { return ('slots ' + $n[0] + ' and ' + $n[1]) }
     return ('slots ' + (($n[0..($n.Count - 2)]) -join ', ') + ', and ' + $n[$n.Count - 1])
+}
+
+# What an upload that stops half way did: "Slot 1 done. Slots 2, 3, and 8 not uploaded." $Done and $Left are slot numbers.
+function Get-BrainDoneText {
+    param([int[]]$Done, [int[]]$Left)
+    if (@($Done).Count -eq 0) { return 'Nothing was uploaded.' }
+    return ((Format-FirstUpper (Format-SlotList $Done)) + ' done. ' + (Format-FirstUpper (Format-SlotList $Left)) + ' not uploaded.')
+}
+
+# The status line when an upload stops because the brain is not the one from before.
+function Get-BrainMovedText {
+    param($Now, [string]$Robot, [int[]]$Done, [int[]]$Left)
+    $why = "The app couldn't read this Brain again."
+    if ($Now.Kind -eq 'other') { $why = 'This Brain looks like ' + $Now.Robot + "'s, and " + $Robot + ' is picked.' }
+    elseif ($Now.Kind -eq 'new') { $why = 'This is not the Brain the app looked at before.' }
+    return ((Get-BrainDoneText $Done $Left) + ' ' + $why + ' Check which robot is plugged in, then upload again.')
 }
 
 function Format-FirstUpper {
@@ -5668,7 +5830,7 @@ function Use-PracticeBrowser {
 }
 
 # True while an upload or a recording needs the robot.
-function Test-PracticeHeld { return ([bool]$script:Recording -or ($script:Busy -and ($script:BusyKind -eq 'upload'))) }
+function Test-PracticeHeld { return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'brain') -contains $script:BusyKind))) }
 
 function Open-Practice {
     $p = $script:Practice
@@ -6078,7 +6240,7 @@ function Set-RobotButtonBounds {
 # Off while something goes to or comes from the brain, and for the moment the app checks for and installs its
 # own update (it restarts then). On during a download: that is filed under its own robot.
 function Test-RobotLocked {
-    return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'check', 'update') -contains $script:BusyKind)))
+    return ([bool]$script:Recording -or ($script:Busy -and (@('upload', 'brain', 'check', 'update') -contains $script:BusyKind)))
 }
 
 function Update-RobotButtons {
@@ -6097,9 +6259,24 @@ function Test-RobotTests { return ($script:Robot -ceq 'Meteor') }
 
 function Test-TesterReady { return ((Test-RobotTests) -and (-not $script:StopText) -and (Test-HaveTester)) }
 
+# "Upload to FIREBALL": the robot's name in big letters where the click goes.
+function Get-UploadButtonText {
+    if ($script:BrainCheck[$script:Robot]) { return ('Upload to ' + $script:Robot.ToUpperInvariant()) }
+    return 'Upload to robot'
+}
+
+# Drawn with the slot list too, so the button and the slots never name two robots, also while a download runs.
+function Update-UploadButtonText {
+    $text = Get-UploadButtonText
+    if ($script:Busy -and ($script:BusyKind -eq 'upload')) { $text = 'Uploading...' }
+    if ($script:Busy -and ($script:BusyKind -eq 'brain')) { $text = 'Checking the brain...' }
+    $script:Ui.UploadButton.Text = $text
+}
+
 # Upload is off while the build in use can't go on the picked robot. With no build, Meteor's button stays on
 # and says what to do, as it always has; another robot's is off.
 function Update-UploadButton {
+    Update-UploadButtonText
     $script:Ui.UploadButton.Enabled = (-not $script:Busy) -and (-not $script:StopText) -and (($script:Robot -ceq 'Meteor') -or (Test-HaveCode))
 }
 
@@ -8806,6 +8983,7 @@ function Update-RecordingStatus {
 function Update-SlotList {
     $ui = $script:Ui
     if ($null -eq $ui.SlotRows) { return }
+    Update-UploadButtonText
     $c = $script:Colors
     $haveCode = Test-HaveCode
     $rows = @(Get-BuildSlots)
@@ -8826,7 +9004,7 @@ function Update-SlotList {
             $r.Name.ForeColor = $c.Muted
         }
     }
-    $showHint = $haveCode -and (-not $script:StopText) -and (-not ($script:Busy -and ($script:BusyKind -eq 'upload')))
+    $showHint = $haveCode -and (-not $script:StopText) -and (-not ($script:Busy -and (@('upload', 'brain') -contains $script:BusyKind)))
     $changed = ($showHint -ne $script:SlotHintShown)
     if ($showHint) {
         $text = Get-IdleUploadText (Get-BuildDisplayName $script:InstalledTag) $rows
@@ -8885,7 +9063,6 @@ function Set-Busy {
         $ui.TesterButton.Enabled = Test-TesterReady
         $ui.SendButton.Enabled = (-not $script:Recording) -and (Test-HaveResults)
     }
-    if ($On -and ($Kind -eq 'upload')) { $ui.UploadButton.Text = 'Uploading...' } else { $ui.UploadButton.Text = 'Upload to robot' }
     if ($On -and (@('download', 'check') -contains $Kind)) { $ui.GetButton.Text = 'Downloading...' } else { $ui.GetButton.Text = 'Get latest code' }
     Update-SlotList
     if ($On) { Set-Status $Message 'working' }
@@ -9343,6 +9520,53 @@ function Show-NameDialog {
     } finally { $form.Dispose() }
 }
 
+# The question about the brain. Its words are Get-BrainQuestion's. Enter, Esc and the X all mean Cancel.
+function New-BrainDialog {
+    param($Question)
+    $c = $script:Colors
+    $f = $script:Fonts
+    $W = Px 460
+    $M = Px 22
+    $inner = $W - 2 * $M
+    $dl = @{}
+    $script:Dlg = $dl
+    $form = New-AppDialog 'Check the robot' $W 10
+    $dl.Form = $form
+    $dl.BigFont = New-Object System.Drawing.Font($f.Base.FontFamily, ($f.Base.Size * 2.1), [System.Drawing.FontStyle]::Bold, $f.Base.Unit)
+    $form.Add_Disposed({ try { $script:Dlg.BigFont.Dispose() } catch { } })
+    $color = $c.Text
+    if ($Question.Kind -eq 'other') { $color = $c.Bad }
+    $y = Px 20
+    $dl.Title = New-Label $Question.Title 0 0 10 10 $dl.BigFont $color
+    $dl.Title.AutoEllipsis = $false
+    Set-WrappedLabel $dl.Title $M $y $inner
+    $y += $dl.Title.Height + (Px 12)
+    $dl.Text = New-Label $Question.Text 0 0 10 10 $f.Base $c.Text
+    $dl.Text.AutoEllipsis = $false
+    Set-WrappedLabel $dl.Text $M $y $inner
+    $y += $dl.Text.Height + (Px 20)
+    $goW = Px 200
+    $bw = Px 110
+    $dl.Cancel = New-FlatButton 'Cancel' ($M + $inner - $bw) $y $bw (Px 34) $false
+    Set-PrimaryLook $dl.Cancel
+    $dl.Cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dl.Ok = New-FlatButton $Question.Go ($dl.Cancel.Left - (Px 8) - $goW) $y $goW (Px 34) $false
+    $dl.Ok.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+    if ($Question.Kind -eq 'other') { $dl.Ok.ForeColor = $c.Bad }
+    $y += (Px 34) + (Px 20)
+    $form.ClientSize = New-Object System.Drawing.Size($W, $y)
+    $form.Controls.AddRange(@($dl.Cancel, $dl.Ok, $dl.Title, $dl.Text))
+    $form.AcceptButton = $dl.Cancel
+    $form.CancelButton = $dl.Cancel
+    return $form
+}
+
+function Show-BrainQuestion {
+    param($Question)
+    $form = New-BrainDialog $Question
+    try { return ($form.ShowDialog($script:Ui.Form) -eq [System.Windows.Forms.DialogResult]::Yes) } finally { $form.Dispose() }
+}
+
 # The list of every published build, to pick one to download. Each row says whether that build is
 # kept, a full build, or already on this computer.
 function New-OlderBuildDialog {
@@ -9542,6 +9766,8 @@ function Update-Jobs {
 
     # 3. Finish any background job that is done.
     foreach ($job in @($script:Jobs)) {
+        # A dialog opened by a job before this one keeps the timer going, so this one may be done already.
+        if (-not $script:Jobs.Contains($job)) { continue }
         if (-not $job.Handle.IsCompleted) { continue }
         [void]$script:Jobs.Remove($job)
         $result = $null
@@ -9817,7 +10043,146 @@ function Start-Upload {
     }
     Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Uploading ' + $script:InstalledTag + ' to ' + (Format-SlotList @($todo | ForEach-Object { [int]$_.Slot })))
     foreach ($t in $skipped) { Add-LogText $t }
-    Start-UploadStep
+    Start-BrainCheck -Robot $script:Robot -WaitForLink -Next { Start-UploadStep } -Stop { $script:UploadRun = $null }
+}
+
+# Before anything is sent: is this brain on the picked robot? Yes goes on with $Next. Another robot's brain, one that
+# says nothing, or one that can't be read is asked about, and anything but the question's own button means no.
+function Start-BrainCheck {
+    param([string]$Robot, [scriptblock]$Next, [scriptblock]$Stop, [switch]$WaitForLink)
+    if (-not $script:BrainCheck[$Robot]) { & $Next; return }
+    $script:BrainStep = @{ Robot = $Robot; Next = $Next; Stop = $Stop; Again = $false; WaitForLink = [bool]$WaitForLink; Waited = $false }
+    Set-Busy $true 'brain' 'Checking which robot this Brain is on...'
+    Start-BrainLook
+}
+
+# Is it still the same brain? Goes on with $Next, or stops with a line that says what went on already. $Wrote, $Done and
+# $Left: see Get-BrainAgain and Get-BrainMovedText. $Failed gets PROS's answer when there is no brain to look at any more.
+function Start-BrainAgain {
+    param([string]$Robot, [scriptblock]$Next, [scriptblock]$Stop, [scriptblock]$Failed = $null, $Wrote = $null, [int[]]$Done = @(), [int[]]$Left = @(), [switch]$WaitForLink)
+    if (-not $script:BrainCheck[$Robot]) { & $Next; return }
+    $script:BrainStep = @{ Robot = $Robot; Next = $Next; Stop = $Stop; Again = $true; Failed = $Failed; Wrote = $Wrote; Done = $Done; Left = $Left; Tries = 0; WaitForLink = [bool]$WaitForLink; Waited = $false }
+    # With slots done the upload is under way, and closing the window has to ask first.
+    $kind = 'brain'
+    if (@($Done).Count -gt 0) { $kind = 'upload' }
+    Set-Busy $true $kind 'Checking that this is still the same Brain...'
+    Start-BrainLook
+}
+
+# A published set waits once for a controller that has not found its robot yet, as it does before a retry, and then looks
+# again. True when it waits.
+function Wait-BrainLink {
+    param($Result)
+    $step = $script:BrainStep
+    if ((-not $step.WaitForLink) -or $step.Waited -or ($null -eq $Result.Run)) { return $false }
+    if ((Get-UploadOutcome -Run $Result.Run -Slot 1).Kind -ne 'NoLink') { return $false }
+    $step.Waited = $true
+    Start-LinkWait -Then { Set-Busy $true 'brain' 'Checking which robot this Brain is on...'; Start-BrainLook } | Out-Null
+    return $true
+}
+
+function Start-BrainLook {
+    Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Reading which programs are on the brain')
+    Start-BgJob $BrainBody @{ ProsExe = $script:ProsExe; WorkDir = $InstallDir; LimitSec = $script:BrainReadSec } {
+        param($r)
+        try { if ($script:BrainStep.Again) { Complete-BrainAgain $r } else { Complete-BrainCheck $r } } catch {
+            $err = $_
+            try { Add-LogText ('Error: ' + ($err | Out-String)) } catch { }
+            $text = 'Nothing was uploaded.'
+            if (($null -ne $script:BrainStep) -and $script:BrainStep.Again) { $text = Get-BrainDoneText $script:BrainStep.Done $script:BrainStep.Left }
+            Stop-BrainCheck ($text + ' Something went wrong: ' + $err.Exception.Message) 'error'
+        }
+    }
+}
+
+function Stop-BrainCheck {
+    param([string]$Text, [string]$Kind)
+    $step = $script:BrainStep
+    $script:BrainStep = $null
+    if ($null -ne $step) { & $step.Stop }
+    Set-Busy $false
+    Set-Status $Text $Kind
+    Start-ConnectionCheck
+}
+
+# The question for what a look found, or $null, with a line in the log for each program.
+function Get-LookQuestion {
+    param($Result, [string]$Robot)
+    $read = [bool]$Result.Read
+    $programs = @($Result.Programs | Where-Object { $_ })
+    if (-not $read) { Add-LogText 'The programs on the brain could not be read.' }
+    elseif ($programs.Count -eq 0) { Add-LogText 'No programs in slots 1, 2, 3, 4 and 8.' }
+    foreach ($p in $programs) { Add-LogText ('Slot ' + $p.Slot + ' has "' + $p.Name + '"') }
+    return (Get-BrainQuestion -Read $read -Programs $programs -Robot $Robot)
+}
+
+function Request-BrainAnswer {
+    param($Question)
+    Add-LogText ('Asked: ' + $Question.Title)
+    Set-Busy $true $script:BusyKind 'Waiting for your answer...'
+    $go = [bool](Show-BrainQuestion $Question)
+    if ($go) { Add-LogText 'Answer: go on' } else { Add-LogText 'Answer: cancel' }
+    return $go
+}
+
+function Complete-BrainCheck {
+    param($Result)
+    $step = $script:BrainStep
+    if ($Result.Problem -and (Wait-BrainLink $Result)) { return }
+    if ($Result.Problem) { Stop-BrainCheck ([string]$Result.Problem) 'error'; return }
+    $q = Get-LookQuestion $Result $step.Robot
+    $script:BrainWas = Get-BrainOwner -Question $q -Robot $step.Robot
+    if ($null -ne $q) {
+        if (-not (Request-BrainAnswer $q)) { Stop-BrainCheck (Get-NotUploadedText $q $step.Robot) 'info'; return }
+        # The cable may have been moved while the question was up.
+        Start-BrainAgain -Robot $step.Robot -Next $step.Next -Stop $step.Stop -WaitForLink:$step.WaitForLink
+        return
+    }
+    $script:BrainStep = $null
+    & $step.Next
+}
+
+function Complete-BrainAgain {
+    param($Result)
+    $step = $script:BrainStep
+    if ($Result.Problem -and (Wait-BrainLink $Result)) { return }
+    if ($Result.Problem) {
+        if (($null -eq $step.Failed) -or ($null -eq $Result.Run)) { Stop-BrainCheck ([string]$Result.Problem) 'error'; return }
+        $script:BrainStep = $null
+        & $step.Failed $Result.Run
+        return
+    }
+    $q = Get-LookQuestion $Result $step.Robot
+    $then = Get-BrainAgain -Was $script:BrainWas -Now $q -Robot $step.Robot -Programs $Result.Programs -Wrote $step.Wrote
+    if ($then -eq 'ask') {
+        $step.Tries++
+        if ($step.Tries -eq 1) { Start-BrainLook; return }
+        if (Request-BrainAnswer $q) {
+            $script:BrainWas = 'unread'
+            Start-BrainLook
+            return
+        }
+    }
+    if ($then -eq 'go') {
+        # Once the picked robot's brain was seen, an earlier yes to another one no longer counts.
+        if ($null -eq $q) { $script:BrainWas = $step.Robot }
+        $script:BrainStep = $null
+        & $step.Next
+        return
+    }
+    Stop-BrainCheck (Get-BrainMovedText $q $step.Robot $step.Done $step.Left) 'error'
+}
+
+# Every slot after the first, and every retry: only when it is still the same brain.
+function Start-NextUploadStep {
+    $run = $script:UploadRun
+    $wrote = $null
+    if ($run.Index -gt 0) { $wrote = @{ Slot = [int]$run.Todo[$run.Index - 1].Slot; Name = [string]$run.Todo[$run.Index - 1].Name } }
+    $left = @(for ($i = $run.Index; $i -lt $run.Todo.Count; $i++) { [int]$run.Todo[$i].Slot })
+    Start-BrainAgain -Robot $run.Robot -Wrote $wrote -Done $run.Done.ToArray() -Left $left -Next { Start-UploadStep } -Failed { param($r) Complete-UploadStep $r } -Stop {
+        $script:UploadRun = $null
+        try { Remove-Item -LiteralPath (Get-StageDir) -Recurse -Force -ErrorAction Stop } catch { }
+    }
 }
 
 # Uploads the program at the run's current index. Competition goes up as the downloaded folder is; every
@@ -9908,7 +10273,7 @@ function Complete-UploadStepBody {
         $run.Retried = $false
         if ($run.Index -ge $run.Todo.Count) { Stop-UploadRun; return }
         # Through a controller the radio drops for a few seconds after each upload.
-        if ($script:ConnState -ne 'brain') { Start-LinkWait } else { Start-UploadStep }
+        if ($script:ConnState -ne 'brain') { Start-LinkWait } else { Start-NextUploadStep }
         return
     }
     # A dropped link is usually the radio still coming back, so wait for it and try this slot once more.
@@ -9923,9 +10288,11 @@ function Complete-UploadStepBody {
     Stop-UploadRun -Failed $mode -Reason ([string]$outcome.Message)
 }
 
-# Waits up to LinkWaitSec for the brain to answer over the radio before the next slot, then goes on anyway.
+# Waits up to LinkWaitSec for the brain to answer over the radio before the next slot, then goes on anyway with $Then.
 function Start-LinkWait {
+    param([scriptblock]$Then = { Start-NextUploadStep })
     $run = $script:UploadRun
+    $run.Then = $Then
     $slot = [int]$run.Todo[$run.Index].Slot
     $run.Deadline = (Get-Date).AddSeconds($script:LinkWaitSec)
     Set-Busy $true 'upload' ("Waiting for the robot's radio to reconnect before slot " + $slot + '...')
@@ -9946,12 +10313,12 @@ function Start-LinkProbe {
             $answered = ((-not $r.StartError) -and (-not $r.TimedOut) -and ($r.ExitCode -eq 0) -and ([string]$r.Output -match 'System version:'))
             if ($answered) {
                 Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Brain answered')
-                Start-UploadStep
+                & $run.Then
             } elseif ((Get-Date) -lt $run.Deadline) {
                 Start-LinkProbe
             } else {
                 Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] No answer from the brain after ' + $script:LinkWaitSec + ' s. Trying slot ' + $slot + ' anyway.')
-                Start-UploadStep
+                & $run.Then
             }
         } catch { Stop-UploadOnError $_ }
     }
@@ -9988,6 +10355,10 @@ function Start-TesterUpload {
     if (-not (Test-HaveTester)) { Set-Status 'The Scourge Tester is not in the latest release yet. Click Get latest code.' 'error'; return }
     $stop = Get-VersionStopText -Path $script:VersionFile -Robot 'Meteor'
     if ($stop) { Set-Status $stop 'error'; return }
+    Start-BrainCheck -Robot 'Meteor' -Next { Start-TesterStep } -Stop { }
+}
+
+function Start-TesterStep {
     Set-Busy $true 'upload' 'Uploading the Scourge Tester to slot 8. Keep the cable plugged in.'
     Add-LogText ('[' + (Get-Date).ToString('HH:mm:ss') + '] Uploading tester to slot 8')
     Start-BgJob $UploadBody @{ ProsExe = $script:ProsExe; ProjectDir = (Join-Path $script:ProjectDir 'tester'); Robot = 'Meteor'; VersionFile = $script:VersionFile; Slot = 8; Name = 'Scourge Tester'; Timeout = $script:UploadTimeoutSec } {
@@ -10232,7 +10603,7 @@ function Start-App {
         Set-Status (Get-PickStatusText) 'info'
         Start-ReleaseCheck
     } elseif (-not $AfterUpdate) {
-        Set-Status 'Ready. Plug USB into the controller, or the brain as a backup, then click Upload to robot.' 'info'
+        Set-Status ('Ready. Plug USB into the controller, or the brain as a backup, then click ' + (Get-UploadButtonText) + '.') 'info'
         Start-ReleaseCheck
     }
     Start-UploaderCheck -ForClick:$false
@@ -11916,6 +12287,80 @@ if ($SelfTest) {
         foreach ($tagR in @('nova-build-3-abcdef0', 'meteor-build-3-abcdef0', 'build-3-ABCDEF0', 'build-3-abcdef', 'fireball-3-abcdef0', 'mac-uploader-1.12.2', 'xfireball-build-3-abcdef0', '', "build-3-abcdef0`n")) { & $expectR (-not (Test-BuildTag $tagR)) ('"' + $tagR + '" should not be a build tag') }
         & $expectR (((Get-BuildNumber 'fireball-build-12-abc1234') -eq 12) -and ((Get-BuildNumber 'nova-build-12-abc1234') -eq -1) -and ((Get-BuildNumberOnly 'fireball-build-12-abc1234') -ceq 'Build 12') -and ((Get-BuildTagLabel 'chronos-build-930-abc1234') -ceq 'build 930')) 'a tag with a robot in front should read as its build number'
 
+        # Which robot the brain is on: the cases the web app shares.
+        if ($casesPath) {
+            $brainsR = [System.IO.File]::ReadAllText((Join-Path (Split-Path $casesPath -Parent) 'brains.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            foreach ($cs in $brainsR) {
+                $onIt = @()
+                if ($null -ne $cs.programs) { $onIt = @(foreach ($pr in $cs.programs) { @{ Slot = [int]$pr[0]; Name = [string]$pr[1] } }) }
+                elseif ($null -ne $cs.part) { $onIt = @(foreach ($pr in $cs.part) { @{ Slot = [int]$pr[0]; Name = [string]$pr[1] } }) }
+                $qR = Get-BrainQuestion -Read ($null -ne $cs.programs) -Programs $onIt -Robot ([string]$cs.picked)
+                $kindR = ''
+                if ($null -ne $qR) { $kindR = [string]$qR.Kind }
+                & $expectR ($kindR -ceq [string]$cs.kind) ('brain case "' + $cs.case + '": expected "' + $cs.kind + '", got "' + $kindR + '"')
+                if ($null -eq $qR) { continue }
+                if ($cs.title) { & $expectR ($qR.Title -ceq [string]$cs.title) ('brain case "' + $cs.case + '" title was: ' + $qR.Title) }
+                if ($cs.text) { & $expectR ($qR.Text -ceq [string]$cs.text) ('brain case "' + $cs.case + '" text was: ' + $qR.Text) }
+                if ($cs.go) { & $expectR ($qR.Go -eq [string]$cs.go) ('brain case "' + $cs.case + '" button was: ' + $qR.Go) }
+                if ($cs.not) { & $expectR ((Get-NotUploadedText $qR ([string]$cs.picked)) -ceq [string]$cs.not) ('brain case "' + $cs.case + '" line was: ' + (Get-NotUploadedText $qR ([string]$cs.picked))) }
+            }
+            & $expectR (@($brainsR).Count -ge 20) ('brain cases: only ' + @($brainsR).Count + ' were read')
+            # The second look during an upload.
+            $movesR = [System.IO.File]::ReadAllText((Join-Path (Split-Path $casesPath -Parent) 'brain-moves.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            foreach ($cs in $movesR) {
+                $rowsR = $cs.programs
+                if ($null -eq $rowsR) { $rowsR = $cs.part }
+                $onIt = @()
+                if ($null -ne $rowsR) { $onIt = @(foreach ($pr in $rowsR) { @{ Slot = [int]$pr[0]; Name = [string]$pr[1] } }) }
+                $wroteR = $null
+                if ($null -ne $cs.wrote) { $wroteR = @{ Slot = [int]$cs.wrote[0]; Name = [string]$cs.wrote[1] } }
+                $qR = Get-BrainQuestion -Read ($null -ne $cs.programs) -Programs $onIt -Robot ([string]$cs.picked)
+                $thenR = Get-BrainAgain -Was ([string]$cs.was) -Now $qR -Robot ([string]$cs.picked) -Programs $onIt -Wrote $wroteR
+                & $expectR ($thenR -ceq [string]$cs.then) ('second look "' + $cs.case + '": expected "' + $cs.then + '", got "' + $thenR + '"')
+                if ($cs.text) {
+                    $textR = Get-BrainMovedText $qR ([string]$cs.picked) @($cs.done | ForEach-Object { [int]$_ }) @($cs.left | ForEach-Object { [int]$_ })
+                    & $expectR ($textR -ceq [string]$cs.text) ('second look "' + $cs.case + '" line was: ' + $textR)
+                }
+            }
+            & $expectR (@($movesR).Count -ge 22) ('second looks: only ' + @($movesR).Count + ' were read')
+        }
+        # Every name the app gives a program is known again as its robot.
+        foreach ($who in @(Get-RobotNames)) { foreach ($mR in @(Get-RobotModes $who)) { & $expectR ((Get-RobotInProgram $mR.Name) -ceq $who) ($mR.Name + ' should be known as ' + $who + "'s") } }
+
+        # Reading the brain, with a stand-in for PROS: which files it asks for, and what it makes of the answers.
+        $savedProsFnR = ${function:Invoke-Pros}
+        try {
+            $script:FakeOut = @{}
+            ${function:Invoke-Pros} = {
+                param([string]$ProsExe, [string]$Arguments, [string]$WorkDir, [int]$TimeoutSec = 60, [string]$StdinText = '', $Sync = $null, [switch]$Quiet)
+                $script:FakeAsked = $Arguments
+                return $script:FakeOut
+            }
+            $readR = {
+                param([string]$Out, [bool]$Late = $false)
+                $script:FakeOut = @{ ExitCode = 0; Output = ("Not sending analytics for this command.`nLoading read_brain from read_brain.py`n" + $Out); TimedOut = $Late; StartError = '' }
+                $a = Read-BrainPrograms -ProsExe 'x' -WorkDir $robotRoot
+                return (([string]$a.Read) + '|' + ((@($a.Programs | ForEach-Object { [string]$_.Slot + '=' + $_.Name })) -join ',') + '|' + $a.Problem)
+            }
+            New-Item -ItemType Directory -Path $robotRoot -Force | Out-Null
+            # These answers are what PROS 3.5.6 printed for a pretend brain on its serial port.
+            $gotB = & $readR "Downloading slot_1.ini`nBRAIN-SLOT 1 Scourge`nDownloading slot_2.ini`nBRAIN-SLOT 2 Scourge Auton Test`r`nBRAIN-READ"
+            & $expectR ($gotB -ceq 'True|1=Scourge,2=Scourge Auton Test|') ('the names on the brain: ' + $gotB)
+            & $expectR (($script:FakeAsked -ceq ('user-script "' + (Join-Path $robotRoot 'read_brain.py') + '" --no-analytics --no-sentry')) -and (Test-Path -LiteralPath (Join-Path $robotRoot 'read_brain.py'))) ('PROS was asked: ' + $script:FakeAsked)
+            $gotB = & $readR 'BRAIN-READ'
+            & $expectR ($gotB -ceq 'True||') ('an empty brain is an answer: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 `nBRAIN-READ"
+            & $expectR ($gotB -ceq 'True|1=|') ('a program with no name: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 Scourge`nDownloading slot_2.ini`nERROR - __main__:main - Couldn't find the response header in the device response after 1.0 s."
+            & $expectR ($gotB -clike 'False|1=Scourge|') ('a brain that stops answering is not read: ' + $gotB)
+            $gotB = & $readR "BRAIN-SLOT 1 Scourge" $true
+            & $expectR ($gotB -clike 'False|*|') ('a brain that takes too long is not read: ' + $gotB)
+            $gotB = & $readR 'ERROR - pros.cli.common:resolve_v5_port - No v5 ports were found! If you think you have a v5 plugged in, run this command again with the --debug flag - pros-cli version:3.5.6'
+            & $expectR ($gotB -like 'False||No brain found.*') ('no brain at all is said, not asked: ' + $gotB)
+            $gotB = & $readR "V5 Controller doesn't appear to be connected to a V5 Brain"
+            & $expectR ($gotB -like 'False||The controller is plugged in but is not linked*') ('a controller without its robot is said, not asked: ' + $gotB)
+        } finally { ${function:Invoke-Pros} = $savedProsFnR }
+
         # The stop's words.
         $c877n = 'Built from eb0aff9: Chronos'
         & $expectR ((Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot 'Chronos') -ceq '') 'a Chronos build should go on Chronos'
@@ -12007,9 +12452,9 @@ if ($SelfTest) {
         $slotsR = { param([string]$No, [string]$R) (@(Get-BuildSlots -Root (Join-Path $diskR ('builds\' + $byNo[$No].tag)) -Robot $R | ForEach-Object { [string]$_.Mode.Slot + '/' + $_.Mode.Label + '/' + $_.Mode.Name + '/' + $_.Present }) -join ' ') }
         & $expectR ((& $slotsR '874' 'Chronos') -ceq '1//RED Chronos/True 2//BLUE Chronos/True') ('874''s slots were ' + (& $slotsR '874' 'Chronos'))
         & $expectR ((& $slotsR '875' 'Chronos') -ceq '1//Chronos FWD/True 2//Chronos FWD 2/True') ('875''s slots were ' + (& $slotsR '875' 'Chronos'))
-        & $expectR ((& $slotsR '12' 'Fireball') -ceq '1/Competition/Fireball/True 2/Skills/Fireball Skills/True') ('Fireball''s slots were ' + (& $slotsR '12' 'Fireball'))
+        & $expectR ((& $slotsR '12' 'Fireball') -ceq '1/Competition/Fireball/True 2/Skills/Fireball Skills/True 3/First steps/Fireball First Steps/False 8/First day/Fireball First Day/False') ('Fireball''s slots were ' + (& $slotsR '12' 'Fireball'))
         & $expectR ((& $slotsR '925' 'Meteor') -ceq '1/Competition/Scourge/True 2/Auton Test/Scourge Auton Test/True 3/Drive Test/Scourge Drive Test/False 4/Cascade Only/Scourge Cascade/False') ('Meteor''s slots were ' + (& $slotsR '925' 'Meteor'))
-        & $expectR ((@(Get-BuildSlots -Root (Join-Path $diskR 'nothing') -Robot 'Fireball' | ForEach-Object { $_.Mode.Name }) -join '|') -ceq 'Fireball|Fireball Skills') 'with no build Fireball''s slots still say what goes where'
+        & $expectR ((@(Get-BuildSlots -Root (Join-Path $diskR 'nothing') -Robot 'Fireball' | ForEach-Object { $_.Mode.Name }) -join '|') -ceq 'Fireball|Fireball Skills|Fireball First Steps|Fireball First Day') 'with no build Fireball''s slots still say what goes where'
         & $expectR ((Get-SkippedSlotText @{ Label = ''; Slot = 2; Name = 'Chronos 2' }) -ceq 'Slot 2 skipped: this build has no slot 2 program, so slot 2 still has its old program.') 'a slot with no label is named by its number'
         & $expectR (((Get-BuildDisplayName 'build-874-762d86a') -ceq 'RED Chronos (Build 874)') -and ((Get-BuildDisplayName 'fireball-build-12-abc1234') -ceq 'Fireball (Build 12)')) 'builds should carry their program names'
 
@@ -12378,6 +12823,8 @@ if ($SelfTest) {
                 $formBmp.Dispose()
                 $testForm.Hide()
                 foreach ($dlgShot in @(
+                        @{ File = 'uploader-brain-other.png'; Make = { New-BrainDialog (Get-BrainQuestion -Read $true -Programs @(@{ Slot = 1; Name = 'Scourge' }) -Robot 'Fireball') } },
+                        @{ File = 'uploader-brain-new.png'; Make = { New-BrainDialog (Get-BrainQuestion -Read $true -Programs @() -Robot 'Fireball') } },
                         @{ File = 'uploader-keep-dialog.png'; Make = { New-NameDialog -Title 'Keep this build' -Prompt ('Keep Build 308 on this computer under a name you choose. Get latest code will not remove it.') -Default 'Build 308' -Action 'Keep' } },
                         @{ File = 'uploader-older-dialog.png'; Make = { New-OlderBuildDialog -Builds @(@{ Tag = 'build-323-2323232'; BuiltAt = '2026-11-08T15:30:00Z' }, @{ Tag = 'build-320-2020202'; BuiltAt = '2026-11-08T15:00:00Z' }, @{ Tag = 'build-313-3c15a66'; BuiltAt = '2026-11-07T17:36:00Z' }, @{ Tag = 'build-310-1010101'; BuiltAt = '2026-11-07T17:20:00Z' }, @{ Tag = 'build-308-2808722'; BuiltAt = '2026-11-07T17:01:00Z' }, @{ Tag = 'build-301-ac5e41e'; BuiltAt = '2026-11-07T13:19:00Z' }) -Source 'api' } })) {
                     $dForm = & $dlgShot.Make
@@ -12394,6 +12841,18 @@ if ($SelfTest) {
                         Write-Host ('  Dialog picture saved: ' + (Join-Path $shotDirP $dlgShot.File))
                     } finally { $dForm.Close(); $dForm.Dispose() }
                 }
+            }
+
+            # The question about the brain: big words, everything inside it, and Enter and Esc both mean Cancel.
+            foreach ($bk in @(@('Fireball', 'Scourge'), @('Meteor', 'BLUE Chronos'), @('Fireball', ''))) {
+                $onB = @(); if ($bk[1]) { $onB = @(@{ Slot = 1; Name = $bk[1] }) }
+                $bd = New-BrainDialog (Get-BrainQuestion -Read $true -Programs $onB -Robot $bk[0])
+                try {
+                    $dB = $script:Dlg
+                    & $expectP (($dB.Title.Font.Size -ge (1.9 * $script:Fonts.Base.Size)) -and ($dB.Title.Bottom -le $dB.Text.Top) -and ($dB.Text.Bottom -le $dB.Ok.Top) -and ($dB.Cancel.Right -le $bd.ClientSize.Width) -and ($dB.Ok.Left -ge 0) -and ($dB.Ok.Right -lt $dB.Cancel.Left) -and ($dB.Ok.Bottom -lt $bd.ClientSize.Height)) ('the brain question does not fit: ' + $dB.Title.Text)
+                    & $expectP ([System.Windows.Forms.TextRenderer]::MeasureText($dB.Ok.Text, $dB.Ok.Font).Width -le ($dB.Ok.Width - 8)) ('the button text does not fit: ' + $dB.Ok.Text)
+                    & $expectP (([object]::ReferenceEquals($bd.AcceptButton, $dB.Cancel)) -and ([object]::ReferenceEquals($bd.CancelButton, $dB.Cancel))) 'Enter and Esc should both cancel the brain question'
+                } finally { $bd.Dispose() }
             }
 
             # The name dialog: the button is off until the name is good, and the problem shows.
@@ -12496,6 +12955,13 @@ if ($SelfTest) {
                 $silent = @{ ExitCode = 1; Output = 'no answer'; TimedOut = $false; StartError = '' }
                 ${function:Start-BgJob} = {
                     param([scriptblock]$Body, [hashtable]$JobArgs, [scriptblock]$OnDone)
+                    # The look at the brain comes before every upload. It is answered at once, so the steps below stay the upload's own.
+                    if ([object]::ReferenceEquals($Body, $BrainBody)) { $script:BrainLooks++; $script:BrainLine = $script:Ui.Status.Text + '|' + $script:Ui.UploadButton.Text; 
+                        $rep = $script:BrainReply
+                        # Answers for the next looks, in order; the last one stays.
+                        if ($script:BrainQueue.Count -gt 0) { $rep = $script:BrainQueue[0]; if ($script:BrainQueue.Count -gt 1) { $script:BrainQueue.RemoveAt(0) } }
+                        & $OnDone $rep; return
+                    }
                     $kind = 'other'
                     if ([object]::ReferenceEquals($Body, $UploadBody)) { $kind = 'upload' } elseif ([object]::ReferenceEquals($Body, $LinkProbeBody)) { $kind = 'probe' }
                     $hot = ''
@@ -12519,6 +12985,105 @@ if ($SelfTest) {
                     return @{ Steps = $steps.ToArray(); Status = $ui.Status.Text; Busy = $script:Busy; Kinds = ((@($steps | ForEach-Object { $_.Kind })) -join ' ') }
                 }
                 $script:LinkWaitSec = 30
+                $script:BrainLooks = 0
+                $script:BrainQueue = New-Object System.Collections.ArrayList
+                $script:BrainReply = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Scourge' }); Problem = '' }
+
+                # The brain is another robot's, says nothing, can't be read, or isn't there. $script:Asked holds what was asked.
+                $savedAskSlot = ${function:Show-BrainQuestion}
+                try {
+                    $script:ConnState = 'brain'
+                    Set-SelectedBuild $tOne; Update-BuildInfo
+                    & $expectP ($ui.UploadButton.Text -ceq 'Upload to METEOR') ('the button should name the robot, got: ' + $ui.UploadButton.Text)
+                    ${function:Show-BrainQuestion} = { param($Question) $script:Asked += (' ' + $Question.Kind); return $script:AskReply }
+                    $tryBrain = { param($Reply, [bool]$Yes) $script:Asked = ''; $script:AskReply = $Yes; $script:BrainReply = $Reply; $r = & $runUpload { param($j, $n) & $okRun }; return ($r.Kinds + '|' + $script:Asked.Trim() + '|' + $r.Status + '|' + $r.Busy + '|' + ($null -eq $script:UploadRun) + '|' + $ui.UploadButton.Enabled) }
+                    $upOk = 'Uploaded Build 342 to slot 1. Run them*|False|True|True'
+                    $mine = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Scourge' }); Problem = '' }
+                    $other = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Fireball' }); Problem = '' }
+                    $fresh = @{ Read = $true; Programs = @(); Problem = '' }
+                    $gotQ = & $tryBrain $mine $false
+                    & $expectP ($gotQ -like ('upload||' + $upOk)) ('the right brain should not be asked about: ' + $gotQ)
+                    & $expectP ($script:BrainLine -ceq 'Checking which robot this Brain is on...|Checking the brain...') ('while it looks the window should say so: ' + $script:BrainLine)
+                    $gotQ = & $tryBrain $other $false
+                    & $expectP ($gotQ -ceq "|other|Nothing was uploaded. This Brain looks like Fireball's, and Meteor is picked.|False|True|True") ('a no on another robot''s brain should send nothing: ' + $gotQ)
+                    $gotQ = & $tryBrain $other $true
+                    & $expectP ($gotQ -like ('upload|other|' + $upOk)) ('a yes should go on: ' + $gotQ)
+                    $gotQ = & $tryBrain $fresh $false
+                    & $expectP ($gotQ -ceq '|new|Nothing was uploaded. Pick the robot this Brain is on, then upload again.|False|True|True') ('a new brain, answered no: ' + $gotQ)
+                    foreach ($bad in @(@{ Read = $false; Programs = @(); Problem = '' }, @{ Status = 'error'; Error = 'The background task returned nothing.' })) {
+                        $gotQ = & $tryBrain $bad $false
+                        & $expectP ($gotQ -like '|unread|Nothing was uploaded.*|False|True|True') ('a brain that could not be read should be asked about: ' + $gotQ)
+                    }
+                    $gotQ = & $tryBrain @{ Read = $false; Programs = @(); Problem = 'No brain found. Plug it in.' } $true
+                    & $expectP ($gotQ -ceq '||No brain found. Plug it in.|False|True|True') ('with no brain there is nothing to ask: ' + $gotQ)
+                    ${function:Show-BrainQuestion} = { param($Question) throw 'injected question error' }
+                    $gotQ = & $tryBrain $other $true
+                    & $expectP ($gotQ -ceq '||Nothing was uploaded. Something went wrong: injected question error|False|True|True') ('a question that breaks should send nothing: ' + $gotQ)
+                    # While it looks, and while it asks, the robot can't be changed and the simulator stays away from the port.
+                    $script:LockSeen = ''
+                    ${function:Show-BrainQuestion} = { param($Question) Select-Robot 'Fireball'; $script:LockSeen = [string](Test-RobotLocked) + (Test-PracticeHeld) + $script:SlotHintShown + $script:Robot + $script:Ui.UploadButton.Text; return $false }
+                    $gotQ = & $tryBrain $other $false
+                    & $expectP ($script:LockSeen -ceq 'TrueTrueFalseMeteorChecking the brain...') ('during the question: ' + $script:LockSeen)
+                    # Switched off for a robot, everything is as it was.
+                    $script:BrainCheck.Meteor = $false
+                    $before = $script:BrainLooks
+                    $gotQ = & $tryBrain $other $false
+                    & $expectP (($gotQ -like ('upload||' + $upOk)) -and ($script:BrainLooks -eq $before) -and ($ui.UploadButton.Text -ceq 'Upload to robot')) ('switched off, the brain should not be looked at: ' + $gotQ + ' / ' + $ui.UploadButton.Text)
+                } finally { $script:BrainCheck.Meteor = $true; ${function:Show-BrainQuestion} = $savedAskSlot; $script:BrainReply = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Scourge' }); Problem = '' } }
+
+                # The cable is moved to another robot during an upload, before a retry, or while the question is up.
+                $savedAskSlot = ${function:Show-BrainQuestion}
+                try {
+                    $mine = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Scourge' }); Problem = '' }
+                    $other = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Fireball' }); Problem = '' }
+                    $dark = @{ Read = $false; Programs = @(); Problem = '' }
+                    $loose = "Error: This controller doesn't appear to be connected to a V5 Brain"
+                    ${function:Show-BrainQuestion} = { param($Question) $script:Asked += (' ' + $Question.Kind); return $script:AskReply }
+                    $tryMoved = {
+                        param($Replies, [bool]$Yes, [scriptblock]$Answer)
+                        $script:BrainQueue.Clear(); foreach ($rp in $Replies) { [void]$script:BrainQueue.Add($rp) }
+                        $script:Asked = ''; $script:AskReply = $Yes; $before = $script:BrainLooks
+                        $r = & $runUpload $Answer
+                        $slots = (@($r.Steps | Where-Object { $_.Kind -eq 'upload' } | ForEach-Object { $_.Args.Slot }) -join ',')
+                        return ($slots + '|' + $script:Asked.Trim() + '|' + ($script:BrainLooks - $before) + '|' + $r.Status + '|' + $r.Busy + '|' + ($null -eq $script:UploadRun) + '|' + $ui.UploadButton.Enabled)
+                    }
+                    $tail = " This Brain looks like Fireball's, and Meteor is picked. Check which robot is plugged in, then upload again.|False|True|True"
+                    $fine = { param($j, $n) if ($j.Kind -eq 'probe') { $heard } else { & $okRun } }
+                    $script:ConnState = 'brain'
+                    Set-SelectedBuild $tNew; Update-BuildInfo
+                    $gotQ = & $tryMoved @($mine) $false $fine
+                    & $expectP ($gotQ -like '1,2,3,4||4|Uploaded Build 340*') ('the same brain is looked at before every slot: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, $other) $true $fine
+                    & $expectP ($gotQ -ceq ('1||2|Slot 1 done. Slots 2, 3, and 4 not uploaded.' + $tail)) ('moved during slot 1: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, $mine, $mine, $other) $true $fine
+                    & $expectP ($gotQ -ceq ('1,2,3||4|Slots 1, 2, and 3 done. Slot 4 not uploaded.' + $tail)) ('moved during slot 3: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, $other) $true { param($j, $n) if ($j.Kind -eq 'probe') { $heard } else { & $badRun $loose } }
+                    & $expectP ($gotQ -ceq ('1||2|Nothing was uploaded.' + $tail)) ('moved before the retry of slot 1: ' + $gotQ)
+                    $gotQ = & $tryMoved @($dark, $other) $true $fine
+                    & $expectP ($gotQ -ceq ('|unread|2|Nothing was uploaded.' + $tail)) ('moved while the question was up: ' + $gotQ)
+                    $empty = @{ Read = $true; Programs = @(); Problem = '' }
+                    $script:DropOnce = $true
+                    $dropOnce = { param($j, $n) if ($j.Kind -eq 'probe') { $heard } elseif ($script:DropOnce) { $script:DropOnce = $false; & $badRun $loose } else { & $okRun } }
+                    $gotQ = & $tryMoved @($mine, $empty, $empty, $empty, $mine) $true $dropOnce
+                    & $expectP ($gotQ -like '1,1,2,3,4|new|7|Uploaded Build 340*') ('the right brain, emptied before the retry of slot 1, is asked about: ' + $gotQ)
+                    $unlinked = @{ Read = $false; Programs = @(); Problem = 'not linked'; Run = (& $badRun $loose) }
+                    $gotQ = & $tryMoved @($unlinked, $mine) $false $fine
+                    & $expectP ($gotQ -like '1,2,3,4||5|Uploaded Build 340*') ('a controller that finds its robot late is waited for: ' + $gotQ)
+                    $gotQ = & $tryMoved @($unlinked) $false $fine
+                    & $expectP ($gotQ -ceq '||2|not linked|False|True|True') ('and only once: ' + $gotQ)
+                    $gotQ = & $tryMoved @($dark, $mine, $dark) $true $fine
+                    & $expectP ($gotQ -like '1,2,3,4|unread unread|7|Uploaded Build 340*') ('a yes ends when the right brain was seen: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, $dark) $false $fine
+                    & $expectP ($gotQ -ceq "1|unread|3|Slot 1 done. Slots 2, 3, and 4 not uploaded. The app couldn't read this Brain again. Check which robot is plugged in, then upload again.|False|True|True") ('a brain that stops answering, answered no: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, $dark) $true $fine
+                    & $expectP ($gotQ -like '1,2,3,4|unread|6|Uploaded Build 340*') ('a brain that stops answering, answered yes: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, @{ Read = $false; Programs = @(); Problem = 'x'; Run = (& $badRun 'ERROR - No v5 ports were found!') }) $true $fine
+                    & $expectP ($gotQ -like '1||2|Slot 1 done. Slot 2 failed: No brain found.*Slots 3 and 4 not uploaded. Upload again to finish.|False|True|True') ('the cable came out: ' + $gotQ)
+                    $gotQ = & $tryMoved @($mine, @{ Read = $false; Programs = @(); Problem = 'x'; Run = (& $badRun $loose) }, $mine) $true $fine
+                    & $expectP ($gotQ -like '1,2,3,4||5|Uploaded Build 340*') ('a radio that comes back is waited for: ' + $gotQ)
+                } finally {
+                    $script:BrainQueue.Clear(); ${function:Show-BrainQuestion} = $savedAskSlot; Set-DetailsVisible $false
+                }
 
                 # Through a controller, new release: every slot in order, with the radio wait before each next one.
                 $script:ConnState = 'controller'
@@ -12791,6 +13356,8 @@ if ($SelfTest) {
             $script:BotSwitch = 0
             ${function:Start-BgJob} = {
                 param([scriptblock]$Body, [hashtable]$JobArgs, [scriptblock]$OnDone)
+                # The brain is the picked robot's here; the slot checks above try the others.
+                if ([object]::ReferenceEquals($Body, $BrainBody)) { & $OnDone @{ Read = $true; Programs = @(@{ Slot = 1; Name = $script:Robot.Replace('Meteor', 'Scourge') }); Problem = '' }; return }
                 $kind = 'other'
                 if ([object]::ReferenceEquals($Body, $UploadBody)) { $kind = 'upload' } elseif ([object]::ReferenceEquals($Body, $CheckBody)) { $kind = 'check' }
                 elseif ([object]::ReferenceEquals($Body, $DownloadBody)) { $kind = 'download' } elseif ([object]::ReferenceEquals($Body, $OneBuildBody)) { $kind = 'one' }
@@ -12875,7 +13442,7 @@ if ($SelfTest) {
             # Fireball: no builds. Until the list was read the words stay as they are offline.
             & $press 'Fireball'
             & $expectR (($script:SelectedTag -ceq '') -and ($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled -and (-not (& $ownVisible $ui.KeepLink))) 'Fireball with nothing here should have Upload and Keep off and Get latest code on'
-            & $expectR ((& $rowText) -ceq 'Slot 1 Competition Fireball | Slot 2 Skills Fireball Skills') ('Fireball''s slot list was: ' + (& $rowText))
+            & $expectR ((& $rowText) -ceq 'Slot 1 Competition Fireball | Slot 2 Skills Fireball Skills | Slot 3 First steps Fireball First Steps | Slot 8 First day Fireball First Day') ('Fireball''s slot list was: ' + (& $rowText))
             $jobT = & $take 'check'
             & $jobC.OnDone @{ Status = 'ok'; Robot = 'Chronos'; Release = @{ Tag = $b874 }; FullStatus = 'none'; Published = $null }
             & $expectR (($script:LatestTag -ceq '') -and (-not $script:NoticeShown)) 'an answer about Chronos must not reach Fireball''s screen'
@@ -12900,6 +13467,7 @@ if ($SelfTest) {
             & $press 'Fireball'
             [void](& $take 'check')
             & $expectR (($script:Robot -ceq 'Fireball') -and $script:Busy -and (-not $ui.UploadButton.Enabled) -and ($ui.GetButton.Text -ceq 'Downloading...')) 'the robot can change during a download, which goes on'
+            & $expectR ($ui.UploadButton.Text -ceq 'Upload to FIREBALL') ('during the download the button should name the new robot, got: ' + $ui.UploadButton.Text)
             & $botMake $b874 'RED Chronos (Build 874)' $n874 '2026-12-12T21:26:38Z'
             & $jobD.OnDone @{ Status = 'downloaded'; Release = @{ Tag = $b874; Notes = $n874; Name = 'RED Chronos (Build 874)' }; Downloaded = @($b874); Failed = @{}; Evicted = @(); FullStatus = 'none'; Published = $rowsB }
             & $expectR ($ui.Status.Text -ceq 'Downloaded RED Chronos (Build 874). Pick Chronos to upload it.') ('a download that ended after a switch said: ' + $ui.Status.Text)
@@ -13233,6 +13801,7 @@ if ($SelfTest) {
                     Update-SlotList
                     Update-RobotButtons
                     Update-Layout
+                    & $expectL ($ui.UploadButton.Text -ceq ('Upload to ' + $who.ToUpperInvariant())) ($who + ': the button says ' + $ui.UploadButton.Text)
                     & $shootR ('uploader-look-' + $who.ToLowerInvariant() + '.png') ($who + ' theme')
                 }
                 Set-DetailsVisible $true
@@ -13317,7 +13886,7 @@ if ($SelfTest) {
             if ($env:SCOURGE_SCREENSHOT) {
                 $savedLinksL = $script:KeepLinksShown
                 # What a start with a build really says: two lines of status, and the line that names the slots.
-                Set-Status 'Ready. Plug USB into the controller, or the brain as a backup, then click Upload to robot.' 'info'
+                Set-Status ('Ready. Plug USB into the controller, or the brain as a backup, then click ' + (Get-UploadButtonText) + '.') 'info'
                 $savedHintL = $script:SlotHintShown; $savedHintTextL = $ui.SlotHint.Text; $savedMetaL = $ui.BuildMeta.Text
                 $script:SlotHintShown = $true; $ui.SlotHint.Text = 'Ready to upload Build 925 to slots 1, 2, 3, and 4.'
                 $ui.BuildMeta.Text = "Commit ad50dc5`r`nBuilt Dec 16, 2026 1:51 PM"

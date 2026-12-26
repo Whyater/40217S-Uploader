@@ -67,3 +67,84 @@ export const nothingPublished = (robot) => `No ${robot} build is published yet, 
 
 // The line on top of the Route Map tab. '' for the robot whose routes it draws.
 export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These routes are ${DEFAULT_ROBOT}'s. ${robot} has none here yet.`);
+
+/* ---------- which robot the Brain is on ---------- */
+
+// Whether the app looks at the Brain before it uploads to this robot, and says the robot's name on the button.
+// false brings back the way it was: "Upload to Robot", and no question.
+export const BRAIN_CHECK = { Meteor: true, Chronos: true, Fireball: true };
+
+// The slots each robot's programs go in (slot 8: Meteor's tester, Fireball's First Day), and all of them together.
+export const ROBOT_SLOTS = { Meteor: [1, 2, 3, 4, 8], Chronos: [1, 2], Fireball: [1, 2, 3, 8] };
+export const NAMED_SLOTS = [1, 2, 3, 4, 8];
+
+// "Scourge Auton Test" is the first robot's, from before the robots had names. Two robots in one name is no answer.
+export function robotInProgram(name) {
+  const words = str(name).split(/[^A-Za-z0-9]+/).map((w) => (/^scourge$/i.test(w) ? DEFAULT_ROBOT : knownRobot(w))).filter(Boolean);
+  return new Set(words).size === 1 ? words[0] : null;
+}
+
+/**
+ * What to ask before anything is sent, or null when the Brain is the picked robot's.
+ * programs: [{ slot, name }] as read from the Brain, or null when it could not be read. part: then, what was read before
+ * it stopped. Another robot's name in there is reason enough to say so.
+ * Every slot the picked robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it
+ * never fills count only when those say nothing, because a Fireball Brain may still have an old program in slot 4.
+ */
+export function brainQuestion(programs, robot, part = []) {
+  const look = 'Look at the robot in front of you before you go on.';
+  const yes = `Yes, This Is ${robot}`;
+  if (!programs) {
+    const seen = part.length ? brainQuestion(part, robot) : null;
+    if (seen && seen.kind === 'other') return seen;
+    return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
+  }
+  const naming = [...programs].sort((a, b) => a.slot - b.slot).filter((p) => robotInProgram(p.name));
+  const filled = naming.filter((p) => ROBOT_SLOTS[robot].includes(p.slot));
+  const counted = filled.length ? filled : naming;
+  if (!counted.length) {
+    return { kind: 'new', title: `Is this ${robot}?`, text: `Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ${robot}'s programs are on it. ${look}`, go: yes };
+  }
+  const wrong = counted.find((p) => robotInProgram(p.name) !== robot);
+  if (!wrong) return null;
+  const own = robotInProgram(wrong.name);
+  return {
+    kind: 'other', robot: own, title: `This looks like ${own}, not ${robot}`,
+    text: `Slot ${wrong.slot} of this Brain has "${wrong.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
+    go: `Put ${robot} on It Anyway`,
+  };
+}
+
+export const notUploaded = (question, robot) => (question.kind === 'other'
+  ? `Nothing was uploaded. This Brain looks like ${question.robot}'s, and ${robot} is picked.`
+  : `Nothing was uploaded. Pick the robot this Brain is on, then upload again.`);
+
+// Whose Brain that was: a robot's name, 'new' or 'unread'.
+export const brainOwner = (question, robot) => (!question ? robot : question.kind === 'other' ? question.robot : question.kind);
+
+/**
+ * The cable can be moved during an upload, so the Brain is looked at again after a yes and before every later slot.
+ * was: brainOwner at the last look or yes. now: brainQuestion of this look. wrote: the last program of this upload, { slot,
+ * name }, or null. 'go': the same Brain, or the picked robot's. 'stop': another one. 'ask': it can't be read any more, or it
+ * was the picked robot's and is empty before slot 1 is on it (PROS erases the programs of an old library before it sends a
+ * new one, and the link can be lost in between).
+ */
+export function brainAgain(was, now, robot, programs, wrote) {
+  const own = brainOwner(now, robot);
+  if (own === robot) return 'go';
+  if (own === 'unread') return was === 'unread' ? 'go' : 'ask';
+  if (own !== 'new') return own === was ? 'go' : 'stop';
+  if (wrote) return programs.some((p) => p.slot === wrote.slot && p.name === wrote.name) ? 'go' : 'stop';
+  if (was === robot) return 'ask';
+  return was === 'new' || was === 'unread' ? 'go' : 'stop';
+}
+
+// The status line when an upload stops because the Brain is not the one from before. done and left are slot numbers.
+export function brainMoved(now, robot, done, left) {
+  const list = (s) => (s.length === 1 ? `Slot ${s[0]}` : `Slots ${s.length === 2 ? s.join(' and ') : `${s.slice(0, -1).join(', ')}, and ${s[s.length - 1]}`}`);
+  const why = now.kind === 'other' ? `This Brain looks like ${now.robot}'s, and ${robot} is picked.`
+    : now.kind === 'new' ? 'This is not the Brain the app looked at before.' : "The app couldn't read this Brain again.";
+  return `${done.length ? `${list(done)} done. ${list(left)} not uploaded.` : 'Nothing was uploaded.'} ${why} Check which robot is plugged in, then upload again.`;
+}
+
+export const uploadLabel = (robot) => (BRAIN_CHECK[robot] ? `Upload to ${robot.toUpperCase()}` : 'Upload to Robot');

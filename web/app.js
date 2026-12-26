@@ -1,12 +1,12 @@
 import { support, requestBrain, knownBrain, openBrain, closeBrain } from './transport.js';
 import {
   slotModes, shortTag, buildTitle, buildCatalog, olderList, validateKeepName, idleUploadText, progressText,
-  runSlotUploads, resultText, lostText, erasedSlots,
+  checkBrain, checkBrainAgain, runSlotUploads, resultText, lostText, erasedSlots,
   checkLatest, downloadByTag, loadBuild, loadBuildByTag, listStored, setPicked,
   getRobot, setRobot, robotByTag, getKept, setKept, removeKept, KEPT_RESET_TEXT, KEPT_UNREADABLE_TEXT, loadFullBuilds, loadPublished, cleanupStored,
 } from './releases.js';
-import { DEFAULT_ROBOT, nothingPublished, uploadStop } from './robots.js';
-import { queryBrain, uploadProgram } from './protocol/index.js';
+import { DEFAULT_ROBOT, NAMED_SLOTS, nothingPublished, uploadLabel, uploadStop } from './robots.js';
+import { queryBrain, readProgramNames, uploadProgram } from './protocol/index.js';
 import { Recorder, requestRecordPort, knownRecordPort } from './record.js';
 import { recordRules, idleLine, lineKind, RECORD_HELP } from './recordui.js';
 import { signOut } from './net.js';
@@ -326,7 +326,7 @@ function render() {
     setStatus(k, t);
   }
   el.upload.dataset.working = S.busy ? 'true' : 'false';
-  el.uploadLabel.textContent = S.busy ? `Uploading…${S.pct == null ? '' : ' ' + Math.round(S.pct) + '%'}` : 'Upload to Robot';
+  el.uploadLabel.textContent = S.busy ? `Uploading…${S.pct == null ? '' : ' ' + Math.round(S.pct) + '%'}` : uploadLabel(S.robot);
   el.upload.disabled = rules.upload || !!stop;
 }
 
@@ -786,6 +786,65 @@ function onStage({ stage, sent, total }) {
   if (stage !== doUpload.lastStage) { doUpload.lastStage = stage; log(`Stage: ${stage}`); }
 }
 
+// Shows the question and waits. Closing it any other way than its own button is a no.
+function askAboutBrain(question) {
+  const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
+  const dlg = make('dialog', 'dlg brain-dlg', '');
+  const title = make('h2', '', question.title);
+  const text = make('p', 'callout', question.text);
+  const actions = make('div', 'dlg-actions', '');
+  const go = make('button', 'btn bordered brain-go', question.go);
+  const cancel = make('button', 'btn prominent', 'Cancel');
+  go.type = cancel.type = 'button';
+  title.id = 'brain-title';
+  text.id = 'brain-text';
+  dlg.dataset.kind = question.kind;
+  dlg.setAttribute('aria-labelledby', title.id);
+  dlg.setAttribute('aria-describedby', text.id);
+  actions.append(go, cancel);
+  dlg.append(title, text, actions);
+  document.body.append(dlg);
+  return new Promise((done) => {
+    go.addEventListener('click', () => dlg.close('go'));
+    cancel.addEventListener('click', () => dlg.close(''));
+    dlg.addEventListener('close', () => { dlg.remove(); done(dlg.returnValue === 'go'); });
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
+// Is this Brain on the picked robot? False when nothing may be sent; the status line then says why. Otherwise a function
+// that looks again before a later slot: '' to go on, or the line that says why not.
+async function brainIsRight(port, robot) {
+  const read = async () => {
+    setStatus('work', 'Checking which robot this Brain is on…');
+    try {
+      const programs = await readProgramNames(port, NAMED_SLOTS);
+      log(`On the Brain: ${programs.map((p) => `slot ${p.slot} "${p.name}"`).join(', ') || 'no programs'}`);
+      return programs;
+    } catch (e) {
+      log(`Could not read the Brain's programs: ${(e && e.message) || e}`, 'error');
+      throw e;
+    }
+  };
+  const ask = async (question) => {
+    log(`Asked: ${question.title}`);
+    setStatus('warn', question.title);
+    const go = await askAboutBrain(question);
+    log(go ? 'Answer: go on' : 'Answer: cancel');
+    return go;
+  };
+  let { go, why, was } = await checkBrain(robot, read, ask);
+  if (!go) { S.result = { kind: 'warn', text: why }; return false; }
+  return async (at) => {
+    if (!was) return '';
+    // A cable that came out, or a controller that lost the robot, is an error with words of its own.
+    await queryBrain(port);
+    ({ go, why, was } = await checkBrainAgain(robot, was, read, ask, at));
+    return go ? '' : why;
+  };
+}
+
 // Every program the picked build has, in slot order, sharing one library.
 async function onUpload() {
   if (S.busy || S.downloading || S.recording || !S.build || stopText()) return;
@@ -793,6 +852,8 @@ async function onUpload() {
   const robot = S.robot;
   const label = buildLabel();
   await withBrain(`Uploading ${label}. Keep the cable plugged in.`, label, async (port) => {
+    const before = await brainIsRight(port, robot);
+    if (!before) return;
     const res = await runSlotUploads(build, async (mode, ctx) => {
       log(`Slot ${mode.slot}: ${mode.label}, name "${mode.name}"`);
       await doUpload(port, build, { hot: mode.hot, cold: 'cold.package.bin', pros: 'project.pros' }, mode.slot, mode.name, onStage, (programs) => {
@@ -802,14 +863,15 @@ async function onUpload() {
       log(`Slot ${mode.slot} finished`);
     }, {
       robot,
+      before,
       onStart: ({ i, n, mode }) => { setStatus('work', progressText(label, i, n, mode)); },
     });
     if (res.failed) {
       log(`Slot ${res.failed.slot} failed: ${res.failed.message}`, 'error');
       if (res.failed.error && res.failed.error.stack) log(res.failed.error.stack);
       el.details.open = true;
-    } else log('Upload finished');
-    S.result = { kind: res.failed ? 'bad' : (res.lost.length ? 'warn' : 'good'), text: resultText(label, res) };
+    } else log(res.stopped ? `Stopped: ${res.stopped}` : 'Upload finished');
+    S.result = { kind: res.failed || res.stopped ? 'bad' : (res.lost.length ? 'warn' : 'good'), text: resultText(label, res) };
   });
 }
 el.upload.addEventListener('click', onUpload);
@@ -820,6 +882,8 @@ async function onTester() {
   el.tests.open = true;
   const label = 'Scourge Tester';
   await withBrain(`Uploading the Scourge Tester to slot ${TESTER.slot}. Keep the cable plugged in.`, `${label}, slot ${TESTER.slot}`, async (port) => {
+    if (!(await brainIsRight(port, DEFAULT_ROBOT))) return;
+    setStatus('work', `Uploading the Scourge Tester to slot ${TESTER.slot}. Keep the cable plugged in.`);
     const erased = [];
     try {
       await doUpload(port, build, { hot: TESTER.files[0], cold: TESTER.files[1], pros: TESTER.files[2] }, TESTER.slot, TESTER.name, onStage, (programs) => {

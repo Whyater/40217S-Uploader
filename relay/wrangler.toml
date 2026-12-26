@@ -75,3 +75,6 @@ namespace_id = "1004"
 # on every route instead of reopening the old open mode.
 [vars]
 LOCKDOWN = "required"
+# The private repository with Fireball's builds. The one place it is named: the relay reads its builds from here, and
+# publish.yml refuses a Fireball build in this public repository while it is set. "" puts them back in the public one.
+FIREBALL_REPOSITORY = "Whyater/40217S-Fireball-Builds"

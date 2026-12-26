@@ -145,6 +145,14 @@ test('a Brain that stops answering during an upload is read once more, then aske
   assert.equal((await checkBrainAgain('Fireball', 'unread', silent, never, at)).go, true, 'one yes is enough');
 });
 
+test('after a yes, the right Brain is remembered: what comes later is asked about again', async () => {
+  const at = { wrote: { slot: 1, name: 'Fireball' }, done: [1], left: [2, 3, 8] };
+  const read = (rows) => async () => rows;
+  const { was } = await checkBrainAgain('Fireball', 'Meteor', read([{ slot: 1, name: 'Fireball' }]), never, at);
+  assert.equal(was, 'Fireball');
+  assert.equal((await checkBrainAgain('Fireball', was, read([{ slot: 1, name: 'Scourge' }]), never, at)).go, false);
+});
+
 test('a reading that stops half way gives what it read', async () => {
   const start = holding([[1, 'Scourge'], [2, 'Scourge Auton Test']], { silentAfter: 10 });
   const names = await readProgramNames(start.port, NAMED_SLOTS, fast).then(() => null, (e) => e.programs);

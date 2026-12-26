@@ -324,14 +324,15 @@ async function lookAtBrain(robot, readPrograms) {
 
 /**
  * Is it still the same Brain? was: from checkBrain or the last checkBrainAgain. wrote, done, left: see brainAgain and
- * brainMoved. One that can't be read any more is read once more, then asked about. Returns what checkBrain returns.
+ * brainMoved. One to ask about is read once more first. Returns what checkBrain returns.
  */
 export async function checkBrainAgain(robot, was, readPrograms, ask, { wrote = null, done = [], left = [] } = {}) {
   if (!BRAIN_CHECK[robot]) return { go: true, why: '', was };
   for (let tries = 1; ; tries++) {
     const { programs, question } = await lookAtBrain(robot, readPrograms);
     const then = brainAgain(was, question, robot, programs, wrote);
-    if (then === 'go') return { go: true, why: '', was };
+    // Once the picked robot's Brain was seen, an earlier yes to another one no longer counts.
+    if (then === 'go') return { go: true, why: '', was: question ? was : robot };
     if (then === 'ask' && tries === 1) continue;
     if (then === 'stop' || (await ask(question)) !== true) return { go: false, why: brainMoved(question, robot, done, left), was };
     was = 'unread';

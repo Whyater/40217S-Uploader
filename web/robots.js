@@ -125,7 +125,9 @@ export const brainOwner = (question, robot) => (!question ? robot : question.kin
 /**
  * The cable can be moved during an upload, so the Brain is looked at again after a yes and before every later slot.
  * was: brainOwner at the last look or yes. now: brainQuestion of this look. wrote: the last program of this upload, { slot,
- * name }, or null. 'go': the same Brain, or the picked robot's. 'stop': another one. 'ask': it can't be read any more.
+ * name }, or null. 'go': the same Brain, or the picked robot's. 'stop': another one. 'ask': it can't be read any more, or it
+ * was the picked robot's and is empty before slot 1 is on it (PROS erases the programs of an old library before it sends a
+ * new one, and the link can be lost in between).
  */
 export function brainAgain(was, now, robot, programs, wrote) {
   const own = brainOwner(now, robot);
@@ -133,6 +135,7 @@ export function brainAgain(was, now, robot, programs, wrote) {
   if (own === 'unread') return was === 'unread' ? 'go' : 'ask';
   if (own !== 'new') return own === was ? 'go' : 'stop';
   if (wrote) return programs.some((p) => p.slot === wrote.slot && p.name === wrote.name) ? 'go' : 'stop';
+  if (was === robot) return 'ask';
   return was === 'new' || was === 'unread' ? 'go' : 'stop';
 }
 

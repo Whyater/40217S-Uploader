@@ -1081,8 +1081,8 @@ test("/asset serves a Fireball build by its tag and refuses robots it does not k
 
 /* ---------- Fireball's private repository ---------- */
 
-const PRIVATE = "Whyater/40217S-Fireball-Builds";
-const privateEnv = (extra = {}) => lockedEnv({ FIREBALL_REPOSITORY: PRIVATE, ...extra });
+const PRIVATE = "Whyater/40217S-Builds";
+const privateEnv = (extra = {}) => lockedEnv({ BUILDS_REPOSITORY: PRIVATE, ...extra });
 
 // Two repositories. asked keeps every api.github.com path, so a test can say where a build was looked for.
 function twoRepos({ open = [], closed = [], closedStatus = 200, closedFull = null, full = { version: 1, builds: [] } } = {}) {
@@ -1167,7 +1167,7 @@ test("private: a Fireball file comes from its repository only, a Meteor file nev
 
 test("the private repository is named once, in wrangler.toml, and is not the public one", async () => {
   const toml = await (await import("node:fs/promises")).readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
-  const name = /^FIREBALL_REPOSITORY = "([^"]*)"$/m.exec(toml)[1];
+  const name = /^BUILDS_REPOSITORY = "([^"]*)"$/m.exec(toml)[1];
   assert.notEqual(name, "Whyater/40217S-Uploader");
   assert.ok(name === "" || /^Whyater\/[\w.-]+$/.test(name), name);
 });

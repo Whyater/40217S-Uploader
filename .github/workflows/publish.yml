@@ -138,9 +138,9 @@ jobs:
             echo "::error::A $robot build needs its robot's name in front of the tag, like fireball-build-12-abc1234"
             exit 1
           fi
-          # Anyone can download a release of this repository. Fireball's builds go to a private one of their own, named in
+          # Anyone can download a release of this repository. Fireball's builds go to the private one named in
           # relay/wrangler.toml, and never come through here while that name is set.
-          if [ "$robot" = Fireball ] && ! grep -qxF 'FIREBALL_REPOSITORY = ""' relay/wrangler.toml; then
+          if [ "$robot" = Fireball ] && ! grep -qxF 'BUILDS_REPOSITORY = ""' relay/wrangler.toml; then
             echo "::error::Fireball builds are private and are published to the repository named in relay/wrangler.toml, not here"
             exit 1
           fi

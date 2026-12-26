@@ -792,12 +792,12 @@ const ASSET_NAMES = new Set([
   "first-steps-hot.package.bin", "first-day-hot.package.bin",
 ]);
 
-// Fireball's builds live in a private repository of their own (compiled programs only, no source), because anyone
-// can download a release of a public one. FIREBALL_REPOSITORY in wrangler.toml names it; the relay's GitHub token
+// Fireball's builds live in the team's private builds repository (compiled programs only, no source), because anyone
+// can download a release of a public one. BUILDS_REPOSITORY in wrangler.toml names it; the relay's GitHub token
 // needs Contents read on it. Empty means Fireball's builds are in ASSET_REPOSITORY like everyone's.
 const PRIVATE_ROBOT = "Fireball";
 const REPOSITORY_NAME = /^[\w-]+\/[\w.-]+$/;
-const privateRepository = (env) => (REPOSITORY_NAME.test(env.FIREBALL_REPOSITORY ?? "") ? env.FIREBALL_REPOSITORY : null);
+const privateRepository = (env) => (REPOSITORY_NAME.test(env.BUILDS_REPOSITORY ?? "") ? env.BUILDS_REPOSITORY : null);
 // Goes by the tag alone, so a build is only ever looked for in one place.
 const isPrivateTag = (env, tag) => privateRepository(env) !== null && tag.startsWith(`${PRIVATE_ROBOT.toLowerCase()}-`);
 // A private repository that is missing, closed or slow must not hold up the others' list, so its reads get this long.

@@ -1160,7 +1160,9 @@ async function handleBuilds(request, env) {
   const time = (r) => (r.published_at ? Date.parse(r.published_at) || 0 : 0);
   const releases = closed?.length ? [...open, ...closed].sort((a, b) => time(b) - time(a)) : open;
   const fullBuilds = withPrivateFull(env, parsedOrNull(fullText), parsedOrNull(closedFullText));
-  return noStoreJson({ ok: true, latest: latest?.tag ?? null, releases, full_builds: fullBuilds }, 200, API_CORS_HEADERS);
+  // Without this the apps would take "could not be read" for "nothing is published yet".
+  const unreachable = closed ? {} : { unreachable: [PRIVATE_ROBOT] };
+  return noStoreJson({ ok: true, latest: latest?.tag ?? null, releases, full_builds: fullBuilds, ...unreachable }, 200, API_CORS_HEADERS);
 }
 
 const MANIFEST_FILES = { windows: "uploader.json", mac: "mac-uploader.json" };

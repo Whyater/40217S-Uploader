@@ -8,7 +8,7 @@ import {
   loadPublished, loadFullBuilds, listStored, cleanupStored, getPicked, setPicked, storedTag, setKept, getRobot, setRobot,
   runSlotUploads, resultText, idleUploadText,
 } from '../releases.js';
-import { unreachableText } from '../robots.js';
+import { nothingPublished, unreachableText } from '../robots.js';
 
 const cases = JSON.parse(readFileSync(new URL('./fixtures/robots.json', import.meta.url), 'utf8'));
 const real = (n) => cases.find((c) => c.case === 'published release' && c.tag.startsWith(`build-${n}-`));
@@ -144,6 +144,7 @@ test('checkLatest and downloadLatest follow the robot, and a robot with no build
   };
   const cut = await checkLatest('Fireball');
   assert.deepEqual([!!cut.none, cut.unreachable, cut.offline, cut.release], [false, true, false, null]);
+  await assert.rejects(downloadLatest(null, 'Fireball'), /can't be reached right now/);
   await assert.rejects(loadPublished('Fireball'), /Fireball's builds can't be reached right now\. Try again later\./);
   assert.equal((await checkLatest('Chronos')).release.tag, c874.release.tag);
   assert.ok((await loadPublished('Chronos')).length > 0);
@@ -262,4 +263,26 @@ test('Chronos wording never mentions slots 3 and 4', async () => {
     'Uploaded Chronos (Build 601) to slot 1. Run it from the brain screen. Slot 2 skipped: this build has no slot 2 program, so slot 2 still has its old program.');
   const bad = await runSlotUploads(c874, async () => { throw new Error('No cable.'); }, { robot: 'Chronos' });
   assert.match(resultText('X', bad), /Slot 1 \(RED Chronos\) failed: No cable\./);
+});
+
+// app.js needs a page, so its own checkForNew is taken out of the file and given stand-ins.
+test('the page: "can\'t be reached" goes away with the next check that finds otherwise, and an upload\'s line does not', async () => {
+  const source = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const from = source.indexOf('async function checkForNew(');
+  const body = source.slice(from, source.indexOf('\n}\n', from) + 2);
+  const S = { robot: 'Fireball', build: null, result: null };
+  let answer;
+  const nothing = () => {};
+  const names = { S, checkLatest: async () => answer, unreachableText, nothingPublished, DEFAULT_ROBOT: 'Meteor', renderNet: nothing, render: nothing, log: nothing, tap: () => 'tap', downloadTag: nothing };
+  const checkForNew = new Function(...Object.keys(names), `${body}; return checkForNew;`)(...Object.values(names));
+  const away = { release: null, isNew: false, offline: false, unreachable: true };
+  const check = async (a) => { answer = a; await checkForNew(); return S.result && S.result.text; };
+  assert.equal(await check(away), "Fireball's builds can't be reached right now. Try again later.");
+  assert.equal(S.none, false);
+  assert.equal(await check({ release: null, isNew: false, offline: false, none: true }), null, 'it answers again, with nothing in it');
+  S.build = { release: { tag: 'fireball-build-12-abc1234' } };
+  assert.equal(await check(away), "Fireball's builds can't be reached right now. The one you have may not be the newest.");
+  assert.equal(await check({ release: S.build.release, isNew: false, offline: false }), null, 'it answers again, and the newest is here');
+  S.result = { kind: 'good', text: 'Uploaded.' };
+  assert.equal(await check({ release: S.build.release, isNew: false, offline: false }), 'Uploaded.');
 });

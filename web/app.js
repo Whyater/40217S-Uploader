@@ -463,6 +463,7 @@ async function checkForNew({ download = false, auto = true } = {}) {
     const r = await checkLatest(robot);
     if (S.robot !== robot) return; // picked another robot meanwhile; that one has its own check
     S.none = !!r.none;
+    if (S.result && S.result.unreachable) S.result = null; // from the last check; this one says it again if it is still so
     if (r.none) {
       S.offline = false;
       renderNet();
@@ -472,7 +473,7 @@ async function checkForNew({ download = false, auto = true } = {}) {
       S.offline = false;
       renderNet();
       S.newestTag = null;
-      S.result = { kind: 'warn', text: unreachableText(robot, !!S.build) };
+      S.result = { kind: 'warn', text: unreachableText(robot, !!S.build), unreachable: true };
       log(unreachableText(robot, !!S.build), 'error');
     } else if (r.offline && r.error) {
       // Online but something (often public Wi-Fi sign-in) answered instead of the server.

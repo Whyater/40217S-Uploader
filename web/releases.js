@@ -895,7 +895,7 @@ export async function downloadLatest(onProgress, robot = DEFAULT_ROBOT) {
     throw e && (e.message === SIGNED_OUT || e.message === CAPTIVE_MESSAGE) ? e : new Error(OFFLINE_DOWNLOAD);
   }
   const newest = newestIn(index, robot);
-  if (!newest) throw new Error(noneText(robot));
+  if (!newest) throw new Error(cantReach(index, robot) ? unreachableText(robot, false) : noneText(robot));
   return downloadByTag(newest, { onProgress });
 }
 

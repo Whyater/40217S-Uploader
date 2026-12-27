@@ -241,6 +241,16 @@ with `Accept: application/octet-stream`. GitHub answers with a redirect to a
 signed download address, which the relay follows by hand without the
 `Authorization` header, so the token only ever goes to `api.github.com`.
 
+Fireball's builds are in the team's private builds repository, which holds
+compiled programs only, because anyone can download a release of a public one.
+`BUILDS_REPOSITORY` in `wrangler.toml` names it. Every tag that begins with
+`fireball-` is looked up there and nowhere else, its releases and its
+`full-builds.json` (if it has one) join the `/builds` answer, and `latest` never
+comes from it. If it doesn't answer, the other robots' list is
+unchanged and the answer has `unreachable: ["Fireball"]`, so the apps don't call
+that "nothing published yet". With
+the name empty, Fireball's builds are in the Uploader repository like everyone's.
+
 Short answers (the build list, Latest, manifests, `full-builds.json`) are kept
 for about 60 seconds. Release files are kept for a day under their tag, in a
 cache space of their own that the open (pre-lockdown) `/asset` never reads. Note
@@ -387,12 +397,13 @@ can also be written with
 
 1. Create a free Cloudflare account and install Wrangler.
 2. Run `npx wrangler login`.
-3. Create a fine-grained GitHub token for the relay with access to two
-   repositories:
-   - `Whyater/40217S-Robot-Data`: Issues read and write.
-   - `Whyater/40217S-Uploader`: Contents read (Metadata read comes with it).
-     The build list, release files, manifests and app downloads need this once
-     the Uploader repository is private.
+3. Create a fine-grained GitHub token for the relay with access to these three
+   repositories and no others: `Whyater/40217S-Robot-Data`,
+   `Whyater/40217S-Uploader` and the one named in `BUILDS_REPOSITORY`. Its
+   permissions are Issues read and write (results are filed as issues) and
+   Contents read (build lists, release files, app downloads; Metadata read comes
+   with it). A token has the same permissions on every repository it can open,
+   so it must never get one with source code in it.
 4. Add it to the Worker: `npx wrangler secret put GITHUB_TOKEN`.
 5. Run `npx wrangler kv namespace create MAP` and put the printed id in
    `wrangler.toml`. The id is not a secret.

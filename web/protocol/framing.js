@@ -209,6 +209,11 @@ export function ftWritePayload(addr, data) {
   return new Packer().u32(addr).raw(data).raw(new Uint8Array(pad)).done();
 }
 
+/** ft_read: struct '<IH' (address, byte count rounded up to a multiple of 4) */
+export function ftReadPayload(addr, count) {
+  return new Packer().u32(addr).u16(count).done();
+}
+
 /** ft_complete: struct '<B' */
 export function ftCompletePayload(option) {
   return Uint8Array.from([option & 0xff]);

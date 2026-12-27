@@ -590,3 +590,7 @@ input:focus-visible { outline-offset: 0; }
 .older-list li:first-child { border-top: 0; }
 .older-list .older-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
 .older-list .btn { flex: none; border-radius: 8px; }
+/* The question about the Brain: the robot's name has to be readable from arm's length. */
+.dlg.brain-dlg h2 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 700; text-wrap: balance; }
+.brain-dlg p { margin: 0; }
+.brain-dlg[data-kind="other"] h2, .brain-dlg[data-kind="other"] .brain-go { color: var(--bad); }

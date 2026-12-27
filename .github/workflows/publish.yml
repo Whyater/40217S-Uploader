@@ -51,7 +51,7 @@ jobs:
             exit 1
           fi
           # The Auton Test and Drive Test programs (same cold package, own hot package) come as a pair.
-          # The other robots have two slots, so they bring auton-test-hot.package.bin (slot 2) alone.
+          # Chronos has two slots, so it brings auton-test-hot.package.bin (slot 2) alone. Fireball is refused below.
           mode_count=0
           for f in auton-test-hot.package.bin drive-test-hot.package.bin; do
             if [ -e "$f" ]; then mode_count=$((mode_count + 1)); fi
@@ -138,6 +138,12 @@ jobs:
             echo "::error::A $robot build needs its robot's name in front of the tag, like fireball-build-12-abc1234"
             exit 1
           fi
+          # Anyone can download a release of this repository. Fireball's builds go to the private one named in
+          # relay/wrangler.toml, and never come through here while that name is set.
+          if [ "$robot" = Fireball ] && ! grep -qxF 'BUILDS_REPOSITORY = ""' relay/wrangler.toml; then
+            echo "::error::Fireball builds are private and are published to the repository named in relay/wrangler.toml, not here"
+            exit 1
+          fi
           {
             echo "tag=$tag"
             echo "robot=$robot"
@@ -200,6 +206,14 @@ jobs:
         id: gate
         run: |
           if ([string]::IsNullOrEmpty($env:SCOURGE_TEAM_CODE)) { Write-Host '::notice::SCOURGE_SELFTEST_CODE is not set, so the install check is skipped.'; Add-Content -Path $env:GITHUB_OUTPUT -Value 'on=false' } else { Add-Content -Path $env:GITHUB_OUTPUT -Value 'on=true' }
+
+      # The app comes from the real install line below. Its self-test reads the cases every uploader shares from here.
+      - if: steps.gate.outputs.on == 'true'
+        name: Check out the shared cases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: web/test/fixtures
 
       - if: steps.gate.outputs.on == 'true'
         name: Set up environment

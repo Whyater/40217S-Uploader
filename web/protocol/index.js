@@ -3,7 +3,7 @@
  * Port contract: an opened Web Serial SerialPort shape,
  *   { readable: ReadableStream<Uint8Array>, writable: WritableStream<Uint8Array> }.
  */
-export { uploadProgram, queryBrain, writeFile, uploadLibrary, ensureLibrarySpace, withDownloadChannel } from './upload.js';
+export { uploadProgram, queryBrain, readProgramNames, writeFile, uploadLibrary, ensureLibrarySpace, withDownloadChannel } from './upload.js';
 export { V5Device, crc32 } from './device.js';
 export { SerialConnection } from './connection.js';
 export { V5Error, MESSAGES, NACKS } from './errors.js';

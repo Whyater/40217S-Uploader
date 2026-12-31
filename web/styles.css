@@ -374,7 +374,7 @@ input:focus-visible { outline-offset: 0; }
 .robots .seg-thumb { width: calc((100% - 4px) / 3); }
 .robots .seg-btn { padding: 0 6px; }
 .robots[data-robot="Chronos"] .seg-thumb { transform: translateX(100%); }
-.robots[data-robot="Fireball"] .seg-thumb { transform: translateX(200%); }
+.robots[data-robot="Supernova"] .seg-thumb { transform: translateX(200%); }
 .robots[data-off="true"] { opacity: 0.5; }
 
 /* Route Map */
@@ -593,4 +593,4 @@ input:focus-visible { outline-offset: 0; }
 /* The question about the Brain: the robot's name has to be readable from arm's length. */
 .dlg.brain-dlg h2 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 700; text-wrap: balance; }
 .brain-dlg p { margin: 0; }
-.brain-dlg[data-kind="other"] h2, .brain-dlg[data-kind="other"] .brain-go { color: var(--bad); }
+.brain-dlg[data-kind="other"] h2, .brain-dlg[data-kind="old"] h2, .brain-dlg[data-kind="other"] .brain-go { color: var(--bad); }

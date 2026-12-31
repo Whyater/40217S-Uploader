@@ -1041,7 +1041,9 @@ test("the uploader password never opens /partner/map, and a partner code opens n
 /* ---------- builds for more than one robot ---------- */
 
 const CHRONOS = release("build-874-762d86a", { name: "RED Chronos (Build 874)", body: "Built from 762d86a: RED Chronos\n\nSlot 2: BLUE Chronos", published_at: "2026-12-12T21:26:38Z" });
-const FIREBALL = release("fireball-build-12-abc1234", { name: "Fireball (Build 12)", body: "Built from abc1234: Fireball\n\nRobot: Fireball", published_at: "2027-01-05T00:00:00Z" });
+const SUPERNOVA = release("supernova-build-12-abc1234", { name: "Supernova (Build 12)", body: "Built from abc1234: Supernova\n\nRobot: Supernova", published_at: "2027-01-05T00:00:00Z" });
+// A robot the team no longer has: its builds stay in the private repository and reach nobody.
+const FIREBALL = release("fireball-build-12-abc1234", { name: "Fireball (Build 12)", body: "Built from abc1234: Fireball\n\nRobot: Fireball", published_at: "2026-12-27T00:00:00Z" });
 const METEOR = release("build-925-ad50dc5", { name: "Build 925 (ad50dc5)", body: "Built from ad50dc5: Build 925", published_at: "2026-12-16T20:51:43Z" });
 const ODD = release("build-930-abc1234", { name: "Build 930 (abc1234)", body: "Robot: Nova", published_at: "2026-12-20T00:00:00Z" });
 
@@ -1053,16 +1055,16 @@ function githubWith(releases, latest, filed = METEOR) {
 }
 
 test("/builds says which robot each build is for, and leaves it out when the notes don't", async () => {
-  const stub = githubWith([FIREBALL, ODD, METEOR, CHRONOS, release("nova-build-3-abc1234")], METEOR);
+  const stub = githubWith([SUPERNOVA, FIREBALL, ODD, METEOR, CHRONOS, release("nova-build-3-abc1234")], METEOR);
   const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), lockedEnv())).json());
   assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [
-    ["fireball-build-12-abc1234", "Fireball"], ["build-930-abc1234", undefined], ["build-925-ad50dc5", "Meteor"], ["build-874-762d86a", "Chronos"]]);
+    ["supernova-build-12-abc1234", "Supernova"], ["build-930-abc1234", undefined], ["build-925-ad50dc5", "Meteor"], ["build-874-762d86a", "Chronos"]]);
   assert.equal(body.latest, "build-925-ad50dc5");
 });
 
 test("another robot's build marked Latest by mistake never reaches the uploaders that take Latest", async () => {
-  for (const wrong of [FIREBALL, CHRONOS]) {
-    const stub = githubWith([FIREBALL, ODD, METEOR, CHRONOS], wrong);
+  for (const wrong of [SUPERNOVA, CHRONOS]) {
+    const stub = githubWith([SUPERNOVA, ODD, METEOR, CHRONOS], wrong);
     const env = lockedEnv();
     const body = await withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), env)).json());
     assert.equal(body.latest, "build-925-ad50dc5", wrong.tag_name);
@@ -1071,15 +1073,15 @@ test("another robot's build marked Latest by mistake never reaches the uploaders
   }
 });
 
-test("/asset serves a Fireball build by its tag and refuses robots it does not know", async () => {
-  const stub = githubWith([FIREBALL], METEOR, FIREBALL);
+test("/asset serves a Supernova build by its tag and refuses robots it does not know", async () => {
+  const stub = githubWith([SUPERNOVA], METEOR, SUPERNOVA);
   const ask = (tag) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=release.json`, { headers: authed }), lockedEnv()));
-  const ok = await ask("fireball-build-12-abc1234");
-  assert.deepEqual([ok.status, await ok.text()], [200, "json of fireball-build-12-abc1234"]);
-  assert.equal((await ask("nova-build-12-abc1234")).status, 400);
+  const ok = await ask("supernova-build-12-abc1234");
+  assert.deepEqual([ok.status, await ok.text()], [200, "json of supernova-build-12-abc1234"]);
+  for (const tag of ["nova-build-12-abc1234", FIREBALL.tag_name]) assert.equal((await ask(tag)).status, 400, tag);
 });
 
-/* ---------- Fireball's private repository ---------- */
+/* ---------- Supernova's private repository ---------- */
 
 const PRIVATE = "Whyater/40217S-Builds";
 const privateEnv = (extra = {}) => lockedEnv({ BUILDS_REPOSITORY: PRIVATE, ...extra });
@@ -1097,9 +1099,9 @@ function twoRepos({ open = [], closed = [], closedStatus = 200, closedFull = nul
       if (path.startsWith("/releases?")) return Response.json(closed);
       if (path.startsWith("/releases/tags/")) {
         const found = closed.find((r) => path.endsWith(`/${r.tag_name}`));
-        return found ? Response.json({ assets: [{ id: 7, name: "first-day-hot.package.bin", size: 9 }] }) : new Response("{}", { status: 404 });
+        return found ? Response.json({ assets: [{ id: 7, name: "auton-test-hot.package.bin", size: 9 }] }) : new Response("{}", { status: 404 });
       }
-      if (path === "/releases/assets/7") return new Response("first day");
+      if (path === "/releases/assets/7") return new Response("slot two");
       if (path.startsWith("/contents/full-builds.json")) return closedFull ? Response.json(closedFull) : new Response("{}", { status: 404 });
       return new Response("{}", { status: 404 });
     }
@@ -1111,21 +1113,21 @@ function twoRepos({ open = [], closed = [], closedStatus = 200, closedFull = nul
 }
 const builds = (stub, env = privateEnv()) => withFetch(stub, async () => (await worker.fetch(call("/builds", { headers: authed }), env)).json());
 
-test("private: /builds joins Fireball's own repository, and Latest stays Meteor's", async () => {
+test("private: /builds joins Supernova's own repository, and Latest stays Meteor's", async () => {
   const stray = release("build-999-abc1234", { name: "Build 999 (abc1234)", body: "Built from abc1234: Build 999", published_at: "2027-02-01T00:00:00Z" });
   const { stub } = twoRepos({
-    open: [METEOR, CHRONOS], closed: [stray, FIREBALL],
+    open: [METEOR, CHRONOS], closed: [stray, FIREBALL, SUPERNOVA],
     full: { version: 1, builds: [{ tag: METEOR.tag_name, note: "m" }] },
-    closedFull: { builds: [{ tag: FIREBALL.tag_name, note: "f" }, { tag: "build-999-abc1234", note: "not its to say" }] },
+    closedFull: { builds: [{ tag: SUPERNOVA.tag_name, note: "s" }, { tag: FIREBALL.tag_name, note: "old" }, { tag: "build-999-abc1234", note: "not its to say" }] },
   });
   const body = await builds(stub);
-  assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [[FIREBALL.tag_name, "Fireball"], [METEOR.tag_name, "Meteor"], [CHRONOS.tag_name, "Chronos"]]);
+  assert.deepEqual(body.releases.map((r) => [r.tag, r.robot]), [[SUPERNOVA.tag_name, "Supernova"], [METEOR.tag_name, "Meteor"], [CHRONOS.tag_name, "Chronos"]]);
   assert.equal(body.latest, METEOR.tag_name);
-  assert.deepEqual(body.full_builds.builds.map((b) => b.tag), [METEOR.tag_name, FIREBALL.tag_name]);
+  assert.deepEqual(body.full_builds.builds.map((b) => b.tag), [METEOR.tag_name, SUPERNOVA.tag_name]);
 });
 
-test("private: a Fireball build in the public repository is not listed", async () => {
-  const body = await builds(twoRepos({ open: [FIREBALL, METEOR] }).stub);
+test("private: a Supernova build in the public repository is not listed", async () => {
+  const body = await builds(twoRepos({ open: [SUPERNOVA, METEOR] }).stub);
   assert.deepEqual(body.releases.map((r) => r.tag), [METEOR.tag_name]);
   assert.equal("unreachable" in body, false, "an empty repository that answers is not unreachable");
 });
@@ -1133,7 +1135,7 @@ test("private: a Fireball build in the public repository is not listed", async (
 test("private: no such repository, no access or an outage changes nothing for Meteor and Chronos", async () => {
   const plain = await builds(twoRepos({ open: [METEOR, CHRONOS] }).stub, lockedEnv());
   for (const closedStatus of [401, 403, 404]) {
-    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), { ...plain, unreachable: ["Fireball"] }, String(closedStatus));
+    assert.deepEqual(await builds(twoRepos({ open: [METEOR, CHRONOS], closedStatus }).stub), { ...plain, unreachable: ["Supernova"] }, String(closedStatus));
   }
 });
 
@@ -1145,7 +1147,7 @@ test("private: a repository that never answers holds nobody up, and is not asked
   const first = await builds(stuck, env);
   assert.ok(Date.now() - start < 4500, `${Date.now() - start} ms`);
   assert.deepEqual(first.releases.map((r) => r.tag), [METEOR.tag_name, CHRONOS.tag_name]);
-  assert.deepEqual(first.unreachable, ["Fireball"], "and the apps are told why Fireball has none");
+  assert.deepEqual(first.unreachable, ["Supernova"], "and the apps are told why Supernova has none");
   const before = asked.filter((a) => a === "private").length;
   const again = Date.now();
   await builds(stuck, env);
@@ -1153,17 +1155,17 @@ test("private: a repository that never answers holds nobody up, and is not asked
   assert.equal(asked.filter((a) => a === "private").length, before);
 });
 
-test("private: a Fireball file comes from its repository only, a Meteor file never does, and both need the password", async () => {
-  const { stub, asked } = twoRepos({ open: [METEOR], closed: [FIREBALL] });
+test("private: a Supernova file comes from its repository only, a Meteor file never does, and both need the password", async () => {
+  const { stub, asked } = twoRepos({ open: [METEOR], closed: [SUPERNOVA] });
   const ask = (tag, name, headers = authed) => withFetch(stub, () => worker.fetch(call(`/asset?tag=${tag}&name=${name}`, { headers }), privateEnv()));
-  const day = await ask(FIREBALL.tag_name, "first-day-hot.package.bin");
-  assert.deepEqual([day.status, await day.text()], [200, "first day"]);
+  const two = await ask(SUPERNOVA.tag_name, "auton-test-hot.package.bin");
+  assert.deepEqual([two.status, await two.text()], [200, "slot two"]);
   assert.ok(asked.length && asked.every((a) => a.startsWith(`${PRIVATE}/`)), asked.join(" "));
   asked.length = 0;
   assert.equal((await ask(METEOR.tag_name, "release.json")).status, 200);
   assert.ok(asked.length && asked.every((a) => !a.startsWith(PRIVATE)), asked.join(" "));
   asked.length = 0;
-  assert.equal((await ask(FIREBALL.tag_name, "first-day-hot.package.bin", {})).status, 401);
+  assert.equal((await ask(SUPERNOVA.tag_name, "auton-test-hot.package.bin", {})).status, 401);
   assert.equal(asked.length, 0);
 });
 

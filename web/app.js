@@ -802,14 +802,14 @@ function askAboutBrain(question) {
   const text = make('p', 'callout', question.text);
   const actions = make('div', 'dlg-actions', '');
   const go = make('button', 'btn bordered brain-go', question.go);
-  const cancel = make('button', 'btn prominent', 'Cancel');
+  const cancel = make('button', 'btn prominent', question.go ? 'Cancel' : 'OK');
   go.type = cancel.type = 'button';
   title.id = 'brain-title';
   text.id = 'brain-text';
   dlg.dataset.kind = question.kind;
   dlg.setAttribute('aria-labelledby', title.id);
   dlg.setAttribute('aria-describedby', text.id);
-  actions.append(go, cancel);
+  actions.append(...(question.go ? [go] : []), cancel); // an old robot's Brain gives nothing to go on with
   dlg.append(title, text, actions);
   document.body.append(dlg);
   return new Promise((done) => {

@@ -43,7 +43,7 @@ test('a new device starts with the themes on, as Meteor', () => {
 });
 
 test('a remembered robot and a remembered "off" are there before the app starts', () => {
-  assert.equal(page({ stored: { 'scourge-look-robot': 'Fireball' } }).root.dataset.robot, 'Fireball');
+  assert.equal(page({ stored: { 'scourge-look-robot': 'Supernova' } }).root.dataset.robot, 'Supernova');
   assert.equal(page({ stored: { 'scourge-look': 'off' } }).root.dataset.look, 'off');
   assert.equal(page({ stored: { 'scourge-look-robot': 'Nova' } }).root.dataset.robot, 'Meteor', 'a robot this app does not know');
 });
@@ -86,7 +86,7 @@ test('the picked robot has its ground with the first pictures, the others follow
   const p = page({ stored: { 'scourge-look-robot': 'Chronos' } });
   await p.look.ready();
   assert.ok(p.asked.indexOf('look/chronos-ground.jpg') < p.asked.indexOf('look/meteor-ground.jpg'));
-  assert.ok(p.asked.includes('look/fireball-ground.jpg'));
+  assert.ok(p.asked.includes('look/supernova-ground.jpg'));
 });
 
 test('without round() the robot buttons still have a gap', () => {
@@ -97,9 +97,9 @@ test('blocked storage: the switch still works for this visit', async () => {
   const p = page({ broken: true });
   assert.equal(p.root.dataset.look, 'on');
   await p.look.set(false);
-  p.look.robot('Fireball');
+  p.look.robot('Supernova');
   assert.equal(p.root.dataset.look, 'off');
-  assert.equal(p.root.dataset.robot, 'Fireball');
+  assert.equal(p.root.dataset.robot, 'Supernova');
 });
 
 test('pictures and font are fetched only once the app says it works, and never while the switch is off', async () => {
@@ -108,11 +108,11 @@ test('pictures and font are fetched only once the app says it works, and never w
   assert.equal(p.root.dataset.art, undefined);
   await p.look.ready();
   assert.equal(p.root.dataset.art, 'on');
-  assert.ok(p.asked.includes('look/meteor.jpg') && p.asked.includes('look/chronos.jpg') && p.asked.includes('look/fireball.jpg'));
+  assert.ok(p.asked.includes('look/meteor.jpg') && p.asked.includes('look/chronos.jpg') && p.asked.includes('look/supernova.jpg'));
 
   const off = page({ stored: { 'scourge-look': 'off' } });
   await off.look.ready();
-  off.look.robot('Fireball');
+  off.look.robot('Supernova');
   assert.deepEqual(off.asked, []);
   assert.equal(off.root.dataset.art, undefined);
   await off.look.set(true);
@@ -202,7 +202,7 @@ const vars = (sel) => {
 };
 const COMMON = vars(':root[data-look="on"]');
 
-for (const robot of ['Meteor', 'Chronos', 'Fireball']) {
+for (const robot of ['Meteor', 'Chronos', 'Supernova']) {
   test(`${robot}: every text can be read on what is behind it`, () => {
     const own = vars(`:root[data-look="on"][data-robot="${robot}"]`);
     const v = { ...COMMON, black: '#000000', ...own };

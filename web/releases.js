@@ -3,7 +3,7 @@
 // they replace anything.
 
 import { apiInit, goToLogin, SIGNED_OUT } from './net.js';
-import { BRAIN_CHECK, DEFAULT_ROBOT, brainAgain, brainMoved, brainOwner, brainQuestion, isBuildTag, knownRobot, listedRobot, notUploaded, unreachableText, uploadStop } from './robots.js';
+import { BRAIN_CHECK, DEFAULT_ROBOT, brainAgain, brainMoved, brainOwner, brainQuestion, isBuildTag, isOldTag, knownRobot, listedRobot, notUploaded, unreachableText, uploadStop } from './robots.js';
 
 export const MODES = [
   { id: 'competition', label: 'Competition', slot: 1, name: 'Scourge', hot: 'hot.package.bin' },
@@ -16,12 +16,10 @@ export const MODES = [
 export const LEGACY_SLOT4 = { id: 'autopath', label: 'Auto Pathing', slot: 4, name: 'Scourge Auto Pathing', hot: 'autopath-hot.package.bin' };
 
 // The other robots' slots. Slot 2 is the same file for every robot. Chronos never had names for its slots, only
-// for its programs, so its labels are empty. Fireball's slot 8 is its measuring program, slot 3 its first drives.
+// for its programs, so its labels are empty. Supernova's slot 1 is the program for events, slot 2 the one for practice.
 const OTHER_SLOTS = {
   Chronos: [{ ...MODES[0], label: '', name: 'Chronos' }, { ...MODES[1], label: '', name: 'Chronos 2' }],
-  Fireball: [{ ...MODES[0], name: 'Fireball' }, { ...MODES[1], label: 'Skills', name: 'Fireball Skills' },
-    { id: 'first-steps', label: 'First Steps', slot: 3, name: 'Fireball First Steps', hot: 'first-steps-hot.package.bin' },
-    { id: 'first-day', label: 'First Day', slot: 8, name: 'Fireball First Day', hot: 'first-day-hot.package.bin' }],
+  Supernova: [{ ...MODES[0], label: 'Event', name: 'Supernova' }, { ...MODES[1], label: 'Practice', name: 'Supernova Practice' }],
 };
 
 const REQUIRED = ['hot.package.bin', 'cold.package.bin', 'project.pros'];
@@ -69,7 +67,7 @@ export function modeById(build, modeId) {
     const m = slot4Mode(build);
     return m.id === modeId ? m : MODES[3];
   }
-  return [...MODES, ...OTHER_SLOTS.Fireball].find((m) => m.id === modeId) || null;
+  return MODES.find((m) => m.id === modeId) || null;
 }
 
 export function modeAvailable(build, modeId) {
@@ -79,7 +77,7 @@ export function modeAvailable(build, modeId) {
   return !!build.files[mode.hot] && !!build.files['cold.package.bin'] && !!build.files['project.pros'];
 }
 
-// The slots a build would fill, in slot order: 1 to 4 for Meteor, 1 and 2 for Chronos, 1, 2, 3 and 8 for Fireball.
+// The slots a build would fill, in slot order: 1 to 4 for Meteor, 1 and 2 for the others.
 // present: false means the build has no program for that slot. With no build, `robot` says whose slots to list.
 export function slotModes(build, robot = build ? listedRobot(build.release) : DEFAULT_ROBOT) {
   // A build with its own program name (Chronos) puts that name on slot 1.
@@ -501,7 +499,7 @@ async function storedInLibrary() {
     if (!n.startsWith(BUILD_PREFIX)) continue;
     let tag;
     try { tag = decodeURIComponent(n.slice(BUILD_PREFIX.length)); } catch (e) { continue; }
-    if (await readTag(n)) tags.push(tag);
+    if (!isOldTag(tag) && (await readTag(n))) tags.push(tag);
   }
   return tags;
 }

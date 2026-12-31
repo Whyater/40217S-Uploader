@@ -51,7 +51,7 @@ jobs:
             exit 1
           fi
           # The Auton Test and Drive Test programs (same cold package, own hot package) come as a pair.
-          # Chronos has two slots, so it brings auton-test-hot.package.bin (slot 2) alone. Fireball is refused below.
+          # Chronos has two slots, so it brings auton-test-hot.package.bin (slot 2) alone. Supernova is refused below.
           mode_count=0
           for f in auton-test-hot.package.bin drive-test-hot.package.bin; do
             if [ -e "$f" ]; then mode_count=$((mode_count + 1)); fi
@@ -130,18 +130,18 @@ jobs:
             import { robotOf } from "./web/robots.js";
             process.stdout.write(robotOf(JSON.parse(readFileSync("release.json", "utf8"))) ?? "");')
           if [ -z "$robot" ]; then
-            echo "::error::release.json does not say which robot it is for (add a line like \"Robot: Fireball\" to the notes, and check the tag)"
+            echo "::error::release.json does not say which robot it is for (add a line like \"Robot: Supernova\" to the notes, and check the tag)"
             exit 1
           fi
           # A plain build- tag is one the uploaders from before the robot picker would offer.
           if [ "$robot" != Meteor ] && [[ "$tag" == build-* ]]; then
-            echo "::error::A $robot build needs its robot's name in front of the tag, like fireball-build-12-abc1234"
+            echo "::error::A $robot build needs its robot's name in front of the tag, like supernova-build-12-abc1234"
             exit 1
           fi
-          # Anyone can download a release of this repository. Fireball's builds go to the private one named in
+          # Anyone can download a release of this repository. Supernova's builds go to the private one named in
           # relay/wrangler.toml, and never come through here while that name is set.
-          if [ "$robot" = Fireball ] && ! grep -qxF 'BUILDS_REPOSITORY = ""' relay/wrangler.toml; then
-            echo "::error::Fireball builds are private and are published to the repository named in relay/wrangler.toml, not here"
+          if [ "$robot" = Supernova ] && ! grep -qxF 'BUILDS_REPOSITORY = ""' relay/wrangler.toml; then
+            echo "::error::Supernova builds are private and are published to the repository named in relay/wrangler.toml, not here"
             exit 1
           fi
           {
@@ -170,7 +170,7 @@ jobs:
             number=${tag#build-}; number=${number%%-*}
             newest=$(gh release list --limit 200 --json tagName --jq '[.[].tagName | capture("^build-(?<n>[0-9]+)-").n | tonumber] | max // 0')
             if [ "$number" -lt "$newest" ]; then
-              echo "::error::$tag is older than build $newest. A build for another robot needs that robot's name in front of the tag, like fireball-build-12-abc1234"
+              echo "::error::$tag is older than build $newest. A build for another robot needs that robot's name in front of the tag, like supernova-build-12-abc1234"
               exit 1
             fi
           fi

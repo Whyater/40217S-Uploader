@@ -58,10 +58,10 @@ const LOOK = [
   './look/archivo.woff2',
   './look/meteor.jpg',
   './look/chronos.jpg',
-  './look/fireball.jpg',
+  './look/supernova.jpg',
   './look/meteor-ground.jpg',
   './look/chronos-ground.jpg',
-  './look/fireball-ground.jpg',
+  './look/supernova-ground.jpg',
 ];
 
 // A page of the app, not the sign-in page the server sends to a visitor with no session.

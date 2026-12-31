@@ -3,7 +3,7 @@
 // blocked storage, a missing picture or a missing font only means a plainer page. The app knows nothing of this file
 // either: the switch is wired here, and the robot is read off the picker, so any version of the app goes with it.
 (function () {
-  const ROBOTS = ['Meteor', 'Chronos', 'Fireball'];
+  const ROBOTS = ['Meteor', 'Chronos', 'Supernova'];
   const ground = (robot) => `look/${robot.toLowerCase()}-ground.jpg`;
   const PICTURES = ROBOTS.map((r) => `look/${r.toLowerCase()}.jpg`);
   const DARK = '(prefers-color-scheme: dark)';

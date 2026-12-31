@@ -1,17 +1,23 @@
 // Which robot a build is for. The web app and the relay both use this file, and the Windows and Mac apps
 // follow the same rule and are checked against the same cases (test/fixtures/robots.json).
 
-export const ROBOTS = ['Meteor', 'Chronos', 'Fireball'];
+export const ROBOTS = ['Meteor', 'Chronos', 'Supernova'];
 export const DEFAULT_ROBOT = 'Meteor';
+// Robots the team no longer has. The app has no code for them: their builds are on no list, and a Brain that still has their
+// programs on it gets no upload.
+export const OLD_ROBOTS = ['Fireball'];
 
 // The first robot's builds are tagged build-925-ad50dc5. The others carry their name in front
-// (fireball-build-12-abc1234): their run numbers can't be mistaken for the first robot's, and uploaders from
+// (supernova-build-12-abc1234): their run numbers can't be mistaken for the first robot's, and uploaders from
 // before the robot picker skip them. Four Chronos builds from before this rule have plain tags.
-const TAG = /^(?:(chronos|fireball)-)?build-(\d{1,9})-[0-9a-f]{7}$/;
+const TAG = /^(?:(chronos|supernova)-)?build-(\d{1,9})-[0-9a-f]{7}$/;
 
 export const isBuildTag = (tag) => typeof tag === 'string' && TAG.test(tag);
 
 export const knownRobot = (name) => ROBOTS.find((r) => r.toLowerCase() === String(name ?? '').trim().toLowerCase()) || null;
+
+// A build of a robot the team no longer has. One may still be stored on a device from before.
+export const isOldTag = (tag) => OLD_ROBOTS.some((r) => str(tag).toLowerCase().startsWith(`${r.toLowerCase()}-build-`));
 
 const str = (v) => (typeof v === 'string' ? v : '');
 const tagRobot = (tag) => knownRobot((TAG.exec(str(tag)) || [])[1]);
@@ -75,15 +81,16 @@ export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These ro
 
 // Whether the app looks at the Brain before it uploads to this robot, and says the robot's name on the button.
 // false brings back the way it was: "Upload to Robot", and no question.
-export const BRAIN_CHECK = { Meteor: true, Chronos: true, Fireball: true };
+export const BRAIN_CHECK = { Meteor: true, Chronos: true, Supernova: true };
 
-// The slots each robot's programs go in (slot 8: Meteor's tester, Fireball's First Day), and all of them together.
-export const ROBOT_SLOTS = { Meteor: [1, 2, 3, 4, 8], Chronos: [1, 2], Fireball: [1, 2, 3, 8] };
+// The slots each robot's programs go in (slot 8: Meteor's tester), and all of them together.
+export const ROBOT_SLOTS = { Meteor: [1, 2, 3, 4, 8], Chronos: [1, 2], Supernova: [1, 2] };
 export const NAMED_SLOTS = [1, 2, 3, 4, 8];
 
 // "Scourge Auton Test" is the first robot's, from before the robots had names. Two robots in one name is no answer.
 export function robotInProgram(name) {
-  const words = str(name).split(/[^A-Za-z0-9]+/).map((w) => (/^scourge$/i.test(w) ? DEFAULT_ROBOT : knownRobot(w))).filter(Boolean);
+  const old = (w) => OLD_ROBOTS.find((r) => r.toLowerCase() === w.toLowerCase());
+  const words = str(name).split(/[^A-Za-z0-9]+/).map((w) => (/^scourge$/i.test(w) ? DEFAULT_ROBOT : knownRobot(w) || old(w))).filter(Boolean);
   return new Set(words).size === 1 ? words[0] : null;
 }
 
@@ -92,17 +99,27 @@ export function robotInProgram(name) {
  * programs: [{ slot, name }] as read from the Brain, or null when it could not be read. part: then, what was read before
  * it stopped. Another robot's name in there is reason enough to say so.
  * Every slot the picked robot fills has to be its own: after a wrong upload that stopped half way, only some are. Slots it
- * never fills count only when those say nothing, because a Fireball Brain may still have an old program in slot 4.
+ * never fills count only when those say nothing, because a Supernova Brain may still have an old program in slot 4.
+ * A program of a robot the team no longer has counts in every slot, and there is no going on from it: go is ''.
  */
 export function brainQuestion(programs, robot, part = []) {
   const look = 'Look at the robot in front of you before you go on.';
   const yes = `Yes, This Is ${robot}`;
   if (!programs) {
     const seen = part.length ? brainQuestion(part, robot) : null;
-    if (seen && seen.kind === 'other') return seen;
+    if (seen && (seen.kind === 'other' || seen.kind === 'old')) return seen;
     return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
   }
   const naming = [...programs].sort((a, b) => a.slot - b.slot).filter((p) => robotInProgram(p.name));
+  const old = naming.find((p) => OLD_ROBOTS.includes(robotInProgram(p.name)));
+  if (old) {
+    const own = robotInProgram(old.name);
+    return {
+      kind: 'old', robot: own, title: `This Brain still has ${own} on it`,
+      text: `Slot ${old.slot} has "${old.name}" on it. ${own} is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, erase its ${own} programs first.`,
+      go: '',
+    };
+  }
   const filled = naming.filter((p) => ROBOT_SLOTS[robot].includes(p.slot));
   const counted = filled.length ? filled : naming;
   if (!counted.length) {
@@ -120,10 +137,11 @@ export function brainQuestion(programs, robot, part = []) {
 
 export const notUploaded = (question, robot) => (question.kind === 'other'
   ? `Nothing was uploaded. This Brain looks like ${question.robot}'s, and ${robot} is picked.`
-  : `Nothing was uploaded. Pick the robot this Brain is on, then upload again.`);
+  : question.kind === 'old' ? `Nothing was uploaded. This Brain still has ${question.robot} on it, an old robot.`
+    : 'Nothing was uploaded. Pick the robot this Brain is on, then upload again.');
 
 // Whose Brain that was: a robot's name, 'new' or 'unread'.
-export const brainOwner = (question, robot) => (!question ? robot : question.kind === 'other' ? question.robot : question.kind);
+export const brainOwner = (question, robot) => (!question ? robot : question.robot || question.kind);
 
 /**
  * The cable can be moved during an upload, so the Brain is looked at again after a yes and before every later slot.
@@ -134,6 +152,7 @@ export const brainOwner = (question, robot) => (!question ? robot : question.kin
  */
 export function brainAgain(was, now, robot, programs, wrote) {
   const own = brainOwner(now, robot);
+  if (now && now.kind === 'old') return 'stop';
   if (own === robot) return 'go';
   if (own === 'unread') return was === 'unread' ? 'go' : 'ask';
   if (own !== 'new') return own === was ? 'go' : 'stop';
@@ -146,6 +165,7 @@ export function brainAgain(was, now, robot, programs, wrote) {
 export function brainMoved(now, robot, done, left) {
   const list = (s) => (s.length === 1 ? `Slot ${s[0]}` : `Slots ${s.length === 2 ? s.join(' and ') : `${s.slice(0, -1).join(', ')}, and ${s[s.length - 1]}`}`);
   const why = now.kind === 'other' ? `This Brain looks like ${now.robot}'s, and ${robot} is picked.`
+    : now.kind === 'old' ? `This Brain still has ${now.robot} on it, an old robot.`
     : now.kind === 'new' ? 'This is not the Brain the app looked at before.' : "The app couldn't read this Brain again.";
   return `${done.length ? `${list(done)} done. ${list(left)} not uploaded.` : 'Nothing was uploaded.'} ${why} Check which robot is plugged in, then upload again.`;
 }

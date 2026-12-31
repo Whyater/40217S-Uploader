@@ -12768,7 +12768,7 @@ if ($SelfTest) {
             & $expectP ($script:InstalledTag -eq 'build-313-3c15a66') ('picking 313 left the picked build at ' + $script:InstalledTag)
             & $expectP (($script:ProjectDir -eq (Join-Path $uiRoot 'builds\build-313-3c15a66')) -and ((Read-SelectedTag $script:SelectedFile) -eq 'build-313-3c15a66')) 'picking 313 should move the project folder and save the pick'
             & $expectP (($script:SwitchCalls -eq 1) -and ($ui.Status.Text -eq 'Using Build 313. Ready to upload.')) ('picking 313 should reload the Route Map once and say so, got ' + $script:SwitchCalls + ' and: ' + $ui.Status.Text)
-            & $expectP ($ui.BuildMeta.Text -like '*Commit 3c15a66*') ('the details under the drop-down should be 313''s, got: ' + $ui.BuildMeta.Text)
+            & $expectP (($ui.BuildMeta.Text -like 'Built Nov 7, 2026 *') -and ($ui.BuildTitle.Text -like '*Build 313*')) ('the details under the drop-down should be 313''s, got: ' + $ui.BuildMeta.Text)
             # The closed box cuts a long note short, so hovering it shows the whole row.
             & $expectP (($null -ne $ui.BuildTip) -and ($ui.BuildTip.GetToolTip($ui.BuildBox) -like 'Build 313*RECF: right Goal + roller, preload aimed 0.6 in left')) ('hovering the drop-down should show 313''s whole note, got: ' + $(if ($null -ne $ui.BuildTip) { $ui.BuildTip.GetToolTip($ui.BuildBox) }))
             & $expectP ($script:TesterBuildTag -eq 'build-313-3c15a66') ('the tester build named in sent results should follow the picked build, got: ' + $script:TesterBuildTag)
@@ -13376,7 +13376,7 @@ if ($SelfTest) {
             # A newer build on GitHub that is not here yet: the notice, and it leads the list as not downloaded.
             $script:LatestTag = 'build-330-3303303'
             Update-BuildInfo
-            & $expectP ($script:NoticeShown -and ($ui.Notice.Text -like '*build-330-3303303*')) 'a newer build that is not downloaded should raise the notice'
+            & $expectP ($script:NoticeShown -and ($ui.Notice.Text -ceq 'Newer code is out (Build 330). Click Get latest code.')) 'a newer build that is not downloaded should raise the notice'
             & $expectP ($ui.BuildBox.Items[0] -like 'Build 330   Not downloaded   newest, test build') ('the newest row should be the build not yet here, got ' + $ui.BuildBox.Items[0])
             $script:LatestTag = 'build-320-2020202'
             # One build is still a choice (keep it, or open an older one); no builds at all shows the title.

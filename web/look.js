@@ -37,6 +37,11 @@
         }
       }
       doc.documentElement.style.colorScheme = on ? 'dark' : '';
+      // Its buttons take the robot's color, its ground the page's.
+      const own = getComputedStyle(root);
+      for (const [name, from] of [['--accent-fill', '--accent-fill'], ['--on-accent', '--on-fill'], ['--window', '--window']]) {
+        if (on) doc.documentElement.style.setProperty(name, own.getPropertyValue(from)); else doc.documentElement.style.removeProperty(name);
+      }
     } catch { /* the map keeps the phone's setting */ }
   }
 
@@ -62,7 +67,7 @@
   globalThis.scourgeLook = {
     get on() { return on; },
     set(value) { on = !!value; write('scourge-look', on ? 'on' : 'off'); show(); return art(); },
-    robot(name) { if (read('scourge-look-robot') !== name) write('scourge-look-robot', name); root.dataset.robot = name; },
+    robot(name) { if (read('scourge-look-robot') !== name) write('scourge-look-robot', name); root.dataset.robot = name; map(); },
     ready() { works = true; return art(); },
     map,
   };

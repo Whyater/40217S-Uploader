@@ -2,6 +2,7 @@
 // started, when pictures are fetched, and that switching it off leaves nothing of it behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -89,10 +90,6 @@ test('the picked robot has its ground with the first pictures, the others follow
   assert.ok(p.asked.includes('look/supernova-ground.jpg'));
 });
 
-test('without round() the robot buttons still have a gap', () => {
-  assert.match(css, /grid-template-columns: repeat\(3, calc\(\(100% - 12px\) \/ 3\)\);/);
-});
-
 test('blocked storage: the switch still works for this visit', async () => {
   const p = page({ broken: true });
   assert.equal(p.root.dataset.look, 'on');
@@ -152,7 +149,7 @@ test("the phone's bar is black with the themes and today's colors without", asyn
 test('the route map goes dark with the themes, and back to following the phone without them', async () => {
   const media = { mediaText: '(prefers-color-scheme: dark)' };
   const wide = { mediaText: '(max-width: 719px)' };
-  const doc = { documentElement: { style: {} }, styleSheets: [{ cssRules: [{ media }, { media: wide }, {}] }] };
+  const doc = { documentElement: { style: { own: {}, setProperty(k, v) { this.own[k] = v; }, removeProperty(k) { delete this.own[k]; } } }, styleSheets: [{ cssRules: [{ media }, { media: wide }, {}] }] };
   const p = page({ frame: { contentDocument: doc } });
   p.look.map();
   assert.equal(media.mediaText, 'all');
@@ -171,7 +168,7 @@ test('every rule of look.css hangs on the switch being on', () => {
   // Split into rules; @media wrappers are opened up, @font-face fetches nothing by itself.
   const flat = css.replace(/@font-face\s*\{[^}]*\}/g, '').replace(/@media[^{]+\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g, '$1');
   const selectors = [...flat.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((m) => m[1].split(/,(?![^(]*\))/).map((s) => s.trim()).filter(Boolean));
-  assert.ok(selectors.length > 60, `found ${selectors.length}`);
+  assert.ok(selectors.length > 30, `found ${selectors.length}`);
   for (const s of selectors) assert.match(s, /^(:root)?\[data-look="on"\]/, s);
 });
 
@@ -182,14 +179,13 @@ test('look.css asks for a picture or the font only after the app says it works',
   }
 });
 
-test('one rule for corners: pills to press, boxes to hold, and inside a box the outer corner less the gap', () => {
-  const allowed = new Set(['999px', 'var(--box)', 'calc(var(--box) - var(--panel-inset))', 'calc(var(--hit) / 2 + 5px)', '0']);
-  const used = [...css.matchAll(/border-radius:\s*([^;]+);/g)].map((m) => m[1].trim());
+test('one rule for corners: small on what is pressed, large on a sheet, none on what only holds', () => {
+  const app = read('app.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const allowed = new Set(['var(--corner)', '0', '20px', '20px 20px 0 0', '3px']);
+  const used = [...app.matchAll(/border-radius:\s*([^;]+);/g)].map((m) => m[1].trim());
   assert.ok(used.length > 8);
   for (const r of used) assert.ok(allowed.has(r), `border-radius: ${r}`);
-  for (const prop of ['--box', '--panel-inset', '--panel-stack', '--section', '--line', '--line-small']) {
-    for (const m of css.matchAll(new RegExp(`${prop}:\\s*([^;]+);`, 'g'))) assert.match(m[1], /^\d+px$/, `${prop} is whole pixels`);
-  }
+  assert.doesNotMatch(css, /border-radius/, 'a look changes colors and pictures, never the shapes');
 });
 
 // WCAG contrast.
@@ -207,9 +203,9 @@ for (const robot of ['Meteor', 'Chronos', 'Supernova']) {
     const own = vars(`:root[data-look="on"][data-robot="${robot}"]`);
     const v = { ...COMMON, black: '#000000', ...own };
     const pairs = [
-      ['text', 'black'], ['text', 'panel-top'], ['text', 'control'], ['text', 'seg-thumb'], ['text-2', 'black'], ['text-2', 'panel-top'], ['text-2', 'seg-bg'],
-      ['accent', 'black'], ['accent', 'panel-top'], ['accent', 'control'], ['on-fill', 'fill-top'], ['on-fill', 'accent-fill'], ['on-fill', 'fill-low'],
-      ['good', 'black'], ['good', 'panel-top'], ['warn', 'black'], ['warn', 'panel-top'], ['bad', 'black'], ['bad', 'panel-top'], ['knock', 'bad'],
+      ['text', 'black'], ['text', 'sheet'], ['text', 'control'], ['text-2', 'black'], ['text-2', 'sheet'], ['text-2', 'control'],
+      ['accent', 'black'], ['accent', 'sheet'], ['accent', 'control'], ['on-fill', 'accent-fill'],
+      ['good', 'black'], ['good', 'sheet'], ['warn', 'black'], ['warn', 'sheet'], ['bad', 'black'], ['bad', 'sheet'], ['knock', 'bad'],
     ];
     for (const [a, b] of pairs) {
       assert.ok(v[a] && v[b], `${a} and ${b} have a color`);
@@ -219,15 +215,41 @@ for (const robot of ['Meteor', 'Chronos', 'Supernova']) {
   });
 }
 
+/* ---------- the sheet behind More ---------- */
+
+test('every part of the sheet and every button of the bar says which tab it is for, or is for all', () => {
+  const html = read('index.html');
+  const bar = html.slice(html.indexOf('<div class="bar">'), html.indexOf('</div>', html.indexOf('<div class="bar">')));
+  for (const id of ['upload', 'map-refresh', 'practice-full', 'practice-retry']) assert.match(bar, new RegExp(`id="${id}" data-for="(upload|map|practice)"`), id);
+  assert.match(bar, /id="more-btn"/);
+  const sheet = html.slice(html.indexOf('id="more"'), html.indexOf('</dialog>'));
+  for (const [id, tab] of [['keep-menu', 'upload'], ['tests', 'upload'], ['phone', 'upload'], ['details', 'upload'], ['map-share', 'map'], ['map-hand', 'map'], ['pads', 'practice']]) {
+    const at = sheet.indexOf(`id="${id}"`);
+    assert.ok(at > 0, id);
+    assert.equal(/data-for="(\w+)"/.exec(sheet.slice(Math.max(sheet.lastIndexOf('data-for=', at + 60), 0)))[1], tab, id);
+  }
+  assert.ok(sheet.includes('id="sign-out"') && sheet.includes('id="look"'));
+});
+
+test('what an upload needs is on the page, not behind More', () => {
+  const html = read('index.html');
+  const page = html.slice(html.indexOf('id="page"'), html.indexOf('id="more"'));
+  for (const id of ['robots', 'build-pick', 'get-latest', 'slots', 'status', 'conn', 'unsupported', 'net', 'newer', 'catalog-msg', 'upload', 'why']) assert.ok(page.includes(`id="${id}"`), id);
+});
+
+test('the map page is whole: every script in it can be read', () => {
+  for (const m of read('map.html').matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new vm.Script(m[1]));
+});
+
 /* ---------- the page and the offline copy ---------- */
 
-test('look.js runs in the head, before anything is drawn; the switch sits in Details', () => {
+test('look.js runs in the head, before anything is drawn; the switch sits in the sheet', () => {
   const html = read('index.html');
   const head = html.slice(0, html.indexOf('</head>'));
   assert.match(head, /<script src="look\.js"><\/script>/, 'a plain script, not deferred');
   assert.ok(head.indexOf('look.js') > head.lastIndexOf('theme-color'), 'after the bar colors it changes');
-  const details = html.slice(html.indexOf('id="details"'), html.indexOf('id="phone"'));
-  assert.match(details, /<input type="checkbox" role="switch" id="look"/);
+  const sheet = html.slice(html.indexOf('id="more"'), html.indexOf('</dialog>'));
+  assert.match(sheet, /<input type="checkbox" role="switch" id="look"/);
 });
 
 test('the offline copy has the look, and pictures stay small', () => {

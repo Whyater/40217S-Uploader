@@ -69,13 +69,13 @@ export function uploadStop(release, robot) {
   return '';
 }
 
-export const nothingPublished = (robot) => `No ${robot} build is published yet, so there is nothing to upload.`;
+export const nothingPublished = (robot) => `No ${robot} build yet.`;
 
 // The list came, but without this robot's builds, because the place they are in did not answer. have: one is on this device.
 export const unreachableText = (robot, have) => `${robot}'s builds can't be reached right now. ${have ? 'The one you have may not be the newest.' : 'Try again later.'}`;
 
 // The line on top of the Route Map tab. '' for the robot whose routes it draws.
-export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These routes are ${DEFAULT_ROBOT}'s. ${robot} has none here yet.`);
+export const mapRobotNote = (robot) => (robot === DEFAULT_ROBOT ? '' : `These are ${DEFAULT_ROBOT}'s routes.`);
 
 /* ---------- which robot the Brain is on ---------- */
 
@@ -103,12 +103,12 @@ export function robotInProgram(name) {
  * A program of a robot the team no longer has counts in every slot, and there is no going on from it: go is ''.
  */
 export function brainQuestion(programs, robot, part = []) {
-  const look = 'Look at the robot in front of you before you go on.';
+  const look = 'Look at the robot in front of you.';
   const yes = `Yes, This Is ${robot}`;
   if (!programs) {
     const seen = part.length ? brainQuestion(part, robot) : null;
     if (seen && (seen.kind === 'other' || seen.kind === 'old')) return seen;
-    return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read what is on this Brain, so it can't tell which robot it is on. ${look}`, go: yes };
+    return { kind: 'unread', title: `Is this ${robot}?`, text: `The app couldn't read this Brain. ${look}`, go: yes };
   }
   const naming = [...programs].sort((a, b) => a.slot - b.slot).filter((p) => robotInProgram(p.name));
   const old = naming.find((p) => OLD_ROBOTS.includes(robotInProgram(p.name)));
@@ -116,28 +116,28 @@ export function brainQuestion(programs, robot, part = []) {
     const own = robotInProgram(old.name);
     return {
       kind: 'old', robot: own, title: `This Brain still has ${own} on it`,
-      text: `Slot ${old.slot} has "${old.name}" on it. ${own} is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, tap Settings on its screen, then Delete programs. That removes every program on it.`,
+      text: `Slot ${old.slot} has "${old.name}" on it. ${own} is an old robot, so nothing was uploaded. To use this Brain again, tap Settings on its screen, then Delete programs. That removes every program on it.`,
       go: '',
     };
   }
   const filled = naming.filter((p) => ROBOT_SLOTS[robot].includes(p.slot));
   const counted = filled.length ? filled : naming;
   if (!counted.length) {
-    return { kind: 'new', title: `Is this ${robot}?`, text: `Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ${robot}'s programs are on it. ${look}`, go: yes };
+    return { kind: 'new', title: `Is this ${robot}?`, text: `Nothing on this Brain says whose it is. That is normal for a new or cleared one. ${look}`, go: yes };
   }
   const wrong = counted.find((p) => robotInProgram(p.name) !== robot);
   if (!wrong) return null;
   const own = robotInProgram(wrong.name);
   return {
     kind: 'other', robot: own, title: `This looks like ${own}, not ${robot}`,
-    text: `Slot ${wrong.slot} of this Brain has "${wrong.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
+    text: `Slot ${wrong.slot} has "${wrong.name}" on it. ${robot}'s programs drive the wrong motors on ${own}. ${look}`,
     go: `Put ${robot} on It Anyway`,
   };
 }
 
 export const notUploaded = (question, robot) => (question.kind === 'other'
   ? `Nothing was uploaded. This Brain looks like ${question.robot}'s, and ${robot} is picked.`
-  : question.kind === 'old' ? `Nothing was uploaded. This Brain still has ${question.robot} on it, an old robot.`
+  : question.kind === 'old' ? `Nothing was uploaded. This Brain still has ${question.robot} on it.`
     : 'Nothing was uploaded. Pick the robot this Brain is on, then upload again.');
 
 // Whose Brain that was: a robot's name, 'new' or 'unread'.
@@ -165,7 +165,7 @@ export function brainAgain(was, now, robot, programs, wrote) {
 export function brainMoved(now, robot, done, left) {
   const list = (s) => (s.length === 1 ? `Slot ${s[0]}` : `Slots ${s.length === 2 ? s.join(' and ') : `${s.slice(0, -1).join(', ')}, and ${s[s.length - 1]}`}`);
   const why = now.kind === 'other' ? `This Brain looks like ${now.robot}'s, and ${robot} is picked.`
-    : now.kind === 'old' ? `This Brain still has ${now.robot} on it, an old robot.`
+    : now.kind === 'old' ? `This Brain still has ${now.robot} on it.`
     : now.kind === 'new' ? 'This is not the Brain the app looked at before.' : "The app couldn't read this Brain again.";
   return `${done.length ? `${list(done)} done. ${list(left)} not uploaded.` : 'Nothing was uploaded.'} ${why} Check which robot is plugged in, then upload again.`;
 }

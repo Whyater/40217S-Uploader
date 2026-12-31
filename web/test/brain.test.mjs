@@ -123,7 +123,7 @@ test('the cable is moved to another robot during slot 1: nothing more is sent, a
   assert.equal(moved.text, "Slot 1 done. Slot 2 not uploaded. This Brain looks like Meteor's, and Supernova is picked. Check which robot is plugged in, then upload again.");
   const old = await run([mine, [[1, 'Fireball']]]);
   assert.deepEqual(old.sent, [1]);
-  assert.equal(old.text, 'Slot 1 done. Slot 2 not uploaded. This Brain still has Fireball on it, an old robot. Check which robot is plugged in, then upload again.');
+  assert.equal(old.text, 'Slot 1 done. Slot 2 not uploaded. This Brain still has Fireball on it. Check which robot is plugged in, then upload again.');
 });
 
 test('the cable is moved while the question is up: a yes sends nothing to the other robot', async () => {
@@ -162,7 +162,7 @@ test("an old robot's Brain gets nothing, whichever robot is picked and whatever 
       const read = () => { looks++; return readProgramNames(holding(programs).port, NAMED_SLOTS, fast); };
       const got = await checkBrain(robot, read, async (q) => { asked.push(q); return false; });
       assert.deepEqual([got.go, looks, asked.map((q) => [q.kind, q.go])], [false, 1, [['old', '']]], robot);
-      assert.equal(got.why, 'Nothing was uploaded. This Brain still has Fireball on it, an old robot.');
+      assert.equal(got.why, 'Nothing was uploaded. This Brain still has Fireball on it.');
       // The window has no button for a yes. If one ever came, the second look stops it.
       assert.equal((await checkBrain(robot, read, async () => true)).go, false, robot);
     }

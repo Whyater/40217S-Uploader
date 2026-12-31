@@ -16,7 +16,7 @@ const SYSTEM_CONTROL_IFACE = 0;
 const SYSTEM_DATA_IFACE = 1;
 
 const MSG = {
-  unsupported: "This browser can't talk to USB devices. Use Chrome on Android, or Chrome or Edge on a computer.",
+  unsupported: "This browser can't upload. Use Chrome on Android, or Chrome or Edge on a computer.",
   nonePicked: 'No brain was picked.',
   busy: 'The brain is in use by another app. Close VEXcode or other VEX tabs, then try again.',
   wrongIface: "Couldn't find the brain's system port. Unplug the brain, plug it back in, and try again.",

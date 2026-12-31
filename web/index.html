@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="practice.css">
+  <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="look.css">
   <script src="look.js"></script>
 </head>
@@ -28,113 +29,58 @@
   </svg>
 
   <div class="page" id="page" data-tab="upload">
-    <div class="seg" id="tabs" role="tablist" aria-label="Section" data-tab="upload">
-      <span class="seg-thumb" aria-hidden="true"></span>
-      <button type="button" class="seg-btn" role="tab" id="tab-upload" data-tab="upload" aria-controls="view-upload" aria-selected="true">Upload</button>
-      <button type="button" class="seg-btn" role="tab" id="tab-map" data-tab="map" aria-controls="view-map" aria-selected="false" tabindex="-1">Route Map</button>
-      <button type="button" class="seg-btn" role="tab" id="tab-practice" data-tab="practice" aria-controls="view-practice" aria-selected="false" tabindex="-1">Practice</button>
-    </div>
+    <header class="top">
+      <div class="seg" id="tabs" role="tablist" aria-label="Section" data-tab="upload">
+        <button type="button" class="seg-btn" role="tab" id="tab-upload" data-tab="upload" aria-controls="view-upload" aria-selected="true">Upload</button>
+        <button type="button" class="seg-btn" role="tab" id="tab-map" data-tab="map" aria-controls="view-map" aria-selected="false" tabindex="-1">Route Map</button>
+        <button type="button" class="seg-btn" role="tab" id="tab-practice" data-tab="practice" aria-controls="view-practice" aria-selected="false" tabindex="-1">Practice</button>
+      </div>
+    </header>
 
     <div class="view" id="view-upload" role="tabpanel" aria-labelledby="tab-upload">
-    <p class="notice" id="net" data-kind="warn" data-state="online" hidden>
-      <svg class="ico" aria-hidden="true"><use href="#i-offline"/></svg>
-      <span id="net-text">You are offline.</span>
-    </p>
-
-    <p class="notice" id="unsupported" data-kind="bad" hidden>
-      <svg class="ico" aria-hidden="true"><use href="#i-warn"/></svg>
-      <span>This browser can't reach the brain. Uploading needs Chrome on an Android phone, or Chrome or Edge on a computer. iPhones and iPads can't do it.</span>
-    </p>
-
-    <section class="panel" aria-label="Robot code">
-      <div class="build">
-        <div class="build-text">
-          <div class="seg robots" id="robots" role="radiogroup" aria-label="Robot" data-robot="Meteor">
-            <span class="seg-thumb" aria-hidden="true"></span>
-            <button type="button" class="seg-btn" role="radio" data-robot="Meteor" aria-checked="true">Meteor</button>
-            <button type="button" class="seg-btn" role="radio" data-robot="Chronos" aria-checked="false" tabindex="-1">Chronos</button>
-            <button type="button" class="seg-btn" role="radio" data-robot="Supernova" aria-checked="false" tabindex="-1">Supernova</button>
-          </div>
-          <p class="headline" id="build-title">No build downloaded yet</p>
-          <div class="pick-row">
-            <label class="sr-only" for="build-pick">Build</label>
-            <select id="build-pick" name="build"></select>
-            <div class="menu-wrap">
-              <button type="button" class="btn bordered" id="keep-btn" aria-haspopup="menu" aria-expanded="false">Keep</button>
-              <div class="menu" id="keep-menu" role="menu" hidden>
-                <button type="button" role="menuitem" class="menu-item" id="keep-add">Keep This Build…</button>
-                <button type="button" role="menuitem" class="menu-item" id="keep-rename">Rename…</button>
-                <button type="button" role="menuitem" class="menu-item" id="keep-remove">Stop Keeping</button>
-              </div>
-            </div>
-            <button type="button" class="btn bordered accent-text" id="get-latest">Get Latest</button>
-          </div>
-          <p class="callout secondary" id="build-detail">Tap Get Latest to download it.</p>
-        </div>
-      </div>
-      <p class="line" id="newer" data-kind="accent" hidden>
-        <svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>
-        <span id="newer-text"></span>
+      <p class="notice" id="net" data-kind="warn" data-state="online" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-offline"/></svg>
+        <span id="net-text">You are offline.</span>
       </p>
-      <p class="line" id="catalog-msg" data-kind="warn" hidden>
+      <p class="notice" id="unsupported" data-kind="bad" hidden>
         <svg class="ico" aria-hidden="true"><use href="#i-warn"/></svg>
-        <span id="catalog-msg-text"></span>
-        <button type="button" class="link" id="catalog-retry">Try Again</button>
+        <span>This browser can't upload. Use Chrome on Android, or Chrome or Edge on a computer. iPhones and iPads can't.</span>
       </p>
-    </section>
 
-    <section class="panel" aria-label="Slots">
-      <ul class="slots" id="slots"></ul>
-    </section>
-
-    <button type="button" class="btn prominent" id="upload"><span class="spin" aria-hidden="true"></span><span id="upload-label">Upload to Robot</span></button>
-
-    <div class="status-block">
-      <p class="conn" id="conn" data-kind="idle"><span class="dot" aria-hidden="true"></span><span id="conn-text">Brain connects when you upload</span></p>
-      <div class="status" id="status" role="status" aria-live="polite" data-kind="idle">
-        <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
-        <p id="status-text"></p>
+      <div class="seg robots" id="robots" role="radiogroup" aria-label="Robot" data-robot="Meteor">
+        <button type="button" class="seg-btn" role="radio" data-robot="Meteor" aria-checked="true">Meteor</button>
+        <button type="button" class="seg-btn" role="radio" data-robot="Chronos" aria-checked="false" tabindex="-1">Chronos</button>
+        <button type="button" class="seg-btn" role="radio" data-robot="Supernova" aria-checked="false" tabindex="-1">Supernova</button>
       </div>
-    </div>
+      <section class="build-part" aria-label="Build">
+        <p class="headline" id="build-title">No build yet</p>
+        <div class="pick-row">
+          <label class="sr-only" for="build-pick">Build</label>
+          <select id="build-pick" name="build"></select>
+          <button type="button" class="btn" id="get-latest">Get Latest</button>
+        </div>
+        <p class="callout secondary" id="build-detail" hidden></p>
+        <p class="line" id="newer" data-kind="accent" hidden>
+          <svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>
+          <span id="newer-text"></span>
+        </p>
+        <p class="line" id="catalog-msg" data-kind="warn" hidden>
+          <svg class="ico" aria-hidden="true"><use href="#i-warn"/></svg>
+          <span id="catalog-msg-text"></span>
+          <button type="button" class="link" id="catalog-retry">Try Again</button>
+        </p>
+      </section>
 
-    <details class="disc" id="tests">
-      <summary>Robot Tests</summary>
-      <div class="disc-body">
-        <div id="robot-tests-record" class="rec">
-          <p class="caption secondary" id="rec-help"></p>
-          <div class="btn-row">
-            <button type="button" class="btn bordered" id="put-tester">Put Tester on Robot</button>
-            <button type="button" class="btn bordered" id="rec-record">Record Results</button>
-            <button type="button" class="btn bordered" id="rec-send">Send Results</button>
-          </div>
-          <p class="caption secondary" id="tester-note" hidden></p>
-          <div class="status" id="rec-status" role="status" aria-live="polite" data-kind="idle">
-            <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
-            <p id="rec-text">No results yet</p>
-          </div>
+      <ul class="slots" id="slots" aria-label="Slots"></ul>
+
+      <div class="status-block">
+        <p class="conn" id="conn" data-kind="idle" hidden><span class="dot" aria-hidden="true"></span><span id="conn-text"></span></p>
+        <div class="status" id="status" role="status" aria-live="polite" data-kind="idle">
+          <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
+          <p id="status-text"></p>
+          <button type="button" class="link" id="why" hidden>Show Log</button>
         </div>
       </div>
-    </details>
-
-    <details class="disc" id="details">
-      <summary>Details</summary>
-      <div class="disc-body">
-        <pre class="log" id="log" tabindex="0" aria-label="Activity log">Nothing has run yet.</pre>
-        <button type="button" class="link" id="copy-log">Copy Log</button>
-        <label class="look-row"><span>Robot Themes</span><input type="checkbox" role="switch" id="look" checked></label>
-      </div>
-    </details>
-
-    <details class="disc" id="phone">
-      <summary>Phone Setup</summary>
-      <div class="disc-body">
-        <ol class="caption secondary">
-          <li>Plug the phone into the brain's USB port (not the controller) with a USB-C OTG adapter or a data cable.</li>
-          <li>Open this page in Chrome and, when asked, allow the VEX brain.</li>
-          <li>To use it offline, add it to the Home screen and open it once online.</li>
-        </ol>
-      </div>
-    </details>
     </div>
 
     <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map" hidden>
@@ -142,25 +88,81 @@
         <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
         <span id="map-robot-text"></span>
       </p>
-      <section class="panel" id="map-cloud" aria-label="Route map download" hidden>
-        <div class="build">
-          <div class="build-text">
-            <p class="headline">Route Map</p>
-            <p class="callout secondary" id="map-cloud-detail"></p>
-          </div>
-          <button type="button" class="btn bordered accent-text" id="map-refresh">Refresh</button>
-        </div>
+      <section id="map-cloud" aria-label="Route map download">
+        <p class="callout secondary" id="map-cloud-detail"></p>
         <ul class="msgs" id="map-cloud-msgs" role="status" aria-live="polite"></ul>
       </section>
+      <ul class="msgs" id="map-msgs" role="status" aria-live="polite"></ul>
+      <div class="map-card" id="map-card" hidden>
+        <iframe id="map-frame" title="Route map" scrolling="no"></iframe>
+      </div>
+    </div>
 
-      <section class="panel" id="map-share" aria-label="Share with an alliance partner" hidden>
+    <div class="view" id="view-practice" role="tabpanel" aria-labelledby="tab-practice" hidden>
+      <p class="callout secondary" id="practice-note" role="status">Opening the game…</p>
+      <div class="practice-card" id="practice-card" data-state="loading">
+        <button type="button" class="btn" id="practice-exit" hidden>Close Full Screen</button>
+      </div>
+    </div>
+
+    <div class="bar">
+      <button type="button" class="btn prominent" id="upload" data-for="upload"><span class="spin" aria-hidden="true"></span><span id="upload-label">Upload to Robot</span></button>
+      <button type="button" class="btn prominent" id="map-refresh" data-for="map">Refresh</button>
+      <button type="button" class="btn prominent" id="practice-full" data-for="practice" disabled>Full Screen</button>
+      <button type="button" class="btn prominent" id="practice-retry" data-for="practice" hidden>Try Again</button>
+      <button type="button" class="btn" id="more-btn" aria-haspopup="dialog">More</button>
+    </div>
+  </div>
+
+  <!-- Everything that is not needed for an upload, one sheet for all three tabs. -->
+  <dialog class="sheet" id="more" data-tab="upload" aria-label="More">
+    <button type="button" class="grip" id="more-close" aria-label="Close"></button>
+
+    <section class="part" data-for="upload" id="keep-menu" aria-label="This build">
+      <button type="button" id="keep-btn" hidden></button><!-- an app.js kept from before asks for it -->
+      <h2 class="headline">This build</h2>
+      <div class="btn-row">
+        <button type="button" class="btn" id="keep-add">Keep…</button>
+        <button type="button" class="btn" id="keep-rename" hidden>Rename…</button>
+        <button type="button" class="btn" id="keep-remove" hidden>Stop Keeping</button>
+      </div>
+    </section>
+
+    <section class="part" data-for="upload" id="tests">
+      <h2 class="headline">Robot tests</h2>
+      <div id="robot-tests-record" class="rec">
+        <p class="caption secondary" id="rec-help"></p>
+        <div class="btn-row">
+          <button type="button" class="btn" id="put-tester">Put Tester on Robot</button>
+          <button type="button" class="btn" id="rec-record">Record Results</button>
+          <button type="button" class="btn" id="rec-send">Send Results</button>
+        </div>
+        <p class="caption secondary" id="tester-note" hidden></p>
+        <div class="status" id="rec-status" role="status" aria-live="polite" data-kind="idle">
+          <svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>
+          <p id="rec-text">No results yet</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="part" data-for="upload" id="phone">
+      <h2 class="headline">On a phone</h2>
+      <ol class="caption secondary">
+        <li>USB-C adapter or data cable from the phone into the brain, not the controller.</li>
+        <li>Allow the VEX brain when Chrome asks.</li>
+        <li>For offline: add this page to the Home screen and open it once online.</li>
+      </ol>
+    </section>
+
+    <div class="part" data-for="map">
+      <section id="map-share" aria-label="Share with an alliance partner" hidden>
         <details class="disc" id="share-disc">
           <summary>Share with an Alliance Partner</summary>
           <div class="disc-body">
-            <p class="caption secondary share-lead">Partners see only the routes you tick for them, nothing else. Each team opens its link with its own password.</p>
+            <p class="caption secondary share-lead">A team sees only the routes you tick.</p>
             <ul class="msgs" id="share-msgs" role="status" aria-live="polite"></ul>
             <ul class="share-list" id="share-list" aria-label="Partner teams"></ul>
-            <p class="caption share-empty" id="share-empty" hidden>No teams yet. Add your alliance partner below.</p>
+            <p class="caption share-empty" id="share-empty" hidden>No teams yet.</p>
             <form class="share-form" id="share-form" autocomplete="off" novalidate>
               <div class="form">
                 <label for="share-name">Team</label>
@@ -172,7 +174,7 @@
                 <select id="share-build" name="partner-build"></select>
               </div>
               <div class="routes-wrap" id="share-routes-wrap" hidden>
-                <p class="caption secondary">Routes this team can see</p>
+                <p class="caption secondary">Routes it can see</p>
                 <div id="share-routes"></div>
               </div>
               <p class="hint" id="share-form-hint" data-kind="bad" role="alert" hidden></p>
@@ -181,14 +183,13 @@
           </div>
         </details>
       </section>
-
-      <section class="panel" aria-label="Route data">
+      <section aria-label="Route data">
         <input id="map-file" type="file" multiple accept=".csv,.json,text/csv,application/json,text/plain" hidden>
 
         <details class="disc" id="map-hand">
           <summary>Add Files by Hand</summary>
           <div class="disc-body">
-            <p class="caption secondary" id="map-empty">Pick results .csv files or a map-data.json file from the Scourge Robot Data folder the laptop app keeps in Documents. They stay on this device and are never uploaded.</p>
+            <p class="caption secondary" id="map-empty">Results .csv files or map-data.json, from Documents, Scourge Robot Data on the laptop. They stay on this device.</p>
             <button type="button" class="btn bordered accent-text" id="map-add-empty">Add Files</button>
 
             <div class="build" id="map-bar" hidden>
@@ -201,71 +202,63 @@
 
             <div id="map-manage" hidden>
               <ul class="files" id="map-list"></ul>
-              <p class="caption secondary" id="map-volatile" hidden>This browser can't keep files after you close the page.</p>
+              <p class="caption secondary" id="map-volatile" hidden>This browser forgets them when you close the page.</p>
             </div>
           </div>
         </details>
 
-        <ul class="msgs" id="map-msgs" role="status" aria-live="polite"></ul>
-      </section>
-
-      <div class="map-card" id="map-card" hidden>
-        <iframe id="map-frame" title="Route map" scrolling="no"></iframe>
-      </div>
-    </div>
-
-    <div class="view" id="view-practice" role="tabpanel" aria-labelledby="tab-practice" hidden>
-      <div class="practice-bar">
-        <p class="callout secondary" id="practice-note" role="status">Opening the simulator…</p>
-        <button type="button" class="btn bordered accent-text" id="practice-full" disabled>Full Screen</button>
-        <button type="button" class="btn bordered accent-text" id="practice-retry" hidden>Try Again</button>
-      </div>
-      <div class="practice-card" id="practice-card" data-state="loading">
-        <button type="button" class="btn bordered" id="practice-exit" hidden>Close Full Screen</button>
-      </div>
-      <section class="panel practice-steps" aria-labelledby="practice-steps-title">
-        <div class="practice-pick">
-          <h2 class="headline" id="practice-steps-title">Set up the controller</h2>
-          <div class="seg pads" id="pads" role="radiogroup" aria-label="Controller">
-            <span class="seg-thumb" aria-hidden="true"></span>
-            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="vex" checked>VEX V5</label>
-            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="playstation">PlayStation</label>
-            <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="xbox">Xbox</label>
-          </div>
-        </div>
-        <div data-pad="vex">
-          <ol>
-            <li><span>Turn the controller off, then plug it into this computer with a USB data cable. Leave it on the charging screen.</span></li>
-            <li><span>Press any button on it except Power. The line above Start changes to “Controller found”.</span></li>
-            <li><span>Click Controller in the simulator. Push the left stick all the way up and hold it until it says “Try everything”.</span></li>
-            <li><span>Press all 12 buttons and move both sticks. The right name should light up each time. Click Done, then press A to drive.</span></li>
-          </ol>
-          <p class="caption secondary">Unplug it before you upload with the Mac or Windows app: they would try to reach the robot through it.</p>
-        </div>
-        <div data-pad="playstation">
-          <ol>
-            <li><span>PS4 or PS5 controller. With a cable: plug it in with a USB data cable. Without: turn it off, hold the PS button and Create (Share on PS4) until the light flashes, then pick it in the computer’s Bluetooth settings.</span></li>
-            <li><span>Press any button on it. The line above Start changes to “Controller ready”.</span></li>
-            <li><span>Press Circle to drive. The buttons go by their place on the VEX controller: Circle is A, Cross is B, Square is Y, Triangle is X.</span></li>
-          </ol>
-        </div>
-        <div data-pad="xbox">
-          <ol>
-            <li><span>Xbox One or Series X|S controller. Turn it on, hold the small pair button on its top edge until the Xbox button flashes fast, then pick it in the computer’s Bluetooth settings. On Windows a USB cable works too.</span></li>
-            <li><span>Press any button on it. The line above Start changes to “Controller ready”.</span></li>
-            <li><span>Press B to drive. The buttons go by their place on the VEX controller, not by their letter: B is A, A is B, X is Y, Y is X.</span></li>
-          </ol>
-          <p class="caption secondary">The first Xbox One controllers have no Bluetooth. On a Mac those need Chrome and a cable.</p>
-        </div>
-        <p class="caption secondary">No real controller has been tried with this page yet, only made-up signals. If a button does the wrong thing, click Controller, click that button’s name, let go of everything, then hold the right one. The keyboard works too. The simulator never touches the brain, and it closes when you leave this tab.</p>
       </section>
     </div>
 
-    <footer class="foot">
-      <button type="button" class="link" id="sign-out">Sign Out</button>
+    <section class="part practice-steps" data-for="practice" aria-labelledby="practice-steps-title">
+      <h2 class="headline" id="practice-steps-title">Controller</h2>
+      <div class="seg pads" id="pads" role="radiogroup" aria-label="Controller">
+        <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="vex" checked>VEX V5</label>
+        <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="playstation">PlayStation</label>
+        <label class="seg-btn"><input class="sr-only" type="radio" name="pad" value="xbox">Xbox</label>
+      </div>
+      <div data-pad="vex">
+        <ol>
+          <li><span>Turn it off, then plug it into this computer with a data cable.</span></li>
+          <li><span>Press any button except Power.</span></li>
+          <li><span>The first time, go through the controller map in the game.</span></li>
+        </ol>
+        <p class="caption secondary">Unplug it before you upload with the Mac or Windows app.</p>
+      </div>
+      <div data-pad="playstation">
+        <ol>
+          <li><span>Plug it in. Or by Bluetooth: turn it off, hold PS and Create (Share on PS4) until it flashes, then pick it in the computer’s Bluetooth settings.</span></li>
+          <li><span>Press any button.</span></li>
+        </ol>
+        <p class="caption secondary">Circle is A, Cross is B, Square is Y, Triangle is X.</p>
+      </div>
+      <div data-pad="xbox">
+        <ol>
+          <li><span>Hold the small pair button until the Xbox light flashes fast, then pick it in the computer’s Bluetooth settings. On Windows a cable works too.</span></li>
+          <li><span>Press any button.</span></li>
+        </ol>
+        <p class="caption secondary">B is A, A is B, X is Y, Y is X. The first Xbox One controllers have no Bluetooth: on a Mac, use Chrome and a cable.</p>
+      </div>
+      <p class="caption secondary">Not tried with a real controller yet.</p>
+    </section>
+
+    <section class="part" id="look-part">
+      <label class="look-row"><span class="headline">Robot themes</span><input type="checkbox" role="switch" id="look" checked></label>
+    </section>
+
+    <details class="part disc" id="details" data-for="upload">
+      <summary>Log</summary>
+      <div class="disc-body">
+        <pre class="log" id="log" tabindex="0" aria-label="Log">Nothing has run yet.</pre>
+        <button type="button" class="btn" id="copy-log">Copy Log</button>
+      </div>
+    </details>
+
+    <footer class="part">
+      <button type="button" class="btn" id="sign-out">Sign Out</button>
       <p class="caption secondary" id="sign-out-note" role="status" hidden></p>
     </footer>
-  </div>
+  </dialog>
 
   <dialog class="dlg" id="older-dlg" aria-labelledby="older-title">
     <h2 class="headline" id="older-title">Older Build</h2>
@@ -281,7 +274,7 @@
     <form id="keep-form" autocomplete="off" novalidate>
       <h2 class="headline" id="keep-title">Keep This Build</h2>
       <label class="sr-only" for="keep-name">Name</label>
-      <input id="keep-name" name="keep-name" type="text" maxlength="40" placeholder="A name, like Skills backup" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="done">
+      <input id="keep-name" name="keep-name" type="text" maxlength="40" placeholder="Skills backup" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="done">
       <p class="caption secondary" id="keep-preview"></p>
       <p class="hint" id="keep-error" data-kind="bad" hidden></p>
       <div class="dlg-actions">
@@ -293,5 +286,6 @@
   <script type="module" src="app.js"></script>
   <script type="module" src="maptab.js"></script>
   <script type="module" src="practice.js"></script>
+  <script type="module" src="sheet.js"></script>
 </body>
 </html>

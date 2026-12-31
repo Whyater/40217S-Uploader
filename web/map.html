@@ -552,6 +552,22 @@ td .na { color: var(--text-2); }
 .app[data-draw="1"] .transport, .app[data-draw="1"] .playrow { display: none; }
 .app[data-draw="1"] #map { opacity: 1; cursor: crosshair; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
+/* Inside the uploader: no boxes in boxes, and buttons for a thumb. */
+.embed .panel { background: none; border: 0; border-radius: 0; }
+.embed .pad { padding: 4px 0; }
+.embed .seg { gap: 4px; padding: 0; background: none; }
+.embed .seg button { min-height: 40px; padding: 0 14px; border-radius: 4px; background: var(--track); font-weight: 600; }
+@media (max-width: 719px) {
+  /* The field first: the routes in one row that slides, what is known about the route under it. */
+  .embed .toolbar { padding: 8px 0; }
+  .embed .toolbar .tb { max-width: 100%; }
+  .embed .toolbar .seg[aria-label="Route"] { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .embed .toolbar .seg[aria-label="Route"] button { flex: none; }
+  .embed:not(.partner) #summary { order: 2; }
+}
+.embed .btn { min-height: 40px; border: 0; border-radius: 4px; background: var(--track); font-weight: 600; }
+.embed .btn.primary, .embed .seg button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); }
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -2535,13 +2551,13 @@ function sessionLabel(s) {
 
 // The label that says what the dashed line is. It never says how close it is to the robot: nobody has measured that.
 const PARTNER_NONE = "40217S hasn't shared a route yet. Check back before your match, or ask them.";
-const predLabel = (sim) => (isNum(sim.build) ? 'Build ' + sim.build + ', predicted' : 'Predicted') + ' from the code, not a real run';
+const predLabel = (sim) => (isNum(sim.build) ? 'Build ' + sim.build + ', predicted' : 'Predicted') + ', not a real run';
 const PRED_SWATCH = '<svg viewBox="0 0 26 8" aria-hidden="true"><line x1="1" y1="4" x2="25" y2="4" stroke="var(--pred)" stroke-width="2.4" stroke-dasharray="6 4" stroke-linecap="round"/></svg>';
 const genText = (g) => { const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(g); return m ? m[1] + ' ' + m[2] + ' UTC' : g; };
 function predBlock(model, state, sel) {
   if (sel.frame === 'local') return '';
   const sim = model.sim, none = (t) => '<p class="predlabel none"><i></i><span>' + t + '</span></p>';
-  if (!sim) return none(state.partner ? PARTNER_NONE : 'No prediction for this build yet. Get the latest build, then Refresh.');
+  if (!sim) return none(state.partner ? PARTNER_NONE : 'No prediction for this build yet.');
   // The partner page already says what the line is and when it was made, right above the map.
   if (state.partner && sel.sim) return '';
   if (!sel.sim) return none(esc(isNum(sim.build) ? 'Build ' + sim.build : 'This build') + ' has no prediction for ' + esc(sel.entry ? sel.entry.label : 'this route') + '.');
@@ -2571,7 +2587,7 @@ function renderSummary(model, state, sel) {
     if (r) sub = esc(r.note || (s ? sessionLabel(s) + ', ' + when2(s) : r.steps.length + ' steps'));
     else if (s && s.kind === 'run' && model.routes.length) sub = esc(when2(s)) + '. ' + (s.for_slot ? 'Route ' + esc(s.for_slot) + ' has different steps now, so this run is drawn on its own.' : 'This run names no route, so it is drawn on its own.');
     else if (s) sub = esc(when2(s)) + '. No cleaned route here: routes come from the laptop tool.';
-    else if (model.sessions.length && !sel.sim) sub = 'Pick a session to see it on the field.';
+    else if (model.sessions.length && !sel.sim) sub = 'Pick a recording.';
     const latest = lastRun(model, r), run = sel.runSession || (sel.mirror ? mirroredSession(latest) : latest);
     if (!r && !s && sel.sim) {
       stats = [stat('Predicted time', fmtS(sel.sim.total))];
@@ -2591,7 +2607,7 @@ function renderSummary(model, state, sel) {
     }
   }
   return '<div class="sum-row"><div class="sum-title"><h2>' + title + '</h2>' + (sub ? '<p class="sum-sub">' + sub + '</p>' : '') + '</div><dl class="stats">' + stats.join('') + '</dl></div>' +
-    predBlock(model, state, sel) + (model.note ? '<p class="notel">' + esc(model.note) + '</p>' : '');
+    predBlock(model, state, sel) + (model.note ? '<p class="notel">' + esc(model.note.replace(/^Showing the newest (\d+) recordings\. \d+ older ones are not on the map\.$/, 'Newest $1 recordings.')) + '</p>' : '');
 }
 function pinsTotal(r) {
   const k = Object.keys(r.checks.pins);
@@ -2710,7 +2726,7 @@ function renderPlaySrc(state, sel) {
 function legendSvg(inner) { return '<svg viewBox="-13 -10 26 20" aria-hidden="true">' + inner + '</svg>'; }
 function renderLegend(state, sel) {
   const it = (ic, tx) => '<li>' + legendSvg(ic) + '<span>' + tx + '</span></li>';
-  return '<div class="panel legendbox"><details class="disc" data-keep="legend"' + isOpen(state, 'legend') + '><summary>Legend and how checks work</summary><div><ul class="legend">' +
+  return '<div class="panel legendbox"><details class="disc" data-keep="legend"' + isOpen(state, 'legend') + '><summary>Legend</summary><div><ul class="legend">' +
     (sel && sel.sim ? it('<line x1="-11" y1="0" x2="11" y2="0" stroke="var(--pred)" stroke-width="2.4" stroke-dasharray="5 3.5" stroke-linecap="round"/>', 'Predicted route, from the code') : '') +
     it('<circle r="9" fill="none" stroke="var(--goal-ally)" stroke-width="1.5"/><circle r="5.5" fill="var(--goal-ally)" fill-opacity="0.16" stroke="var(--goal-ally)" stroke-width="2"/>', 'Goal, our alliance') +
     it('<circle r="5.5" fill="var(--solid)" stroke="var(--goal-neu)" stroke-width="2.5"/>', 'Goal, neutral') +
@@ -2727,8 +2743,8 @@ function renderLegend(state, sel) {
     it('<circle r="5.5" fill="var(--solid)" stroke="var(--goal-neu)" stroke-width="2.5"/><circle r="2.3" fill="var(--obj)" stroke="var(--obj)"/>', 'Neutral Goal with its starting Pin (match)') +
     it('<line x1="-11" y1="0" x2="11" y2="0" stroke="var(--route)" stroke-width="2.5" stroke-dasharray="5 3.5"/>', 'Dashed leg: driven in reverse') +
     it('<path d="M-9 8L9 -8" stroke="var(--text-2)" stroke-width="1.5" stroke-dasharray="5 3.5"/>', 'Autonomous Line, y = x') +
-    '</ul><p class="hint">Heading 0 is up, clockwise is positive. A number on a Goal is how many Pins the route puts on it. Step numbers match the laptop tool. The Goal radius (2.4 in) and the robot box are not measured here.</p>' +
-    '<p class="hint">Footprint contacts are checked on this page: the robot box at each waypoint and along straight legs between them, against Goals, the Autonomous Line and the wall. Each Drop may touch its own Goal. The hand path is not checked.</p></div></details></div>';
+    '</ul><p class="hint">Heading 0 is up, clockwise is positive. A number on a Goal is how many Pins go on it.</p>' +
+    '<p class="hint">Contacts: the robot box along straight legs, against Goals, the Autonomous Line and the wall. Not measured on the robot.</p></div></details></div>';
 }
 
 function stepDetailHtml(model, state, sel, i) {
@@ -2770,7 +2786,7 @@ function pushPanel(sel) {
   if (!pd.rows.length) return h + '<p class="hint">No push marks in this session.</p>';
   if (!pd.hasSamples) return h + '<p class="hint">' + pd.rows.length + ' push mark' + (pd.rows.length === 1 ? '' : 's') + ' found, but this session has no samples, so no distances are shown.</p>';
   const mx = pd.max || 1;
-  h += '<p class="hint" style="margin-bottom:8px">Straight-line distance from the first sample (the start pose) to each push mark. This assumes the robot was dragged back to the start each time. The pass or fail verdict comes from the laptop tool.</p>';
+  h += '<p class="hint" style="margin-bottom:8px">Straight line from the start to each push. The robot has to be back at the start each time.</p>';
   h += pd.rows.map((r) => '<div class="pinrow"><span>Push ' + r.n + '</span><span>' + fmt(r.dist, 2) + ' in</span></div>' + (r.dist !== null ? '<span class="minibar" style="width:' + Math.max(2, (r.dist / mx) * 100).toFixed(1) + '%"></span>' : '')).join('');
   h += '<dl class="kv" style="margin-top:10px"><dt>Mean</dt><dd>' + fmt(pd.mean, 2) + ' in</dd><dt>Spread</dt><dd>' + (pd.spread !== null ? fmt(pd.spread, 2) + ' in (max minus min)' : 'needs 2 or more pushes') + '</dd></dl>';
   return h;
@@ -2792,11 +2808,11 @@ function renderInspector(model, state, sel) {
     h += '</dl></div>';
     h += '<div class="sect"><h3>Pins per Goal</h3>' + (pins.length ? pins.map((g) => '<div class="pinrow"><span>' + esc(shortName(g)) + '</span><b class="num">' + r.checks.pins[g] + '</b></div>').join('') : '<p class="hint">Not in this route\'s checks.</p>') + '</div>';
     h += '<div class="sect"><h3>Footprint contacts</h3>' + (cl.length ? '<ul class="contactlist">' + cl.map((c) => '<li class="' + (c.severity === 'bad' ? 'bad' : 'warn') + '">Step ' + c.step + ': ' + esc(c.text) + '</li>').join('') + '</ul>' : '<p class="hint">None found.</p>') + '</div>';
-    h += '<div class="sect"><p class="hint">Click or tap a step number or table row. Left and right arrows move a step. Space plays the selected session.</p></div>';
+    h += '<div class="sect"><p class="hint">Tap a step number or a row. Arrow keys step, Space plays.</p></div>';
     p.push('<div class="panel pad">' + h + '</div>');
   } else {
     const s = sel.session;
-    p.push('<div class="panel pad">' + (s ? '<h3>' + esc(sessionLabel(s)) + '</h3><dl class="kv"><dt>Recorded</dt><dd>' + esc(when2(s)) + '</dd><dt>Samples</dt><dd class="num">' + s.samples.length + '</dd><dt>Marks</dt><dd class="num">' + s.marks.length + '</dd><dt>Length</dt><dd class="num">' + (isHand(s) ? handLength(s) : fmt(s.duration, 1) + ' s') + '</dd><dt>Source</dt><dd class="id">' + esc(s.id) + '</dd></dl>' : '<h3>Nothing selected</h3><p class="hint">Pick a session to draw it on the field.</p>') + '</div>');
+    p.push('<div class="panel pad">' + (s ? '<h3>' + esc(sessionLabel(s)) + '</h3><dl class="kv"><dt>Recorded</dt><dd>' + esc(when2(s)) + '</dd><dt>Samples</dt><dd class="num">' + s.samples.length + '</dd><dt>Marks</dt><dd class="num">' + s.marks.length + '</dd><dt>Length</dt><dd class="num">' + (isHand(s) ? handLength(s) : fmt(s.duration, 1) + ' s') + '</dd><dt>Source</dt><dd class="id">' + esc(s.id) + '</dd></dl>' : '<h3>Nothing selected</h3><p class="hint">Pick a recording to see it here.</p>') + '</div>');
   }
   p.push(renderLegend(state, sel));
   return p.join('');
@@ -2815,10 +2831,10 @@ function ratingCell(r) {
 function renderSteps(model, state, sel, cur) {
   const route = sel.route, rows = sel.rows;
   if (sel.frame === 'local') {
-    return '<div class="empty"><b>Push test selected</b>Per-step tables belong to routes. Pick a route or a run to see one. The push distances are in the panel beside the plot.</div>';
+    return '<div class="empty"><b>Push test selected</b>Pick a route or a run to see its steps.</div>';
   }
   if (!route && !rows) {
-    return sel.session ? '<div class="empty"><b>No route to tabulate</b>These sessions have no cleaned route here. Routes come from the laptop tool.</div>' : '';
+    return sel.session ? '<div class="empty"><b>No route to tabulate</b>No route for these recordings.</div>' : '';
   }
   const run = !!sel.runSession;
   let head = '<header><h2>' + (route ? 'Route ' + esc(route.slot) + ' steps' : 'Run events') + '</h2>';
@@ -2831,7 +2847,7 @@ function renderSteps(model, state, sel, cur) {
       (sel.runSession.unitGuessed ? ' <span class="muted">Times read as ' + sel.runSession.unit + ' (guessed).</span>' : '') + '</span>' +
       '<span class="muted">Good under ' + LIMITS.goodIn + ' in, warn under ' + LIMITS.warnIn + ' in, bad above. Heading: under ' + LIMITS.goodDeg + ' / ' + LIMITS.warnDeg + ' deg.</span>';
   } else {
-    head += '<span class="muted">Pick a run to add actual pose and miss columns.</span>';
+    head += '<span class="muted">Pick a run to compare.</span>';
   }
   head += '</header>';
   const cols = ['<th class="n">#</th>', '<th>Step</th>', '<th class="n' + (run ? ' opt' : '') + '">Target x, y (in)</th>', '<th class="n' + (run ? ' opt' : '') + '">Heading (deg)</th>', '<th class="n opt">Lift (deg)</th>'];
@@ -2888,13 +2904,13 @@ function renderTicks(sel) {
 
 function playInfoText(sel, t) {
   const s = sel.scrub;
-  if (!s) return sel.frame === 'local' ? 'This push test has no samples, so there is nothing to play.' : sel.sim ? 'The predicted route is turned off in Layers.' : 'Pick a run or taught session to play it back.';
+  if (!s) return sel.frame === 'local' ? 'This push test has no samples, so there is nothing to play.' : sel.sim ? 'The predicted route is off in Layers.' : 'Pick a run to play it.';
   const e = activeEvent(s, t);
   // A partner has no use for our step numbers ("step -1 (Opening)"), and the legend above already says what the line is.
   // (No document when map_check.mjs runs this code on its own.)
   const root = typeof document === 'undefined' ? null : document.documentElement.classList;
   if (s.kind === 'sim' && root && root.contains('embed') && root.contains('partner')) return '';
-  if (s.kind === 'sim') return e ? 'Predicted: ' + (e.step !== null ? 'step ' + e.step : 'a step') + ' (' + (KIND_LABEL[e.type] || e.type || 'step') + ') done at ' + fmt(e.t, 2) + ' s.' : 'Predicted route. No step done yet at this time.';
+  if (s.kind === 'sim') return e && e.step !== null && e.step >= 0 && KIND_LABEL[e.type] ? 'Step ' + e.step + ' (' + KIND_LABEL[e.type] + ') done at ' + fmt(e.t, 2) + ' s.' : 'Predicted route.';
   const rows = s === sel.runSession ? sel.rows : null;
   if (rows && e) {
     const r = rows.find((x) => x.reached && x.t === e.t && (e.step === null ? true : x.idx === e.step));
@@ -2902,7 +2918,7 @@ function playInfoText(sel, t) {
   }
   const mk = s.marks.filter((m) => m.t <= t + 1e-9);
   if (!rows && mk.length) { const m = mk[mk.length - 1]; return 'Last mark: ' + (KIND_LABEL[m.kind] || m.kind) + (s.axis === 'travel' ? ' after ' + fmtIn(m.d, s.inches) + ' in.' : ' at ' + fmt(m.t, 2) + ' s.'); }
-  return s.axis === 'travel' ? 'No mark yet at this point.' : 'No step result yet at this time.';
+  return s.axis === 'travel' ? 'No mark yet at this point.' : 'No step done yet.';
 }
 function currentStepAt(sel, t) {
   if (!sel.runSession || sel.scrub !== sel.runSession) return null;
@@ -2916,7 +2932,7 @@ function renderEmpty(model, state) {
   // Drawing needs only the field, so a build with no prediction can still propose a plan.
   const draw = state && state.canDraw ? '<p><button type="button" class="drawbtn" data-key="draw" data-opendraw="1">' + (state.draft ? 'Continue plan' : 'Draw a plan') + '</button></p>' : '';
   if (state && state.partner) return '<p>' + esc(PARTNER_NONE) + '</p>';
-  return '<h2>No prediction for this build yet</h2><p>Get the latest build, then Refresh.</p><p class="standalone-only">The laptop tool builds this page from your data.</p>' + (model.note ? '<p class="notel">' + esc(model.note) + '</p>' : '') + draw;
+  return '<h2>No prediction for this build yet</h2><p>Get the latest build.</p><p class="standalone-only">The laptop tool builds this page from your data.</p>' + (model.note ? '<p class="notel">' + esc(model.note.replace(/^Showing the newest (\d+) recordings\. \d+ older ones are not on the map\.$/, 'Newest $1 recordings.')) + '</p>' : '') + draw;
 }
 
 // state.draw ({ lines, stroke }) is set while the draw tool is open; then the map layers come from the draw view and the rest of the page is left as it was.
@@ -3327,7 +3343,7 @@ const AP = { LIMITS, wrap180, headingMiss, missIn, rate, rateIn, rateDeg, normal
     const bad = validatePlan(body);
     if (bad) { setMsg(bad, 'warn'); paintDraw(); return; }
     const id = newId();
-    if (!postPlan(id, body)) { setMsg('This page has no app to send the plan to. Your drawing is still here.', 'warn'); paintDraw(); return; }
+    if (!postPlan(id, body)) { setMsg('It can not be sent from here. Your drawing is still here.', 'warn'); paintDraw(); return; }
     plan.sending = true; plan.sendId = id; plan.msg = null; closePicker();
     clearTimeout(plan.timer);
     plan.timer = setTimeout(() => {

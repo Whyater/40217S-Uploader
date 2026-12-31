@@ -148,28 +148,27 @@ export function buildLabel(tag) {
   return m ? `Build ${m[1]}` : String(tag || '');
 }
 
-// What the tab says about a result: a one-line summary and any notices.
+// What the tab says about a result: only what is wrong.
 //   { detail, notices: [{ kind, text }] }
 // 'cached' is the saved download shown while a new one is on its way.
 export function describe(result, tag, locale) {
-  const label = buildLabel(tag) || 'Latest build';
   const when = whenText(result.fetched, locale);
   switch (result.status) {
     case 'cached':
-      return { detail: `${label}, saved ${when}`, notices: [] };
+      return { detail: '', notices: [] };
     case 'fresh':
-      return { detail: `${label}, updated ${when}`, notices: [] };
+      return { detail: '', notices: [] };
     case 'offline': {
       const text = result.reason === 'server'
-        ? `Couldn't reach the map service. Showing data from ${when}`
-        : `Offline, showing data from ${when}`;
-      return { detail: label, notices: [{ kind: 'warn', text }] };
+        ? `Couldn't reach the server. This map is from ${when}`
+        : `Offline. This map is from ${when}`;
+      return { detail: '', notices: [{ kind: 'warn', text }] };
     }
     case 'offline-empty': {
       const text = result.reason === 'server'
-        ? "Couldn't reach the map service, and nothing is saved on this device yet."
-        : 'Offline, and nothing is saved on this device yet.';
-      return { detail: label, notices: [{ kind: 'warn', text }] };
+        ? "Couldn't reach the server, and no map is saved here yet."
+        : 'Offline, and no map is saved here yet.';
+      return { detail: '', notices: [{ kind: 'warn', text }] };
     }
     case 'unauthorized':
       return { detail: '', notices: [{ kind: 'bad', text: 'You were signed out. Sign in again to see the map.' }] };

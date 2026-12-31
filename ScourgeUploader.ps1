@@ -4453,7 +4453,9 @@ function Show-RobotBanner {
             $G.SetClip($path)
             $h = [int]($r.Height * 1.36)
             $w = [int]($h * $img.Width / $img.Height)
-            $x = $r.Right - $w
+            # A long name pushes its picture a little to the right, so the two never touch.
+            $nameW = [System.Windows.Forms.TextRenderer]::MeasureText($G, $Button.Text, $script:Fonts.Strong, (New-Object System.Drawing.Size(1000, 1000)), [System.Windows.Forms.TextFormatFlags]::NoPadding).Width
+            $x = [math]::Max(($r.Right - $w), [int]((Px 14) + $nameW + (Px 6) - 0.3 * $w))
             $y = [int](($r.Height * 0.5) - ($h * 0.43))
             $dim = 0.64
             if ($on) { $dim = 1.0 }
@@ -6266,11 +6268,11 @@ function Set-HeaderRoom {
     foreach ($l in @($script:Ui.HeaderTitle, $script:Ui.HeaderSub)) { $l.Width = [math]::Max((Px 40), ($Left - $l.Left - (Px 4))) }
 }
 
-# The three robot buttons, joined edge to edge at the right end of the Robot code heading, the same size
-# as the view buttons. Returns their width.
+# The three robot buttons, joined edge to edge at the right end of the Robot code heading, as tall as the view
+# buttons and wide enough for the longest name in bold. Returns their width.
 function Set-RobotButtonBounds {
     param([int]$W, [int]$M, [int]$Y)
-    $segW = Px 82
+    $segW = Px 96
     $btns = $script:Ui.RobotButtons
     $total = $btns.Count * $segW - ($btns.Count - 1)
     for ($i = 0; $i -lt $btns.Count; $i++) { $btns[$i].SetBounds(($W - $M - $total + $i * ($segW - 1)), $Y, $segW, (Px 30)) }
@@ -13483,6 +13485,7 @@ if ($SelfTest) {
                 & $expectR (($rbs[1].Left -eq ($rbs[0].Right - 1)) -and ($rbs[2].Left -eq ($rbs[1].Right - 1)) -and ($rbs[0].Height -eq $ui.SegUpload.Height)) ('at ' + $sc + 'x the robot buttons should be joined and as tall as the view buttons')
                 & $expectR (($ui.PracticeButton.Right -eq $ui.UploadButton.Right) -and (($ui.PracticeButton.Left - $ui.SegMap.Right) -eq (Px 6)) -and ($ui.PracticeButton.Top -eq $ui.SegMap.Top) -and ($ui.PracticeButton.Height -eq $ui.SegMap.Height)) ('plain' + ' at ' + $sc + 'x: Practice should stand right of Route Map, at the end of the header')
                 foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $mid = New-Object System.Drawing.Point(($pbn.Left + [int]($pbn.Width / 2)), ($pbn.Top + [int]($pbn.Height / 2))); & $expectR ([object]::ReferenceEquals($ui.Header.GetChildAtPoint($mid), $pbn)) ('plain' + ' at ' + $sc + 'x: something lies over the ' + $pbn.Text + ' button') }
+                foreach ($rb in $rbs) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($rb.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR (($need + (Px 12)) -le $rb.Width) ('at ' + $sc + 'x ' + $rb.Text + ' in bold needs ' + $need + ' of ' + $rb.Width) }
                 $titleW = [System.Windows.Forms.TextRenderer]::MeasureText($ui.HeaderTitle.Text, $script:Fonts.Title).Width * $sc / $savedScaleB
                 & $expectR (($ui.HeaderTitle.Left + $titleW + (Px 4)) -le $ui.SegUpload.Left) ('plain' + ' at ' + $sc + 'x: the title runs into the Upload button')
                 foreach ($pbn in @($ui.SegUpload, $ui.SegMap, $ui.PracticeButton)) { $need = [System.Windows.Forms.TextRenderer]::MeasureText($pbn.Text, $script:Fonts.Strong).Width * $sc / $savedScaleB; & $expectR (($need + (Px 12)) -le $pbn.Width) ('plain' + ' at ' + $sc + 'x: the words on ' + $pbn.Text + ' need ' + $need + ' of ' + $pbn.Width) }

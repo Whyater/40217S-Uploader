@@ -41,12 +41,12 @@ const day = (updated) => {
 
 export function noteFor(state, updated = null) {
   switch (state) {
-    case 'open': return `${day(updated) ? `Simulator from ${day(updated)}. ` : ''}Your runs are saved in this browser only.`;
-    case 'busy': return 'The uploader is working with the robot. The simulator opens when that is done.';
-    case 'none': return "The simulator isn't on the server yet.";
-    case 'offline': return "No internet, and this device hasn't opened the simulator before. Open it once with internet, then it works offline too.";
-    case 'error': return "The simulator didn't open. Try again.";
-    default: return 'Opening the simulator…';
+    case 'open': return `${day(updated) ? `From ${day(updated)}. ` : ''}Your runs stay in this browser.`;
+    case 'busy': return 'The game opens when the robot is done.';
+    case 'none': return "No game here yet.";
+    case 'offline': return "Open it once with internet, then it works offline too.";
+    case 'error': return "The game didn't open.";
+    default: return 'Opening the game…';
   }
 }
 

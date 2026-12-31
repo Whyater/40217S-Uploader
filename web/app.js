@@ -19,7 +19,7 @@ const el = {
   buildTitle: $('build-title'), buildDetail: $('build-detail'),
   newer: $('newer'), newerText: $('newer-text'),
   getLatest: $('get-latest'),
-  pick: $('build-pick'), keepBtn: $('keep-btn'), keepMenu: $('keep-menu'),
+  pick: $('build-pick'),
   keepAdd: $('keep-add'), keepRename: $('keep-rename'), keepRemove: $('keep-remove'),
   catalogMsg: $('catalog-msg'), catalogMsgText: $('catalog-msg-text'), catalogRetry: $('catalog-retry'),
   slots: $('slots'),
@@ -89,7 +89,7 @@ function buildSummary(rel) {
   const parts = [];
   if (!title) title = String(rel.title || '').trim() || `Build ${tag}`;
   else if (!isCI) parts.push(`Build ${tag}`);
-  if (sha) parts.push(`commit ${sha}`);
+  if (sha && !isCI) parts.push(`commit ${sha}`);
   let detail = parts.join(', ');
   detail = detail.charAt(0).toUpperCase() + detail.slice(1);
   const when = fmtTime(rel.built_at);
@@ -159,14 +159,15 @@ function setStatus(kind, text) {
 function setConn(state) {
   S.conn = state;
   const map = {
-    idle: ['idle', 'Brain connects when you upload'],
+    idle: ['idle', ''],
     checking: ['idle', 'Checking for a brain…'],
     connected: ['good', 'Brain connected'],
-    unavailable: ['idle', 'Connection status unavailable'],
+    unavailable: ['idle', ''], // the line on top says why
   };
   const [kind, text] = map[state] || map.idle;
   el.conn.dataset.kind = kind;
   el.connText.textContent = text;
+  el.conn.hidden = !text; // nothing to say until there is a brain
 }
 
 // "Oct 24, 2026 6:58 PM", local time, like the Mac app.
@@ -186,8 +187,8 @@ const goTap = () => (tap() === 'tap' ? 'Tap' : 'Click');
 function idleStatus() {
   if (!supported()) return ['bad', "This browser can't connect to the brain. Open this page in Chrome on Android, or Chrome or Edge on a computer."];
   if (S.downloading) return ['work', 'Downloading robot code…'];
-  if (!S.build && S.none) return ['idle', nothingPublished(S.robot)];
-  if (!S.build) return ['idle', `${goTap()} Get Latest to download a build first.`];
+  if (!S.build && S.none) return ['idle', 'Nothing to upload yet.'];
+  if (!S.build) return ['idle', `${goTap()} Get Latest.`];
   return ['idle', idleUploadText(S.build, buildLabel())];
 }
 
@@ -201,8 +202,15 @@ function renderSlots() {
     n.textContent = `Slot ${m.slot}`;
     const what = document.createElement('span');
     what.className = 'slot-what';
-    what.textContent = [m.label, !S.build || m.present ? m.name : 'Not in this build'].filter(Boolean).join(', ');
+    what.textContent = !S.build || m.present ? m.name : 'Not in this build';
     li.append(n, what);
+    // What it is for, unless its name says so already.
+    if (m.label && (!m.name.includes(m.label) || (S.build && !m.present))) {
+      const kind = document.createElement('span');
+      kind.className = 'slot-kind';
+      kind.textContent = m.label;
+      li.append(kind);
+    }
     return li;
   }));
 }
@@ -253,8 +261,7 @@ function renderKeepMenu() {
   el.keepRename.hidden = !isKept;
   el.keepRemove.hidden = !isKept;
   // An unreadable kept list still allows Keep: saving backs the old list up as kept.bak and starts over.
-  el.keepBtn.disabled = !tag || S.busy || S.downloading;
-  if (el.keepBtn.disabled) closeKeepMenu();
+  for (const b of [el.keepAdd, el.keepRename, el.keepRemove]) b.disabled = !tag || S.busy || S.downloading;
 }
 
 // Off while something is going to or coming from the brain. A download may run: it is filed under its own robot.
@@ -287,13 +294,11 @@ function render() {
     el.buildTitle.hidden = true;
     el.buildDetail.hidden = true;
   } else {
-    el.buildTitle.hidden = false;
-    el.buildTitle.textContent = 'No build downloaded yet';
-    el.buildDetail.textContent = `${goTap()} Get Latest to download it.`;
-    el.buildDetail.hidden = false;
+    el.buildTitle.hidden = true; // the list and the status line say it
+    el.buildDetail.hidden = true;
   }
   el.newer.hidden = !S.newerTag;
-  if (S.newerTag) el.newerText.textContent = `${buildTitle(S.newerTag, keptName(S.newerTag))} is available. ${goTap()} Get Latest to download it.`;
+  if (S.newerTag) el.newerText.textContent = `${buildTitle(S.newerTag, keptName(S.newerTag))} is out. ${goTap()} Get Latest.`;
   el.catalogMsg.hidden = !S.catalogError;
   el.catalogMsgText.textContent = S.catalogError;
   el.getLatest.disabled = busy;
@@ -318,7 +323,7 @@ function render() {
   el.recSend.disabled = rules.send;
   const noTester = !testerOk();
   el.testerNote.hidden = !noTester;
-  el.testerNote.textContent = `The Scourge Tester is not in this build. ${goTap()} Get Latest or pick a newer build.`;
+  el.testerNote.textContent = `This build has no tester. Pick a newer one.`;
 
   // Status + button
   if (!S.busy) {
@@ -371,7 +376,6 @@ async function pickRobot(robot) {
   if (robotLocked() || robot === S.robot) return;
   S.robot = robot;
   Object.assign(S, { build: null, newestTag: null, newerTag: null, none: false, result: null, catalogError: '' });
-  closeKeepMenu();
   render();
   try { await setRobot(robot); } catch (e) { log(`Could not remember the robot: ${e.message || e}`, 'error'); }
   log(`Robot: ${robot}`);
@@ -477,14 +481,14 @@ async function checkForNew({ download = false, auto = true } = {}) {
       log(unreachableText(robot, !!S.build), 'error');
     } else if (r.offline && r.error) {
       // Online but something (often public Wi-Fi sign-in) answered instead of the server.
-      S.result = { kind: 'warn', text: S.build ? `${r.error} You can still upload the build you already have.` : r.error };
+      S.result = { kind: 'warn', text: S.build ? `${r.error} You can still upload this build.` : r.error };
       log(`Update check failed: ${r.error}`, 'error');
     } else if (r.offline) {
       S.offline = true;
       renderNet();
       S.result = S.build
-        ? { kind: 'idle', text: 'No internet connection. You can still upload the build you already have.' }
-        : { kind: 'bad', text: `No internet connection. Connect to Wi-Fi, then ${tap()} Get Latest.` };
+        ? { kind: 'idle', text: 'No internet. You can still upload this build.' }
+        : { kind: 'bad', text: `No internet. Connect, then ${tap()} Get Latest.` };
       log('Offline, skipped update check');
     } else {
       S.newestTag = (r.release && r.release.tag) || null;
@@ -507,7 +511,7 @@ async function checkForNew({ download = false, auto = true } = {}) {
   } catch (e) {
     if (S.robot !== robot) return;
     const msg = (e && e.message) || 'Could not check for new code.';
-    S.result = { kind: 'warn', text: S.build ? `${msg} You can still upload the build you already have.` : msg };
+    S.result = { kind: 'warn', text: S.build ? `${msg} You can still upload this build.` : msg };
     log(`Update check failed: ${msg}`, 'error');
   }
   render();
@@ -589,22 +593,7 @@ function fmtDay(s) {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function closeKeepMenu() {
-  el.keepMenu.hidden = true;
-  el.keepBtn.setAttribute('aria-expanded', 'false');
-}
-el.keepBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const open = el.keepMenu.hidden;
-  el.keepMenu.hidden = !open;
-  el.keepBtn.setAttribute('aria-expanded', String(open));
-  if (open) (el.keepMenu.querySelector('.menu-item:not([hidden])') || el.keepBtn).focus();
-});
-document.addEventListener('click', (e) => { if (!el.keepMenu.contains(e.target)) closeKeepMenu(); });
-el.keepMenu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeKeepMenu(); el.keepBtn.focus(); } });
-
 function openKeepDialog(mode) {
-  closeKeepMenu();
   if (!S.build) return;
   S.keepMode = mode;
   const tag = S.build.release.tag;
@@ -620,7 +609,7 @@ function openKeepDialog(mode) {
 function paintKeepPreview() {
   const v = validateKeepName(el.keepName.value);
   const tag = S.build ? S.build.release.tag : '';
-  el.keepPreview.textContent = v.ok ? `Shown as "${buildTitle(tag, v.value)}"` : 'Shown as the name you enter, then the build.';
+  el.keepPreview.textContent = v.ok ? `Shown as "${buildTitle(tag, v.value)}"` : '';
 }
 el.keepName.addEventListener('input', () => { el.keepError.hidden = true; paintKeepPreview(); });
 el.keepAdd.addEventListener('click', () => openKeepDialog('add'));
@@ -643,7 +632,6 @@ el.keepForm.addEventListener('submit', async (e) => {
   render();
 });
 el.keepRemove.addEventListener('click', async () => {
-  closeKeepMenu();
   if (!S.build) return;
   try {
     S.kept = await removeKept(S.build.release.tag);
@@ -912,7 +900,7 @@ async function onTester() {
     const lost = erasedSlots(erased).filter((n) => n !== TESTER.slot);
     S.result = lost.length
       ? { kind: 'warn', text: `Uploaded Scourge Tester to slot ${TESTER.slot}. ${lostText(lost)}` }
-      : { kind: 'good', text: `Uploaded Scourge Tester to slot ${TESTER.slot}. Run it from the brain screen.` };
+      : { kind: 'good', text: `Uploaded Scourge Tester to slot ${TESTER.slot}.` };
   });
 }
 el.putTester.addEventListener('click', onTester);
@@ -980,8 +968,8 @@ window.addEventListener('offline', () => {
   renderNet();
   if (!S.busy && !S.downloading) {
     S.result = S.build
-      ? { kind: 'idle', text: 'No internet connection. You can still upload the build you already have.' }
-      : { kind: 'bad', text: `No internet connection. Connect to Wi-Fi, then ${tap()} Get Latest.` };
+      ? { kind: 'idle', text: 'No internet. You can still upload this build.' }
+      : { kind: 'bad', text: `No internet. Connect, then ${tap()} Get Latest.` };
     render();
   }
 });

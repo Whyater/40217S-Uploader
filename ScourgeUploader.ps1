@@ -125,7 +125,7 @@ $script:Robot = 'Meteor'
 # $false brings back the way it was: "Upload to robot", and no question.
 $script:BrainCheck = @{ Meteor = $true; Chronos = $true; Supernova = $true }
 $script:BrainReadSec = 30
-$script:UploaderVersion = '2.18.0'
+$script:UploaderVersion = '2.19.0'
 $script:UploaderScriptPath = $PSCommandPath
 # Builds stay on this computer, each in builds\<tag>: the newest, the last three full builds, and
 # the ones someone kept (kept.json). selected.json says which one the window shows and uploads. That
@@ -670,7 +670,7 @@ $SharedCode = {
             return @{ Ok = $false; Kind = 'Timeout'; Message = 'The upload took too long and was stopped. Unplug the cable, plug it back in, and try again.'; Detail = '' }
         }
         if (($out -match 'Finished uploading') -and ($Run.ExitCode -eq 0)) {
-            return @{ Ok = $true; Kind = 'Success'; Message = ('Uploaded to slot ' + $Slot + '. Run it from the brain screen.'); Detail = '' }
+            return @{ Ok = $true; Kind = 'Success'; Message = ('Uploaded to slot ' + $Slot + '.'); Detail = '' }
         }
         if ($out -match 'Multiple .* were found') {
             return @{ Ok = $false; Kind = 'Multiple'; Message = 'More than one VEX device is plugged in. Unplug everything except the brain, then try again.'; Detail = '' }
@@ -1265,14 +1265,14 @@ $SharedCode = {
     # A program of a robot the team no longer has counts in every slot, and there is no going on from it: Go is ''.
     function Get-BrainQuestion {
         param([bool]$Read, $Programs, [string]$Robot)
-        $look = ' Look at the robot in front of you before you go on.'
+        $look = ' Look at the robot in front of you.'
         $yes = 'Yes, this is ' + $Robot
         if (-not $Read) {
             if (@($Programs | Where-Object { $_ }).Count -gt 0) {
                 $seen = Get-BrainQuestion -Read $true -Programs $Programs -Robot $Robot
                 if (($null -ne $seen) -and (@('other', 'old') -contains $seen.Kind)) { return $seen }
             }
-            return @{ Kind = 'unread'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ("The app couldn't read what is on this Brain, so it can't tell which robot it is on." + $look); Go = $yes }
+            return @{ Kind = 'unread'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ("The app couldn't read this Brain." + $look); Go = $yes }
         }
         $fills = @{ Meteor = @(1, 2, 3, 4, 8); Chronos = @(1, 2); Supernova = @(1, 2) }[$Robot]
         $naming = @($Programs | Where-Object { $_ -and (Get-RobotInProgram $_.Name) } | Sort-Object { [int]$_.Slot })
@@ -1281,13 +1281,13 @@ $SharedCode = {
             if (@(Get-OldRobotNames) -cnotcontains $own) { continue }
             return @{
                 Kind = 'old'; Robot = $own; Title = ('This Brain still has ' + $own + ' on it'); Go = ''
-                Text = ('Slot ' + $p.Slot + ' has "' + $p.Name + '" on it. ' + $own + ' is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, tap Settings on its screen, then Delete programs. That removes every program on it.')
+                Text = ('Slot ' + $p.Slot + ' has "' + $p.Name + '" on it. ' + $own + ' is an old robot, so nothing was uploaded. To use this Brain again, tap Settings on its screen, then Delete programs. That removes every program on it.')
             }
         }
         $counted = @($naming | Where-Object { $fills -contains [int]$_.Slot })
         if ($counted.Count -eq 0) { $counted = $naming }
         if ($counted.Count -eq 0) {
-            return @{ Kind = 'new'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ('Nothing on this Brain says which robot it is on. That is normal for a new or cleared Brain, and the app asks only until ' + $Robot + "'s programs are on it." + $look); Go = $yes }
+            return @{ Kind = 'new'; Robot = ''; Title = ('Is this ' + $Robot + '?'); Text = ('Nothing on this Brain says whose it is. That is normal for a new or cleared one.' + $look); Go = $yes }
         }
         $wrong = $null
         foreach ($p in $counted) { if ((Get-RobotInProgram $p.Name) -cne $Robot) { $wrong = $p; break } }
@@ -1295,7 +1295,7 @@ $SharedCode = {
         $own = Get-RobotInProgram $wrong.Name
         return @{
             Kind = 'other'; Robot = $own; Title = ('This looks like ' + $own + ', not ' + $Robot)
-            Text = ('Slot ' + $wrong.Slot + ' of this Brain has "' + $wrong.Name + '" on it. ' + $Robot + "'s programs drive the wrong motors on " + $own + '.' + $look)
+            Text = ('Slot ' + $wrong.Slot + ' has "' + $wrong.Name + '" on it. ' + $Robot + "'s programs drive the wrong motors on " + $own + '.' + $look)
             Go = ('Put ' + $Robot + ' on it anyway')
         }
     }
@@ -1303,7 +1303,7 @@ $SharedCode = {
     function Get-NotUploadedText {
         param($Question, [string]$Robot)
         if ($Question.Kind -eq 'other') { return ('Nothing was uploaded. This Brain looks like ' + $Question.Robot + "'s, and " + $Robot + ' is picked.') }
-        if ($Question.Kind -eq 'old') { return ('Nothing was uploaded. This Brain still has ' + $Question.Robot + ' on it, an old robot.') }
+        if ($Question.Kind -eq 'old') { return ('Nothing was uploaded. This Brain still has ' + $Question.Robot + ' on it.') }
         return 'Nothing was uploaded. Pick the robot this Brain is on, then upload again.'
     }
 
@@ -1394,7 +1394,7 @@ look()
 
     function Get-NothingPublishedText {
         param([string]$Robot)
-        return ('No ' + $Robot + ' build is published yet, so there is nothing to upload.')
+        return ('No ' + $Robot + ' build yet.')
     }
 
     # The list came, but without this robot's builds, because the place they are in did not answer. $Have: one is here.
@@ -1409,7 +1409,7 @@ look()
     function Get-MapRobotNote {
         param([string]$Robot)
         if ($Robot -ceq 'Meteor') { return '' }
-        return ("These routes are Meteor's. " + $Robot + ' has none here yet.')
+        return "These are Meteor's routes."
     }
 
     # The published builds in a /builds answer: @{ Tag; BuiltAt (when it was published); Robot; Name (its
@@ -3770,7 +3770,7 @@ function Get-BrainMovedText {
     param($Now, [string]$Robot, [int[]]$Done, [int[]]$Left)
     $why = "The app couldn't read this Brain again."
     if ($Now.Kind -eq 'other') { $why = 'This Brain looks like ' + $Now.Robot + "'s, and " + $Robot + ' is picked.' }
-    elseif ($Now.Kind -eq 'old') { $why = 'This Brain still has ' + $Now.Robot + ' on it, an old robot.' }
+    elseif ($Now.Kind -eq 'old') { $why = 'This Brain still has ' + $Now.Robot + ' on it.' }
     elseif ($Now.Kind -eq 'new') { $why = 'This is not the Brain the app looked at before.' }
     return ((Get-BrainDoneText $Done $Left) + ' ' + $why + ' Check which robot is plugged in, then upload again.')
 }
@@ -3825,7 +3825,7 @@ function Get-UploadFailureText {
 
 function Get-UploadSuccessText {
     param([string]$Build, [int[]]$Done, [string[]]$Skipped, [bool]$RemovedLibraries = $false)
-    $t = 'Uploaded ' + $Build + ' to ' + (Format-SlotList $Done) + '. Run them from the brain screen.'
+    $t = 'Uploaded ' + $Build + ' to ' + (Format-SlotList $Done) + '.'
     $sk = @($Skipped | Where-Object { $_ })
     if ($sk.Count -gt 0) { $t += ' ' + ($sk -join ' ') }
     if ($RemovedLibraries) { $t += ' PROS removed old libraries (and programs that used them) to make room.' }
@@ -6326,7 +6326,7 @@ function Update-UploadButton {
 function Get-PickStatusText {
     if (Test-HaveCode) { return ('Using ' + (Get-BuildDisplayName $script:SelectedTag) + '. Ready to upload.') }
     if ($script:NoBuilds) { return (Get-NothingPublishedText $script:Robot) }
-    return 'Click Get latest code to download a build first.'
+    return 'Click Get latest code.'
 }
 
 # Switches the Upload view to another robot and to that robot's own picked build. Downloads nothing.
@@ -9144,7 +9144,7 @@ function Update-BuildInfo {
             $ui.BuildMeta.Text = ''
         } else {
             $ui.BuildTitle.Text = 'No robot code downloaded yet'
-            $ui.BuildMeta.Text = 'Click Get latest code to download it.'
+            $ui.BuildMeta.Text = 'Click Get latest code.'
         }
     } else {
         $script:InstalledTag = [string]$b.tag
@@ -9165,7 +9165,7 @@ function Update-BuildInfo {
             if ($sha.Length -gt 7) { $sha = $sha.Substring(0, 7) }
         }
         $meta = ''
-        if ($sha) { $meta = 'Commit ' + $sha }
+        if ($sha -and (-not $isCiBuildTag)) { $meta = 'Commit ' + $sha }
         if (-not $isCiBuildTag) {
             if ($meta) { $meta += "`n" }
             $meta += 'Build ' + $tag
@@ -9174,7 +9174,7 @@ function Update-BuildInfo {
         $stamp = [string]$b.built_at
         if (-not $stamp) { $stamp = [string]$b.published_at }
         $when = Format-BuildDate $stamp
-        if ($when) { $meta += "`n" + 'Built ' + $when }
+        if ($when) { if ($meta) { $meta += "`n" }; $meta += 'Built ' + $when }
         $ui.BuildMeta.Text = $meta
     }
     # The Route Map keeps to Meteor's own pick when the build shown here is not that.
@@ -9189,7 +9189,7 @@ function Update-Notice {
     $messages = New-Object System.Collections.Generic.List[string]
     if ($script:UploaderUpdateReady) { [void]$messages.Add('A newer uploader is ready. Click Get latest code to update.') }
     # A newer build that is already on this computer needs no nudge, even if an older one is picked.
-    if ($script:LatestTag -and ($script:StoredTags -notcontains $script:LatestTag) -and $script:InstalledTag) { [void]$messages.Add('Newer code is available (' + $script:LatestTag + '). Click Get latest code to download it.') }
+    if ($script:LatestTag -and ($script:StoredTags -notcontains $script:LatestTag) -and $script:InstalledTag) { [void]$messages.Add('Newer code is out (' + (Get-BuildDisplayName $script:LatestTag) + '). Click Get latest code.') }
     $show = $messages.Count -gt 0
     if ($show) { $script:Ui.Notice.Text = ($messages -join "`n") }
     $script:NoticeShown = $show
@@ -10050,7 +10050,7 @@ function Start-Download {
                     Set-Status 'No robot code published yet. Waiting for the next build, so try Get latest code again later.' 'info'
                 }
             }
-            'offline'    { Set-Status 'No internet connection. Connect to Wi-Fi and click Get latest code. You can still upload the code you already have.' 'error' }
+            'offline'    { Set-Status 'No internet. Connect, then click Get latest code. You can still upload the code you have.' 'error' }
             default      { Set-Status ('Could not download the code. ' + [string]$r.Error) 'error' }
         }
         if ($r.Error) { Add-LogText ('Download: ' + [string]$r.Error) }
@@ -10420,7 +10420,7 @@ function Start-TesterStep {
         param($r)
         Set-Busy $false
         $outcome = Get-UploadOutcome -Run $r -Slot 8
-        if ($outcome.Ok) { Set-Status 'Uploaded Scourge Tester to slot 8. Run it from the brain screen.' 'success' } else { Set-Status $outcome.Message 'error'; if ($outcome.Kind -eq 'Failed') { Set-DetailsVisible $true } }
+        if ($outcome.Ok) { Set-Status 'Uploaded Scourge Tester to slot 8.' 'success' } else { Set-Status $outcome.Message 'error'; if ($outcome.Kind -eq 'Failed') { Set-DetailsVisible $true } }
         Start-ConnectionCheck
     }
 }
@@ -12423,7 +12423,7 @@ if ($SelfTest) {
         & $expectR ((Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot 'Meteor') -ceq 'Build 877 is for Chronos, but Meteor is picked. Pick Chronos to upload it.') ('the stop read: ' + (Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot 'Meteor'))
         & $expectR ((Get-UploadStopText -Tag 'build-930-abc1234' -Notes 'Built from abc1234: Practice arm' -Robot 'Meteor') -ceq "Build 930 doesn't say which robot it is for, so it can't be uploaded.") 'a build that names no robot should be stopped with that reason'
         & $expectR (((Get-UploadStopText -Tag '' -Robot 'Meteor') -ne '') -and ((Get-UploadStopText -Tag 'build-877-eb0aff9' -Notes $c877n -Robot '') -ne '')) 'no build and no robot should both be stopped'
-        & $expectR ((Get-MapRobotNote 'Supernova') -ceq "These routes are Meteor's. Supernova has none here yet.") 'the Route Map line for Supernova'
+        & $expectR ((Get-MapRobotNote 'Supernova') -ceq "These are Meteor's routes.") 'the Route Map line for Supernova'
         & $expectR ((Get-MapRobotNote 'Meteor') -ceq '') 'the Route Map has no line for Meteor'
 
         # Real releases. Chronos 874 was published after 875 and 877, so numbers do not order Chronos.
@@ -13077,7 +13077,7 @@ if ($SelfTest) {
                     & $expectP ($ui.UploadButton.Text -ceq 'Upload to METEOR') ('the button should name the robot, got: ' + $ui.UploadButton.Text)
                     ${function:Show-BrainQuestion} = { param($Question) $script:Asked += (' ' + $Question.Kind); return $script:AskReply }
                     $tryBrain = { param($Reply, [bool]$Yes) $script:Asked = ''; $script:AskReply = $Yes; $script:BrainReply = $Reply; $r = & $runUpload { param($j, $n) & $okRun }; return ($r.Kinds + '|' + $script:Asked.Trim() + '|' + $r.Status + '|' + $r.Busy + '|' + ($null -eq $script:UploadRun) + '|' + $ui.UploadButton.Enabled) }
-                    $upOk = 'Uploaded Build 342 to slot 1. Run them*|False|True|True'
+                    $upOk = 'Uploaded Build 342 to slot 1.*|False|True|True'
                     $mine = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Scourge' }); Problem = '' }
                     $other = @{ Read = $true; Programs = @(@{ Slot = 1; Name = 'Supernova' }); Problem = '' }
                     $fresh = @{ Read = $true; Programs = @(); Problem = '' }
@@ -13090,7 +13090,7 @@ if ($SelfTest) {
                     & $expectP ($gotQ -like ('upload|other|' + $upOk)) ('a yes should go on: ' + $gotQ)
                     foreach ($oldName in @('Fireball', 'Fireball First Day')) {
                         $gotQ = & $tryBrain @{ Read = $true; Programs = @(@{ Slot = 8; Name = $oldName }); Problem = '' } $false
-                        & $expectP ($gotQ -ceq '|old|Nothing was uploaded. This Brain still has Fireball on it, an old robot.|False|True|True') ('an old robot''s brain should get nothing: ' + $gotQ)
+                        & $expectP ($gotQ -ceq '|old|Nothing was uploaded. This Brain still has Fireball on it.|False|True|True') ('an old robot''s brain should get nothing: ' + $gotQ)
                     }
                     $gotQ = & $tryBrain $fresh $false
                     & $expectP ($gotQ -ceq '|new|Nothing was uploaded. Pick the robot this Brain is on, then upload again.|False|True|True') ('a new brain, answered no: ' + $gotQ)
@@ -13178,7 +13178,7 @@ if ($SelfTest) {
                 & $expectP (($r.Steps[1].Status -ceq "Waiting for the robot's radio to reconnect before slot 2...") -and ($r.Steps[5].Status -ceq "Waiting for the robot's radio to reconnect before slot 4...")) ('wait lines were: ' + $r.Steps[1].Status + ' / ' + $r.Steps[5].Status)
                 & $expectP (((@($r.Steps | Where-Object { $_.Kind -eq 'upload' } | ForEach-Object { $_.Args.Slot }) -join ',') -eq '1,2,3,4') -and ((@($r.Steps | Where-Object { $_.Kind -eq 'upload' } | ForEach-Object { $_.Args.Name }) -join '|') -ceq 'Scourge|Scourge Auton Test|Scourge Drive Test|Scourge Cascade')) 'slots and names go up in slot order'
                 & $expectP (((@($r.Steps | Where-Object { $_.Kind -eq 'upload' } | ForEach-Object { $_.Hot }) -join '|') -ceq ($tNew + '|hot.package.bin|' + $tNew + '|auton-test-hot.package.bin|' + $tNew + '|drive-test-hot.package.bin|' + $tNew + '|cascade-hot.package.bin'))) ('each slot should upload its own hot file, got: ' + (@($r.Steps | Where-Object { $_.Kind -eq 'upload' } | ForEach-Object { $_.Hot }) -join ' / '))
-                & $expectP (($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4. Run them from the brain screen.') -and (-not $r.Busy) -and ($null -eq $script:UploadRun)) ('the success line was: ' + $r.Status)
+                & $expectP (($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4.') -and (-not $r.Busy) -and ($null -eq $script:UploadRun)) ('the success line was: ' + $r.Status)
                 & $expectP ($ui.UploadButton.Enabled -and (& $ownVisible $ui.SlotHint)) 'after an upload the button and the idle line should be back'
 
                 # Straight into the brain: no radio wait. Old release: slot 4 is Auto Pathing. PROS made room: said once.
@@ -13187,13 +13187,13 @@ if ($SelfTest) {
                 $r = & $runUpload { param($j, $n) if ($n -eq 1) { & $okRun 'There are too many files on the V5' } else { & $okRun } }
                 & $expectP ($r.Kinds -ceq 'upload upload upload upload') ('a brain upload should not wait, steps were: ' + $r.Kinds)
                 & $expectP (($r.Steps[3].Args.Name -ceq 'Scourge Auto Pathing') -and ($r.Steps[3].Hot -ceq ($tOld + '|autopath-hot.package.bin')) -and ($r.Steps[3].Status -ceq 'Uploading Build 341, 4 of 4: Scourge Auto Pathing (slot 4)... Keep the cable plugged in.')) ('an old build should upload Auto Pathing to slot 4, got: ' + $r.Steps[3].Args.Name + ' / ' + $r.Steps[3].Status)
-                & $expectP ($r.Status -ceq 'Uploaded Build 341 to slots 1, 2, 3, and 4. Run them from the brain screen. PROS removed old libraries (and programs that used them) to make room.') ('the made-room note was: ' + $r.Status)
+                & $expectP ($r.Status -ceq 'Uploaded Build 341 to slots 1, 2, 3, and 4. PROS removed old libraries (and programs that used them) to make room.') ('the made-room note was: ' + $r.Status)
 
                 # A build with only Competition: one slot goes up, the rest are named as skipped.
                 Set-SelectedBuild $tOne; Update-BuildInfo
                 $r = & $runUpload { param($j, $n) & $okRun }
                 & $expectP (($r.Kinds -ceq 'upload') -and ($r.Steps[0].Status -ceq 'Uploading Build 342, 1 of 1: Scourge (slot 1)... Keep the cable plugged in.')) ('a Competition-only build should upload one slot, steps: ' + $r.Kinds + ' / ' + $r.Steps[0].Status)
-                $want = 'Uploaded Build 342 to slot 1. Run them from the brain screen. Slot 2 skipped: this build has no Auton Test version, so slot 2 still has its old program. Slot 3 skipped: this build has no Drive Test version, so slot 3 still has its old program. Slot 4 skipped: this build has no Cascade Only version, so slot 4 still has its old program.'
+                $want = 'Uploaded Build 342 to slot 1. Slot 2 skipped: this build has no Auton Test version, so slot 2 still has its old program. Slot 3 skipped: this build has no Drive Test version, so slot 3 still has its old program. Slot 4 skipped: this build has no Cascade Only version, so slot 4 still has its old program.'
                 & $expectP ($r.Status -ceq $want) ('the skipped lines were: ' + $r.Status)
 
                 # First failure stops the run: slot 1 done, slot 2 failed, 3 and 4 not uploaded.
@@ -13213,7 +13213,7 @@ if ($SelfTest) {
                     else { & $okRun } }
                 & $expectP ($r.Kinds -ceq 'upload probe upload probe upload probe upload probe upload') ('a dropped link should wait and retry that slot once, steps: ' + $r.Kinds)
                 & $expectP (($r.Steps[3].Status -ceq "Waiting for the robot's radio to reconnect before slot 2...") -and ($r.Steps[4].Status -ceq 'Retrying Scourge Auton Test (slot 2)... Keep the cable plugged in.')) ('the wait and retry lines were: ' + $r.Steps[3].Status + ' / ' + $r.Steps[4].Status)
-                & $expectP ($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4. Run them from the brain screen.') ('after a retry the run should finish, got: ' + $r.Status)
+                & $expectP ($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4.') ('after a retry the run should finish, got: ' + $r.Status)
                 # The same slot dropping twice is a failure.
                 $r = & $runUpload { param($j, $n) if ($j.Kind -eq 'probe') { $heard } elseif ($j.Args.Slot -eq 2) { & $badRun $dropped } else { & $okRun } }
                 & $expectP ($r.Kinds -ceq 'upload probe upload probe upload') ('a second drop should not retry again, steps: ' + $r.Kinds)
@@ -13221,7 +13221,7 @@ if ($SelfTest) {
                 # A link that never comes back: waits out the time limit, then tries the slot anyway.
                 $script:LinkWaitSec = 0
                 $r = & $runUpload { param($j, $n) if ($j.Kind -eq 'probe') { $silent } else { & $okRun } }
-                & $expectP (($r.Kinds -ceq 'upload probe upload probe upload probe upload') -and ($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4. Run them from the brain screen.')) ('with no answer the next slot should be tried anyway, steps: ' + $r.Kinds + ' / ' + $r.Status)
+                & $expectP (($r.Kinds -ceq 'upload probe upload probe upload probe upload') -and ($r.Status -ceq 'Uploaded Build 340 to slots 1, 2, 3, and 4.')) ('with no answer the next slot should be tried anyway, steps: ' + $r.Kinds + ' / ' + $r.Status)
                 $script:LinkWaitSec = 30
                 # An error inside a step must not leave the window locked: the run ends as a failure and Busy clears.
                 $savedOutcome = ${function:Get-UploadOutcome}; $savedProgress = ${function:Get-UploadProgressText}; $savedLog = ${function:Add-LogText}
@@ -13538,7 +13538,7 @@ if ($SelfTest) {
             & $expectR (($ui.BuildTitle.Text -ceq 'No robot code downloaded yet') -and ($ui.Status.Text -ceq "Supernova's builds can't be reached right now. Try again later.") -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('out of reach it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
             & $expectR ((Get-UnreachableText 'Supernova' $true) -ceq "Supernova's builds can't be reached right now. The one you have may not be the newest.") 'the words with a build here'
             & $jobT.OnDone @{ Status = 'empty'; Robot = 'Supernova'; FullStatus = 'none'; Published = $rowsB }
-            & $expectR (($ui.BuildTitle.Text -ceq 'No Supernova build yet') -and ($ui.Status.Text -ceq 'No Supernova build is published yet, so there is nothing to upload.') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('with no Supernova build published it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
+            & $expectR (($ui.BuildTitle.Text -ceq 'No Supernova build yet') -and ($ui.Status.Text -ceq 'No Supernova build yet.') -and (-not $ui.UploadButton.Enabled) -and $ui.GetButton.Enabled) ('with no Supernova build published it should say so, got: ' + $ui.BuildTitle.Text + ' / ' + $ui.Status.Text)
             Start-Upload
             & $expectR (($script:BotJobs.Count -eq 0) -and ($null -eq $script:UploadRun)) 'an upload with no Supernova build should not start'
 
@@ -13619,7 +13619,7 @@ if ($SelfTest) {
             Start-Upload
             $names = New-Object System.Collections.Generic.List[string]
             for ($g = 0; $g -lt 5; $g++) { $jobU = & $take 'upload'; if ($null -eq $jobU) { break }; $names.Add([string]$jobU.Args.Slot + ' ' + $jobU.Args.Name); & $jobU.OnDone (& $runBody $jobU) }
-            & $expectR ((($names.ToArray() -join '|') -ceq '1 RED Chronos|2 BLUE Chronos') -and ($script:BotSent -eq 2) -and ($ui.Status.Text -ceq 'Uploaded RED Chronos (Build 874) to slots 1 and 2. Run them from the brain screen.')) ('a Chronos upload was: ' + ($names.ToArray() -join '|') + ' / ' + $ui.Status.Text)
+            & $expectR ((($names.ToArray() -join '|') -ceq '1 RED Chronos|2 BLUE Chronos') -and ($script:BotSent -eq 2) -and ($ui.Status.Text -ceq 'Uploaded RED Chronos (Build 874) to slots 1 and 2.')) ('a Chronos upload was: ' + ($names.ToArray() -join '|') + ' / ' + $ui.Status.Text)
             # Robot tests are Meteor's, whatever calls them. A recording holds the robot buttons.
             $script:SendPath = Join-Path $botRoot 'full-builds.json'
             foreach ($go in @('Start-TesterUpload', 'Start-Recording', 'Send-Results')) {
@@ -13705,7 +13705,7 @@ if ($SelfTest) {
             $says = { $ui.Status.Text + '|' + $ui.BuildTitle.Text + '|' + $ui.UploadButton.Enabled + '|' + (& $ownVisible $ui.BuildTitle) + (& $ownVisible $ui.BuildBox) }
             $emptyR = & $says
             Set-Look $true
-            & $expectR (((& $says) -ceq $emptyR) -and (-not $ui.UploadButton.Enabled) -and ($ui.Status.Text -ceq 'No Supernova build is published yet, so there is nothing to upload.')) ('with nothing published the look should say the same as the plain window: ' + (& $says) + ' against ' + $emptyR)
+            & $expectR (((& $says) -ceq $emptyR) -and (-not $ui.UploadButton.Enabled) -and ($ui.Status.Text -ceq 'No Supernova build yet.')) ('with nothing published the look should say the same as the plain window: ' + (& $says) + ' against ' + $emptyR)
             & $shootR 'uploader-look-supernova-empty.png' 'Supernova theme, nothing published'
             # With a build, plain and with its look. The build goes again, the checks below count on none.
             $bNova = 'supernova-build-12-abc1234'
@@ -13730,7 +13730,7 @@ if ($SelfTest) {
 
             # The Route Map with another robot picked: one line over the field, which gives up the room for it.
             Set-View 'map' -NoLoad
-            & $expectR ((& $ownVisible $ui.MapRobotNote) -and ($ui.MapRobotNote.Text -ceq "These routes are Meteor's. Chronos has none here yet.") -and (-not (& $ownVisible $ui.RobotButtons[0]))) ('the Route Map line was: ' + $ui.MapRobotNote.Text)
+            & $expectR ((& $ownVisible $ui.MapRobotNote) -and ($ui.MapRobotNote.Text -ceq "These are Meteor's routes.") -and (-not (& $ownVisible $ui.RobotButtons[0]))) ('the Route Map line was: ' + $ui.MapRobotNote.Text)
             foreach ($short in @(0, 560, 500, 440)) {
                 $script:MapMaxHeight = Px $short
                 Update-MapLayout

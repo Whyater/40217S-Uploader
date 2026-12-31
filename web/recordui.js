@@ -1,6 +1,6 @@
 // The enable/disable rules and the results line for the Robot Tests buttons. No DOM, so Node can test it.
 export const NO_RESULTS = 'No results yet';
-export const RECORD_HELP = 'Record results from the Scourge Tester, then send them. Plug USB into the controller, or the brain as a backup.';
+export const RECORD_HELP = 'Plug into the controller, or the brain.';
 
 // One USB port: uploads and recording take turns. Send waits for a finished, unsent file.
 export function recordRules({ uploading = false, downloading = false, recording = false, stopping = false, supported = true, testerOk = true, hasBuild = true, canSend = false }) {

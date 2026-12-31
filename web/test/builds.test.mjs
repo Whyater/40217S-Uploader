@@ -460,7 +460,7 @@ test('uploads every program in slot order and reports success', async () => {
   assert.deepEqual(order, [1, 2, 3, 4]);
   assert.equal(starts[0], 'Uploading Build 443, 1 of 4: Scourge (slot 1)… Keep the cable plugged in.');
   assert.equal(starts[3], 'Uploading Build 443, 4 of 4: Scourge Cascade (slot 4)… Keep the cable plugged in.');
-  assert.equal(resultText('Build 443', res), 'Uploaded Build 443 to slots 1, 2, 3, and 4. Run them from the brain screen.');
+  assert.equal(resultText('Build 443', res), 'Uploaded Build 443 to slots 1, 2, 3, and 4.');
 });
 
 test('a mode the build lacks is skipped with the old-program note', async () => {
@@ -468,7 +468,7 @@ test('a mode the build lacks is skipped with the old-program note', async () => 
   const res = await runSlotUploads(three, async (m) => { order.push(m.slot); });
   assert.deepEqual(order, [1, 2, 3]);
   assert.equal(resultText('Build 444', res),
-    'Uploaded Build 444 to slots 1, 2, and 3. Run them from the brain screen. Slot 4 skipped: this build has no Cascade Only version, so slot 4 still has its old program.');
+    'Uploaded Build 444 to slots 1, 2, and 3. Slot 4 skipped: this build has no Cascade Only version, so slot 4 still has its old program.');
   assert.equal(skippedText({ slot: 4, label: 'Auto Pathing' }), 'Slot 4 skipped: this build has no Auto Pathing version, so slot 4 still has its old program.');
 });
 

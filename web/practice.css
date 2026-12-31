@@ -1,16 +1,5 @@
-/* The Practice tab, and the switch above every tab now that it has three. Not in styles.css, which the partner page
+/* The Practice tab. Not in styles.css, which the partner page
    loads without signing in. */
-#tabs { grid-template-columns: repeat(3, 1fr); }
-#tabs .seg-thumb { width: calc((100% - 4px) / 3); }
-#tabs .seg-btn { padding: 0 6px; }
-#tabs[data-tab="practice"] .seg-thumb { transform: translateX(200%); }
-
-.page[data-tab="practice"] { max-width: 1680px; }
-
-.practice-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--hit); }
-.practice-bar .btn { flex: none; }
-#practice-note { min-width: 0; max-width: 70ch; }
-
 .practice-card {
   position: relative;
   /* As tall as the window allows with the tabs and the bar above it and the first line of the steps below. */

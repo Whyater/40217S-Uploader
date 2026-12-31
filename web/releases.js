@@ -291,7 +291,7 @@ export function idleUploadText(build, label) {
 // uploaded again later in the same run is fine; one that was not is lost.
 export function lostText(lost) {
   const many = lost.length > 1;
-  return `The new code replaced the PROS library, so the brain deleted ${many ? `the programs in slots ${lost.join(' and ')}` : `the program in slot ${lost[0]}`}. Upload ${many ? 'those modes' : 'that mode'} again if you need ${many ? 'them' : 'it'}.`;
+  return `The brain deleted ${many ? `the programs in slots ${lost.join(' and ')}` : `the program in slot ${lost[0]}`}. Upload ${many ? 'them' : 'it'} again if you need ${many ? 'them' : 'it'}.`;
 }
 
 export function erasedSlots(files) {
@@ -393,7 +393,7 @@ export function resultText(label, res) {
     if (res.notUploaded.length) parts.push(`${slotList(res.notUploaded).replace(/^s/, 'S')} not uploaded.`);
     parts.push('Upload again to finish.');
   } else {
-    parts.push(`Uploaded ${label} to ${slotList(res.done)}. Run ${res.done.length > 1 ? 'them' : 'it'} from the brain screen.`);
+    parts.push(`Uploaded ${label} to ${slotList(res.done)}.`);
   }
   for (const m of res.skipped) parts.push(skippedText(m));
   if (res.lost.length) parts.push(lostText(res.lost));

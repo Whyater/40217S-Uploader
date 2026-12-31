@@ -269,10 +269,10 @@ test('a build for another robot never starts uploading, even one that comes back
 test('Chronos wording never mentions slots 3 and 4', async () => {
   assert.equal(idleUploadText(c874, 'RED Chronos (Build 874)'), 'Ready to upload RED Chronos (Build 874) to slots 1 and 2.');
   const res = await runSlotUploads(c874, async () => {}, { robot: 'Chronos' });
-  assert.equal(resultText('RED Chronos (Build 874)', res), 'Uploaded RED Chronos (Build 874) to slots 1 and 2. Run them from the brain screen.');
+  assert.equal(resultText('RED Chronos (Build 874)', res), 'Uploaded RED Chronos (Build 874) to slots 1 and 2.');
   const one = await runSlotUploads(c601, async () => {}, { robot: 'Chronos' });
   assert.equal(resultText('Chronos (Build 601)', one),
-    'Uploaded Chronos (Build 601) to slot 1. Run it from the brain screen. Slot 2 skipped: this build has no slot 2 program, so slot 2 still has its old program.');
+    'Uploaded Chronos (Build 601) to slot 1. Slot 2 skipped: this build has no slot 2 program, so slot 2 still has its old program.');
   const bad = await runSlotUploads(c874, async () => { throw new Error('No cable.'); }, { robot: 'Chronos' });
   assert.match(resultText('X', bad), /Slot 1 \(RED Chronos\) failed: No cable\./);
 });

@@ -93,8 +93,8 @@ test('a server that never answers counts as no connection', async () => {
 });
 
 test('the line says which simulator it is, and every trouble has its own words', () => {
-  assert.equal(noteFor('open', DATE), 'Simulator from Dec 24, 2026. Your runs are saved in this browser only.');
-  assert.equal(noteFor('open'), 'Your runs are saved in this browser only.');
+  assert.equal(noteFor('open', DATE), 'From Dec 24, 2026. Your runs stay in this browser.');
+  assert.equal(noteFor('open'), 'Your runs stay in this browser.');
   const states = ['loading', 'open', 'busy', 'none', 'offline', 'error'];
   assert.equal(new Set(states.map((s) => noteFor(s))).size, states.length);
 });

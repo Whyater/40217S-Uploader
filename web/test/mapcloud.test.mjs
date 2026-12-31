@@ -82,7 +82,7 @@ test('offline with a saved download shows it', async () => {
   assert.equal(r.response.sim.tag, 'build-70-abc1234');
   assert.equal(store.calls.save, 0, 'a failed download does not overwrite the saved one');
   const d = describe(r, 'build-70-abc1234', 'en-US');
-  assert.equal(d.notices[0].text, `Offline, showing data from ${whenText(1000, 'en-US')}`);
+  assert.equal(d.notices[0].text, `Offline. This map is from ${whenText(1000, 'en-US')}`);
 });
 
 test('offline with nothing saved gives the empty state', async () => {
@@ -99,7 +99,7 @@ test('server trouble keeps the saved data and says so', async () => {
     assert.equal(r.reason, 'server');
     assert.equal(r.fetched, 7);
   }
-  assert.match(describe({ status: 'offline', reason: 'server', fetched: 7 }).notices[0].text, /^Couldn't reach the map service\. Showing data from /);
+  assert.match(describe({ status: 'offline', reason: 'server', fetched: 7 }).notices[0].text, /^Couldn't reach the server\. This map is from /);
 });
 
 test('a hanging request is cut off instead of blocking the map', async () => {
@@ -122,13 +122,12 @@ test('cleanResponse keeps only what the page uses', () => {
   assert.deepEqual(cleanResponse(null), r);
 });
 
-test('words: build label, fresh and saved lines', () => {
+test('words: only what is wrong is said', () => {
   assert.equal(buildLabel('build-70-abc1234'), 'Build 70');
   assert.equal(buildLabel(null), '');
-  assert.match(describe({ status: 'fresh', fetched: 1000 }, 'build-70-abc1234').detail, /^Build 70, updated /);
-  assert.match(describe({ status: 'cached', fetched: 1000 }, null).detail, /^Latest build, saved /);
+  for (const status of ['fresh', 'cached']) assert.deepEqual(describe({ status, fetched: 1000 }, 'build-70-abc1234'), { detail: '', notices: [] }, 'the map itself says it');
   assert.deepEqual(describe({ status: 'something-else' }).notices, []);
-  assert.match(describe({ status: 'offline-empty', reason: 'network' }).notices[0].text, /^Offline, and nothing is saved/);
+  assert.match(describe({ status: 'offline-empty', reason: 'network' }).notices[0].text, /^Offline, and no map is saved/);
 });
 
 /* ---------- proposed auto plans ---------- */

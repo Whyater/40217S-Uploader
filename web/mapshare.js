@@ -170,7 +170,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
         box.setAttribute('role', 'group');
         box.setAttribute('aria-label', `Remove ${t.name}`);
         const text = document.createElement('span');
-        text.textContent = `Remove ${t.name}? Their password stops working within a minute.`;
+        text.textContent = `Remove ${t.name}?`;
         // Cancel sits where the Remove link was, so a second tap there undoes the first instead of removing.
         const btns = document.createElement('span');
         btns.className = 'share-confirm-btns';
@@ -224,7 +224,7 @@ export function initShare({ viewedTag, onUnauthorized }) {
     const short = code.length > 0 && code.length < CODE_MIN;
     const easy = !short && code.length >= CODE_MIN && isGuessable(code, el.name.value);
     el.codeHint.hidden = !(short || easy);
-    el.codeHint.textContent = short ? `Use at least ${CODE_MIN} characters.` : easy ? 'Anyone at the event could guess this. A longer password is safer.' : '';
+    el.codeHint.textContent = short ? `Use at least ${CODE_MIN} characters.` : easy ? 'Easy to guess. A longer one is safer.' : '';
   }
 
   // The existing update path: the team's name goes into the form with an empty password, ready for a new one.

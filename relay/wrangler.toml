@@ -75,7 +75,7 @@ namespace_id = "1004"
 # on every route instead of reopening the old open mode.
 [vars]
 LOCKDOWN = "required"
-# The team's private repository for builds. Only Fireball's are in it so far. The one place it is named: the relay reads
-# them from here, Fireball's CI publishes to it, and publish.yml refuses a Fireball build in this public repository while
-# it is set. "" puts them back in the public one.
+# The team's private repository for builds. Supernova's go there, and those of a robot the team no longer has are still in
+# it (no app lists them). The one place it is named: the relay reads them from here, Supernova's CI publishes to it, and
+# publish.yml refuses a Supernova build in this public repository while it is set. "" puts them back in the public one.
 BUILDS_REPOSITORY = "Whyater/40217S-Builds"

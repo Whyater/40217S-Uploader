@@ -64,11 +64,11 @@
   "robot": "Chronos"
  },
  {
-  "case": "a Fireball release as its build step will write it",
-  "tag": "fireball-build-12-abc1234",
-  "title": "Fireball (Build 12)",
-  "notes": "Built from abc1234: Fireball\n\nRobot: Fireball\nSlot 2: Fireball Skills\n\nFirst build.",
-  "robot": "Fireball"
+  "case": "a Supernova release as its build step will write it",
+  "tag": "supernova-build-12-abc1234",
+  "title": "Supernova (Build 12)",
+  "notes": "Built from abc1234: Supernova\n\nRobot: Supernova\nSlot 2: Supernova Practice\n\nFirst build.",
+  "robot": "Supernova"
  },
  {
   "case": "a later Chronos release",
@@ -88,15 +88,15 @@
   "case": "any case, spaces, Windows line ends",
   "tag": "build-930-abc1234",
   "title": "x",
-  "notes": "Built from abc1234: New thing\r\n\r\n  robot:  FIREBALL  \r\n",
-  "robot": "Fireball"
+  "notes": "Built from abc1234: New thing\r\n\r\n  robot:  SUPERNOVA  \r\n",
+  "robot": "Supernova"
  },
  {
   "case": "tag alone, no notes, no title",
-  "tag": "fireball-build-12-abc1234",
+  "tag": "supernova-build-12-abc1234",
   "title": "",
   "notes": "",
-  "robot": "Fireball"
+  "robot": "Supernova"
  },
  {
   "case": "no notes: the title is read",
@@ -137,35 +137,35 @@
   "case": "two robot lines that differ",
   "tag": "build-930-abc1234",
   "title": "x",
-  "notes": "Built from abc1234: Build 930\nRobot: Fireball\nRobot: Chronos",
+  "notes": "Built from abc1234: Build 930\nRobot: Supernova\nRobot: Chronos",
   "robot": ""
  },
  {
   "case": "two robot lines that agree",
   "tag": "build-930-abc1234",
   "title": "x",
-  "notes": "Built from abc1234: Build 930\nRobot: Fireball\nRobot: fireball",
-  "robot": "Fireball"
+  "notes": "Built from abc1234: Build 930\nRobot: Supernova\nRobot: supernova",
+  "robot": "Supernova"
  },
  {
   "case": "two robots in the name",
   "tag": "build-930-abc1234",
   "title": "x",
-  "notes": "Built from abc1234: Chronos Fireball",
+  "notes": "Built from abc1234: Chronos Supernova",
   "robot": ""
  },
  {
   "case": "tag and notes disagree",
-  "tag": "fireball-build-12-abc1234",
-  "title": "Fireball (Build 12)",
+  "tag": "supernova-build-12-abc1234",
+  "title": "Supernova (Build 12)",
   "notes": "Built from abc1234: Build 12",
   "robot": ""
  },
  {
   "case": "tag and robot line disagree",
   "tag": "chronos-build-12-abc1234",
-  "title": "Fireball (Build 12)",
-  "notes": "Built from abc1234: Fireball\n\nRobot: Fireball",
+  "title": "Supernova (Build 12)",
+  "notes": "Built from abc1234: Supernova\n\nRobot: Supernova",
   "robot": ""
  },
  {
@@ -179,7 +179,7 @@
   "case": "a mention further down is not a claim",
   "tag": "build-930-abc1234",
   "title": "x",
-  "notes": "Built from abc1234: Build 930\n\nTested next to the Robot: Fireball stand",
+  "notes": "Built from abc1234: Build 930\n\nTested next to the Robot: Supernova stand",
   "robot": "Meteor"
  },
  {
@@ -194,6 +194,20 @@
   "tag": "nova-build-3-abc1234",
   "title": "Nova (Build 3)",
   "notes": "Built from abc1234: Build 3",
+  "robot": ""
+ },
+ {
+  "case": "a build of a robot the team no longer has",
+  "tag": "fireball-build-12-abc1234",
+  "title": "Fireball (Build 12)",
+  "notes": "Built from abc1234: Fireball\n\nRobot: Fireball",
+  "robot": ""
+ },
+ {
+  "case": "an old robot's name under a plain tag",
+  "tag": "build-930-abc1234",
+  "title": "Fireball (Build 930)",
+  "notes": "Built from abc1234: Fireball\n\nRobot: Fireball",
   "robot": ""
  }
 ]

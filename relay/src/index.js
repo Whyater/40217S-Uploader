@@ -781,21 +781,20 @@ async function handleSim(request, env, tag) {
 // Uploader repo is private. Only team members reach it (the installer is the one public file).
 const ASSET_REPOSITORY = "Whyater/40217S-Uploader";
 const GH_API = "https://api.github.com";
-// build-925-ad50dc5, or with another robot's name in front: fireball-build-12-abc1234.
-const ASSET_TAG = /^(?:(?:chronos|fireball)-)?build-\d{1,9}-[0-9a-f]{7}$/;
+// build-925-ad50dc5, or with another robot's name in front: supernova-build-12-abc1234.
+const ASSET_TAG = /^(?:(?:chronos|supernova)-)?build-\d{1,9}-[0-9a-f]{7}$/;
 // Robot build releases in the build list (the Mac uploader's releases are tagged mac-uploader-<version>).
-const ROBOT_RELEASE_TAG = /^(?:(?:chronos|fireball)-)?build-\d+-[0-9a-f]{7,40}$/;
+const ROBOT_RELEASE_TAG = /^(?:(?:chronos|supernova)-)?build-\d+-[0-9a-f]{7,40}$/;
 const ASSET_NAMES = new Set([
   "release.json", "hot.package.bin", "cold.package.bin", "project.pros",
   "tester-hot.package.bin", "tester-cold.package.bin", "tester-project.pros",
   "auton-test-hot.package.bin", "drive-test-hot.package.bin", "autopath-hot.package.bin", "cascade-hot.package.bin",
-  "first-steps-hot.package.bin", "first-day-hot.package.bin",
 ]);
 
-// Fireball's builds live in the team's private builds repository (compiled programs only, no source), because anyone
+// Supernova's builds live in the team's private builds repository (compiled programs only, no source), because anyone
 // can download a release of a public one. BUILDS_REPOSITORY in wrangler.toml names it; the relay's GitHub token
-// needs Contents read on it. Empty means Fireball's builds are in ASSET_REPOSITORY like everyone's.
-const PRIVATE_ROBOT = "Fireball";
+// needs Contents read on it. Empty means Supernova's builds are in ASSET_REPOSITORY like everyone's.
+const PRIVATE_ROBOT = "Supernova";
 const REPOSITORY_NAME = /^[\w-]+\/[\w.-]+$/;
 const privateRepository = (env) => (REPOSITORY_NAME.test(env.BUILDS_REPOSITORY ?? "") ? env.BUILDS_REPOSITORY : null);
 // Goes by the tag alone, so a build is only ever looked for in one place.

@@ -62,23 +62,24 @@
   --seg-thumb: #2E1C54;
   --text-2: #A99DBE;
 }
-/* Fireball: fire. The button is orange with dark words, never red: red is for trouble. */
-:root[data-look="on"][data-robot="Fireball"] {
-  --accent: #FFA24A;
-  --accent-fill: #FF8A1E;
-  --fill-top: #FFB347;
-  --fill-low: #FA6A08;
-  --on-fill: #1D0A00;
-  --under: rgba(250, 106, 8, 0.34);
-  --panel: #110A07;
-  --panel-top: #1C110B;
-  --edge: rgba(255, 162, 90, 0.22);
-  --picked: rgba(255, 150, 60, 0.7);
-  --sep: rgba(255, 162, 90, 0.14);
-  --control: #2C1B12;
-  --seg-bg: #130B07;
-  --seg-thumb: #41261A;
-  --text-2: #BBA698;
+/* Supernova: a white-hot star and the copper shell it threw off. The button is warm white with dark words, away from the
+   yellow and the red that mean trouble. */
+:root[data-look="on"][data-robot="Supernova"] {
+  --accent: #FFBE98;
+  --accent-fill: #FFE1CC;
+  --fill-top: #FFF5EE;
+  --fill-low: #FFC29C;
+  --on-fill: #1E0C04;
+  --under: rgba(255, 150, 96, 0.26);
+  --panel: #100B09;
+  --panel-top: #1B1310;
+  --edge: rgba(255, 196, 164, 0.21);
+  --picked: rgba(255, 196, 164, 0.62);
+  --sep: rgba(255, 196, 164, 0.13);
+  --control: #2A1D18;
+  --seg-bg: #120C0A;
+  --seg-thumb: #3E2A22;
+  --text-2: #B9A79E;
 }
 
 /* Ground: black, with the picked robot's light coming up from below the page. */
@@ -97,7 +98,7 @@
 }
 [data-look="on"][data-art="on"][data-robot="Meteor"] { --ground: url("look/meteor-ground.jpg"); }
 [data-look="on"][data-art="on"][data-robot="Chronos"] { --ground: url("look/chronos-ground.jpg"); }
-[data-look="on"][data-art="on"][data-robot="Fireball"] { --ground: url("look/fireball-ground.jpg"); }
+[data-look="on"][data-art="on"][data-robot="Supernova"] { --ground: url("look/supernova-ground.jpg"); }
 
 /* One rule for shapes: what you press or type in is a pill; what holds things is a box with the corner --box. Where one
    sits close inside the other, its corner is the outer corner less the gap, so the two curves run side by side.
@@ -187,17 +188,17 @@
 [data-look="on"] .robots .seg-thumb { display: none; }
 [data-look="on"][data-art="on"] .robots [data-robot="Meteor"] { --banner: url("look/meteor.jpg"); }
 [data-look="on"][data-art="on"] .robots [data-robot="Chronos"] { --banner: url("look/chronos.jpg"); }
-[data-look="on"][data-art="on"] .robots [data-robot="Fireball"] { --banner: url("look/fireball.jpg"); }
+[data-look="on"][data-art="on"] .robots [data-robot="Supernova"] { --banner: url("look/supernova.jpg"); }
 /* By the page's robot and not by aria-checked, so a remembered robot is lit before the app has started. */
 [data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"],
 [data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"],
-[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"] { color: #fff; font-weight: 700; box-shadow: inset 0 0 0 1px var(--picked); }
+[data-look="on"][data-robot="Supernova"] .robots [data-robot="Supernova"] { color: #fff; font-weight: 700; box-shadow: inset 0 0 0 1px var(--picked); }
 [data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"]::before,
 [data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"]::before,
-[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"]::before { filter: none; }
+[data-look="on"][data-robot="Supernova"] .robots [data-robot="Supernova"]::before { filter: none; }
 [data-look="on"][data-robot="Meteor"] .robots [data-robot="Meteor"]::after,
 [data-look="on"][data-robot="Chronos"] .robots [data-robot="Chronos"]::after,
-[data-look="on"][data-robot="Fireball"] .robots [data-robot="Fireball"]::after { opacity: 1; }
+[data-look="on"][data-robot="Supernova"] .robots [data-robot="Supernova"]::after { opacity: 1; }
 [data-look="on"] .robots .seg-btn:active:not(:disabled)::before { filter: brightness(0.85); }
 
 /* Type: the wide cut for what is read at arm's length, the plain cut for the rest. */

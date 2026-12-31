@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const at = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const lines = ['# BEGIN LOOK PICTURES (scripts/embed-look.mjs writes this block from web/look)', '$script:LookPictures = @{'];
-for (const robot of ['Meteor', 'Chronos', 'Fireball']) {
+for (const robot of ['Meteor', 'Chronos', 'Supernova']) {
   for (const [key, file] of [[robot, robot], [`${robot}Ground`, `${robot}-ground`]]) {
     lines.push(`    ${key} = '${readFileSync(at(`web/look/${file.toLowerCase()}.jpg`)).toString('base64')}'`);
   }

@@ -1281,7 +1281,7 @@ $SharedCode = {
             if (@(Get-OldRobotNames) -cnotcontains $own) { continue }
             return @{
                 Kind = 'old'; Robot = $own; Title = ('This Brain still has ' + $own + ' on it'); Go = ''
-                Text = ('Slot ' + $p.Slot + ' has "' + $p.Name + '" on it. ' + $own + ' is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, erase its ' + $own + ' programs first.')
+                Text = ('Slot ' + $p.Slot + ' has "' + $p.Name + '" on it. ' + $own + ' is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, tap Settings on its screen, then Delete programs. That removes every program on it.')
             }
         }
         $counted = @($naming | Where-Object { $fills -contains [int]$_.Slot })
@@ -13701,6 +13701,29 @@ if ($SelfTest) {
             foreach ($rb in $ui.RobotButtons) { & $expectR ((& $wideR $rb) -le $rb.Width) ($rb.Text + ' is ' + (& $wideR $rb) + ' px wide in a ' + $rb.Width + ' px button') }
             foreach ($row in @($ui.SlotRows | Where-Object { & $ownVisible $_.Slot })) { & $expectR ((& $wideR $row.Name) -le $row.Name.Width) ($row.Name.Text + ' is ' + (& $wideR $row.Name) + ' px wide in a ' + $row.Name.Width + ' px label') }
             & $shootR 'uploader-window-supernova.png' 'Supernova'
+            # The same with its look on: a look never says or allows more than the plain window.
+            $says = { $ui.Status.Text + '|' + $ui.BuildTitle.Text + '|' + $ui.UploadButton.Enabled + '|' + (& $ownVisible $ui.BuildTitle) + (& $ownVisible $ui.BuildBox) }
+            $emptyR = & $says
+            Set-Look $true
+            & $expectR (((& $says) -ceq $emptyR) -and (-not $ui.UploadButton.Enabled) -and ($ui.Status.Text -ceq 'No Supernova build is published yet, so there is nothing to upload.')) ('with nothing published the look should say the same as the plain window: ' + (& $says) + ' against ' + $emptyR)
+            & $shootR 'uploader-look-supernova-empty.png' 'Supernova theme, nothing published'
+            # With a build, plain and with its look. The build goes again, the checks below count on none.
+            $bNova = 'supernova-build-12-abc1234'
+            & $botMake $bNova 'Supernova (Build 12)' "Built from abc1234: Supernova`n`nRobot: Supernova`nSlot 2: Supernova Practice" '2027-01-05T00:00:00Z'
+            $script:NoBuilds = $false
+            Use-Build $bNova
+            $withR = & $says
+            & $expectR ($ui.UploadButton.Enabled -and ($ui.Status.Text -ceq 'Using Supernova (Build 12). Ready to upload.')) ('a Supernova build should be ready: ' + $withR)
+            & $shootR 'uploader-look-supernova.png' 'Supernova theme with a build'
+            Set-Look $false
+            & $expectR ((& $says) -ceq $withR) 'with a build the plain window should say the same as the look'
+            & $press 'Meteor'
+            Set-Look $true
+            & $shootR 'uploader-look-meteor.png' 'Meteor theme with a build'
+            Set-Look $false
+            Remove-Item -LiteralPath (Join-Path $botRoot ('builds\' + $bNova)) -Recurse -Force
+            Remove-Item -LiteralPath (Join-Path $botRoot 'selected-supernova.json') -Force -ErrorAction SilentlyContinue
+            $script:BotJobs.Clear()
             & $press 'Chronos'
             [void](& $take 'check')
             & $expectR (($script:SelectedTag -ceq $b874) -and ($script:BotJobs.Count -eq 0)) ('going back to Chronos should bring its build back, got ' + $script:SelectedTag)
@@ -13880,7 +13903,7 @@ if ($SelfTest) {
                 foreach ($btn in (@($ui.RobotButtons) + @($ui.UploadButton, $ui.GetButton, $ui.SegUpload, $ui.SegMap, $ui.SendButton))) { Show-ButtonFace $btn $pg }
             } catch { [void]$lookFails.Add('painting threw: ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber) } finally { $pg.Dispose(); $pb.Dispose() }
 
-            # Pictures of all three, an error, the map and a dialog.
+            # An error, the map and dialogs. The three robots' pictures are taken above, where each has its real builds.
             if ($env:SCOURGE_SCREENSHOT) {
                 $script:BuildPickerShown = $true
                 foreach ($who in @('Chronos', 'Supernova', 'Meteor')) {
@@ -13890,7 +13913,6 @@ if ($SelfTest) {
                     Update-RobotButtons
                     Update-Layout
                     & $expectL ($ui.UploadButton.Text -ceq ('Upload to ' + $who.ToUpperInvariant())) ($who + ': the button says ' + $ui.UploadButton.Text)
-                    & $shootR ('uploader-look-' + $who.ToLowerInvariant() + '.png') ($who + ' theme')
                 }
                 Set-DetailsVisible $true
                 & $shootR 'uploader-look-details.png' 'Theme, Details open'

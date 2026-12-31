@@ -116,7 +116,7 @@ export function brainQuestion(programs, robot, part = []) {
     const own = robotInProgram(old.name);
     return {
       kind: 'old', robot: own, title: `This Brain still has ${own} on it`,
-      text: `Slot ${old.slot} has "${old.name}" on it. ${own} is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, erase its ${own} programs first.`,
+      text: `Slot ${old.slot} has "${old.name}" on it. ${own} is an old robot, and this app no longer has code for it, so it uploads nothing to this Brain. To use the Brain for another robot, tap Settings on its screen, then Delete programs. That removes every program on it.`,
       go: '',
     };
   }
